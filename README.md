@@ -4,7 +4,7 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 
 | | |
 |---|---|
-| **Status** | Design complete, implementation not started |
+| **Status** | Phase 0 (environment) in progress; see epic #14 |
 | **Purpose** | Personal experiment. Not a public service; outputs aren't published. |
 | **Created** | 2026-12-10 |
 | **Last revised** | 2026-12-11 (rev. 3: hardware-agnostic 1+ GPU profiles, per-task GPU priority, optional DeepL translation) |
@@ -39,6 +39,8 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 
 ## Repository layout
 
+- `src/lss/`: the `lss` package (CLI: `doctor`, `init`, `config validate`; pipeline stages are added per §14). Tests in `tests/`.
+- `config/`: example `config.yaml` files (single GPU, three GPUs).
 - `bench/gpu/`: single-GPU stability test (CuPy, run under WSL/Linux). See [bench/README.md](bench/README.md).
 - `bench/llm/`: task benchmark against a llama.cpp server (stdlib Python). See [bench/README.md](bench/README.md).
 - `setup.sh`: one-command bootstrap for the benchmark tooling.
@@ -676,7 +678,7 @@ Not planned. If it's ever needed, options were: official platform APIs (all rest
 
 | Phase | Scope | Acceptance criteria |
 |---|---|---|
-| **0. Environment** | GPU UUIDs/VRAM; driver branch supports Pascal; Container Toolkit; CUDA 12 test container per GPU | All 3 GPUs visible in containers; versions recorded |
+| **0. Environment** | GPU UUIDs/VRAM; driver branch supports Pascal; Container Toolkit; CUDA 12 test container per GPU | Every configured GPU (1+) visible alone in its container (`lss doctor --containers`); versions recorded |
 | **1. Inference slots** | One `llm-<slot>` per GPU; text model and Qwen3-VL loaded per placement; keep-alive; CPU-spill check; single-GPU swap path tested | Schema-valid JSON; image description; VRAM freed after idle; per-stage VRAM budgets measured |
 | **2. Fetch** | Metadata + download for YouTube, Shorts, TikTok, Reels, **X**; cookie support | Results table per platform (what works, what needs cookies, what fails) |
 | **3. ASR** | int8 on the first GPU in the `asr` list → others → CPU; **at least 4 languages** (e.g. EN, KO, ES, JA) + one speechless clip | SRT + language detection per sample; device and time recorded; speechless flagged |

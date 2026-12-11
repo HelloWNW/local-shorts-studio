@@ -32,3 +32,6 @@ node_modules/
 bench/llm/logs/
 bench/llm/testdata/frames/
 results.jsonl
+
+# lss init output
+/config.yaml

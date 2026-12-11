@@ -1,0 +1,127 @@
+"""config.yaml schema: GPUs, per-task GPU priority lists, models, translation backend."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from lss.gpus import DetectedGpu
+
+TASKS = ("text_llm", "vlm", "asr")
+MAX_SLOTS = 3
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class GpuEntry(_Strict):
+    uuid: str = Field(pattern=r"^GPU-[0-9a-fA-F-]{36}$")
+    slot: str = Field(pattern=r"^llm-[a-z]$")
+
+
+class Placement(_Strict):
+    """Per-task GPU priority lists: first entry is tried first. Only `asr` may fall back to `cpu`."""
+
+    text_llm: list[str] = Field(min_length=1)
+    vlm: list[str] = Field(min_length=1)
+    asr: list[str] = Field(min_length=1)
+
+
+class ModelFile(_Strict):
+    file: str
+    mmproj: str | None = None
+
+
+class Models(_Strict):
+    text_llm: ModelFile
+    vlm: ModelFile | None = None
+    asr: str = "large-v3-turbo"
+    combined: bool = False  # one multimodal model serves both text_llm and vlm
+
+    @model_validator(mode="after")
+    def _check_vision(self) -> Models:
+        if self.combined:
+            if not self.text_llm.mmproj:
+                raise ValueError("models.combined needs models.text_llm.mmproj (a vision projector)")
+        else:
+            if self.vlm is None:
+                raise ValueError("models.vlm is required unless models.combined is true")
+            if not self.vlm.mmproj:
+                raise ValueError("models.vlm.mmproj is required")
+        return self
+
+
+class Translate(_Strict):
+    backend: Literal["deepl", "local_llm"] = "deepl"
+
+
+class Config(_Strict):
+    gpus: dict[str, GpuEntry] = Field(min_length=1)
+    placement: Placement
+    models: Models
+    translate: Translate = Translate()
+    max_concurrent_jobs: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def _check_refs(self) -> Config:
+        uuids = [g.uuid.lower() for g in self.gpus.values()]
+        if len(set(uuids)) != len(uuids):
+            raise ValueError("duplicate GPU uuid in gpus")
+        slots = [g.slot for g in self.gpus.values()]
+        if len(set(slots)) != len(slots):
+            raise ValueError("duplicate slot in gpus")
+        for task in TASKS:
+            for name in getattr(self.placement, task):
+                if name == "cpu":
+                    if task != "asr":
+                        raise ValueError(f"'cpu' is only allowed in placement.asr, not placement.{task}")
+                elif name not in self.gpus:
+                    raise ValueError(f"unknown GPU '{name}' in placement.{task}")
+        return self
+
+    @property
+    def profile(self) -> Literal["single", "multi"]:
+        return "single" if len(self.gpus) == 1 else "multi"
+
+
+def load_config(path: str | Path) -> Config:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return Config.model_validate(data)
+
+
+def _rotate(items: list[str], k: int) -> list[str]:
+    k = min(k, len(items) - 1) if items else 0
+    return items[k:] + items[:k]
+
+
+def default_config_for(gpus: list[DetectedGpu]) -> dict:
+    """Starting config for the detected GPUs (first MAX_SLOTS).
+
+    The largest-VRAM GPU leads text_llm, the next one leads vlm, the next one leads asr.
+    With one GPU every task uses it and stages run in sequence.
+    """
+    if not gpus:
+        raise ValueError("at least one GPU is required")
+    gpus = gpus[:MAX_SLOTS]
+    names = {g.uuid: f"gpu{i}" for i, g in enumerate(gpus)}
+    by_mem = [names[g.uuid] for g in sorted(gpus, key=lambda g: -g.memory_mb)]
+    return {
+        "gpus": {names[g.uuid]: {"uuid": g.uuid, "slot": f"llm-{chr(ord('a') + i)}"} for i, g in enumerate(gpus)},
+        "placement": {
+            "text_llm": by_mem,
+            "vlm": _rotate(by_mem, 1),
+            "asr": _rotate(by_mem, 2) + ["cpu"],
+        },
+        "models": {
+            # Pick these from your bench/llm results (see bench/README.md).
+            "text_llm": {"file": "text-llm/model.gguf"},
+            "vlm": {"file": "vlm/model.gguf", "mmproj": "vlm/mmproj.gguf"},
+            "asr": "large-v3-turbo",
+        },
+        "translate": {"backend": "deepl"},
+        "max_concurrent_jobs": 1,
+    }

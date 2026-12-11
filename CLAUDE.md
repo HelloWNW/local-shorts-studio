@@ -5,15 +5,20 @@
 ## What
 A planned MCP server that turns a video URL into a Japanese-subtitled vertical short. All inference runs on local GPUs, and the finished clip is uploaded to YouTube as a private video.
 
-**Status: design complete, implementation not started.** The only code is GPU and LLM benchmark tooling in `bench/`. The design is in `README.md`, and its section 14 sets the rules for implementers.
+**Status: Phase 0 (environment) in progress.** Code: the `lss` package skeleton in `src/lss/` (GPU discovery, config schema, CLI) plus GPU and LLM benchmark tooling in `bench/`. Work is tracked in epic #14. The design is in `README.md`, and its section 14 sets the rules for implementers.
 
 ## Quick Start
 
 ```bash
 ./setup.sh                                 # Check tools, regenerate test transcript, fetch test frames
 bash bench/gpu/run_stress.sh <GPU-UUID> 60 # GPU stress test (on the WSL/Linux GPU host)
-python3 -m py_compile bench/llm/bench.py   # Quick syntax check (no test suite yet)
+uv venv .venv --python 3.12 && uv pip install -p .venv -e '.[dev]'   # Python package + dev tools
+.venv/bin/pytest                           # Unit tests
+.venv/bin/lss doctor                       # List GPUs; add --containers to check per-GPU isolation
+.venv/bin/lss init                         # Write config.yaml + .env for the detected GPUs
 ```
+
+On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
 
 ## Commands
 
@@ -31,7 +36,9 @@ export LSS_HOST=user@gpu-host               # SSH target, required by run_candid
 bash bench/llm/run_candidate.sh <label> <gpu-uuids-comma> <tasks> <model-under-/models> [mmproj | --] [-- extra llama-server args]
 python3 bench/llm/bench.py --url http://<host>:8080 --label <label> --tasks highlight,narration,vision --data bench/llm/testdata --out results.jsonl
 
-# Checks (no lint, build, or test framework yet)
+# Checks (CI runs all of these)
+.venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
+.venv/bin/pytest
 python3 -m py_compile bench/llm/bench.py bench/llm/make_transcript.py bench/gpu/gpu_stress.py
 bash -n setup.sh bench/gpu/run_stress.sh bench/llm/run_candidate.sh bench/llm/dl.sh bench/llm/fetch_frames.sh
 ```
@@ -41,6 +48,12 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 ## Architecture
 
 ```
+src/lss/
+  gpus.py                  nvidia-smi parsing, per-GPU container isolation check
+  config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
+  cli.py                   `lss doctor | init | config validate | run`
+config/                    example configs (single GPU, three GPUs)
+tests/                     pytest suite
 bench/
   gpu/gpu_stress.py        CuPy stress test: PCIe, VRAM patterns, SGEMM burn + checks
   gpu/run_stress.sh        WSL wrapper: venv, nvidia-smi monitor, summary
