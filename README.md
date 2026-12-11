@@ -108,7 +108,7 @@ Pick a model per task to fit the GPU at the top of its priority list. MoE text m
 | `vlm` | Qwen3-VL 4B–8B at Q4 | Qwen3-VL 8B at Q8, or a 30B-A3B VL MoE with experts in RAM | larger VL models |
 | `asr` | faster-whisper `large-v3-turbo` int8 (~2–3 GB); `medium` below 4 GB | same | same |
 
-⚠️ These tiers are a starting point. Measured timings per model and quantization come from `bench/llm` (see [bench/README.md](bench/README.md)); record the results here.
+⚠️ These tiers are a starting point. Measured timings per model and quantization on the reference build (§2.4) are in [docs/benchmarks.md](docs/benchmarks.md). To measure your own hardware, use `bench/llm` (see [bench/README.md](bench/README.md)).
 
 ### 2.4 Example setup (reference build)
 
