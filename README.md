@@ -22,7 +22,7 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 1. [Goals and constraints](#1-goals-and-constraints)
 2. [Hardware and GPU profiles](#2-hardware-and-gpu-profiles)
 3. [Pipeline overview](#3-pipeline-overview)
-4. [Architecture and containers](#4-architecture-and-containers)
+4. [Architecture and containers](#4-architecture-and-containers) · [service map](#container-service-map)
 5. [GPU scheduling](#5-gpu-scheduling)
 6. [MCP interface](#6-mcp-interface)
 7. [Stage details](#7-stage-details)
@@ -208,6 +208,65 @@ cloudflared ──► mcp-gateway ──► orchestrator ──┬─► fetch  
                                                └─► uploader ──► YouTube (private)
             shared volume: /data/jobs/<job_id>/{src,work,out}
 ```
+
+#### Container service map
+
+Solid boxes exist in `compose/` today; dashed boxes are planned (§14). Only the services in **egress** can reach the internet (C2); everything else sits on the internal network `lss-internal` (`internal: true`).
+
+```mermaid
+flowchart LR
+  client["AI client<br/>(any MCP client)"]
+  yt[("YouTube<br/>(private upload)")]
+  src[("Source sites<br/>(yt-dlp)")]
+  deepl[("DeepL API<br/>(optional)")]
+  cf[("Cloudflare")]
+
+  subgraph egress["egress network (internet allowed)"]
+    cloudflared["cloudflared"]
+    fetch["fetch<br/>yt-dlp + ffmpeg"]
+    translate["translate<br/>DeepL client"]
+    uploader["uploader<br/>YouTube Data API"]
+  end
+
+  subgraph internal["lss-internal (internal: true, no internet)"]
+    gateway["mcp-gateway<br/>Streamable HTTP"]
+    orch["orchestrator<br/>queue, GPU admission,<br/>retries, SQLite"]
+    reframe["reframe<br/>face tracking (CPU)"]
+    asr["asr<br/>faster-whisper"]
+    tts["tts<br/>VOICEVOX (CPU)"]
+    subgraph slots["llm-&lt;slot&gt;: one llama.cpp server per GPU"]
+      llma["llm-a<br/>GPU_SLOT_A_UUID"]
+      llmb["llm-b<br/>GPU_SLOT_B_UUID<br/>(2+ GPUs)"]
+      llmc["llm-c<br/>GPU_SLOT_C_UUID<br/>(3 GPUs)"]
+    end
+  end
+
+  vol[("/data/jobs/&lt;job_id&gt;<br/>src / work / out")]
+  models[("models/ (read-only)<br/>*.gguf + mmproj")]
+
+  client -- "HTTPS + OAuth" --> cf --> cloudflared --> gateway --> orch
+  orch --> fetch & reframe & asr & translate & tts & uploader
+  orch --> llma & llmb & llmc
+  fetch --> src
+  translate --> deepl
+  uploader --> yt
+  models -.-> llma & llmb & llmc
+  fetch & reframe & asr & tts & uploader -.-> vol
+
+  classDef planned stroke-dasharray: 5 5
+  class cloudflared,fetch,translate,uploader,gateway,orch,reframe,asr,tts planned
+```
+
+| Service | Compose file | Network | GPU | Status |
+|---|---|---|---|---|
+| `llm-a` | `compose/compose.yaml` | `lss-internal` | `GPU_SLOT_A_UUID` | in repo |
+| `llm-b` | `compose/gpu2.yaml` | `lss-internal` | `GPU_SLOT_B_UUID` | in repo |
+| `llm-c` | `compose/gpu3.yaml` | `lss-internal` | `GPU_SLOT_C_UUID` | in repo |
+| `asr` | — | `lss-internal` | first free GPU in `placement.asr`, else CPU | code in `src/lss/asr/` (runs as a CLI for now), container planned |
+| `fetch` | — | egress | — | in progress (#4) |
+| `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
+
+`compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
 
 ### 4.2 When to split a service
 
