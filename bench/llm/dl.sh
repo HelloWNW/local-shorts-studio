@@ -5,7 +5,7 @@ set -uo pipefail
 REPO="$1"; NAME="$2"; shift 2
 MIN_FREE_GB="${MIN_FREE_GB:-50}"
 HF=/opt/lss-bench/bin/hf
-cd /mnt/c/lss/models
+cd /mnt/c/lss/models || { echo "models dir /mnt/c/lss/models not found"; exit 1; }
 INC=(); for p in "$@"; do INC+=(--include "$p"); done
 SIZE_GB=$("$HF" download "$REPO" "${INC[@]}" --dry-run 2>/dev/null | sed -nE 's/.*totalling ([0-9.]+)([KMGT])\.?$/\1 \2/p' | awk '{f=$1; u=$2; if(u=="K")f/=1048576; else if(u=="M")f/=1024; else if(u=="T")f*=1024; printf "%.1f", f}' | head -1)
 FREE_GB=$(df -BG --output=avail /mnt/c | tail -1 | tr -dc '0-9')
