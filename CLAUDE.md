@@ -67,7 +67,6 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
   fetch/                   yt-dlp probe, preflight limits + disk guard, capped download, error codes
-  fetch/comments_sources/  per-platform comment sources yt-dlp lacks (TikTok web endpoints; flag LSS_COMMENTS_TIKTOK_WEB)
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/
