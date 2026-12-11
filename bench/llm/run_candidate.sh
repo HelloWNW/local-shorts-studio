@@ -16,7 +16,7 @@ echo "### $LABEL  gpus=$GPUS tasks=$TASKS model=$MODEL mmproj=${MMPROJ:-none} ex
 R "docker network create lss-bench >nul 2>&1 & docker rm -f lss-llm >nul 2>&1"
 T0=$(date +%s)
 R "docker run -d --name lss-llm --network lss-bench --gpus all -e CUDA_VISIBLE_DEVICES=$GPUS -v C:\lss\models:/models --entrypoint /app/llama-server $IMG -m /models/$MODEL $MM_ARG --host 0.0.0.0 --port 8080 -c 16384 -np 1 --fit on --fit-ctx 16384 --load-mode none --jinja $EXTRA" >/dev/null
-for i in $(seq 1 360); do
+for _ in $(seq 1 360); do
   st=$(R "docker exec lss-llm curl -s -o /dev/null -w %{http_code} http://localhost:8080/health" | tail -1)
   [ "$st" = "200" ] && break
   running=$(R "docker inspect -f {{.State.Running}} lss-llm" | tail -1)

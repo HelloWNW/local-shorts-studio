@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Shell scripts parse
+        run: |
+          set -e
+          for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+
+      - name: Shellcheck (warnings and above)
+        run: shellcheck -S warning $(git ls-files '*.sh')
+
+      - name: Python compiles
+        run: python -m py_compile $(git ls-files '*.py')
+
+      - name: JSON test data is valid
+        run: |
+          set -e
+          for f in $(git ls-files '*.json'); do python -m json.tool "$f" > /dev/null; done
+
+      - name: Synthetic transcript is reproducible
+        run: |
+          set -e
+          python bench/llm/make_transcript.py
+          git diff --exit-code -- bench/llm/testdata/transcript.json
+
+      - name: No machine-specific values committed
+        run: |
+          if git grep -nIE '(^|[^0-9])(192\.168|10\.[0-9]+\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|GPU-[0-9a-f]{8}-[0-9a-f]{4}-' -- . ':(exclude).github/workflows/ci.yml' | grep -v 'GPU-00000000-0000'; then
+            echo "::error::Private IP or real GPU UUID found"; exit 1
+          fi
