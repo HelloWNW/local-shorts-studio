@@ -70,7 +70,8 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
                            (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
   fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
-                           comments.py (tree + top-X/depth-Y trim), server.py (HTTP API), settings.py
+                           comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
+                           sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite

@@ -29,19 +29,21 @@ One public sample per platform, fetched live on 2026-12-11 with `--comments-top 
 |---|---|---|---|---|---|---|---|
 | YouTube | `watch?v=jNQXAC9IVRw` | ✅ 320x240 | ✅ | ✅ | ✅ `en`, `de` uploaded + `en` auto | ✅ 5 / 81 / 2 (real threads go 3 deep) | No |
 | YouTube Shorts | `shorts/XOjSScwwN78` | ✅ 1080x1920 | ✅ (the Short's caption) | — empty on this Short | — none offered | ✅ 5 / 29 / 2 | No |
-| TikTok | `@hankgreen1/video/…4758` | ✅ 576x1024 | `null`: TikTok has no titles | — this post has no caption | — none offered | — yt-dlp has no TikTok comment extractor (research: #22) | No |
+| TikTok | `@hankgreen1/video/…4758` | ✅ 576x1024 | `null`: TikTok has no titles | — this post has no caption | — none offered | — `not supported by yt-dlp; see #22` | No |
 | Instagram Reels | `reel/Chunk8-jurw` | ✅ 720x1280 | `null`: Instagram has no titles | ✅ caption | — none offered | ✅ 5 / 5 / 0 (top-level only; 12 returned) | No for this public reel |
-| X | `historyinmemes/status/…3991` | ✅ 728x720 | `null`: X has no titles | ✅ post text | — none offered | — yt-dlp has no X comment extractor (research: #22) | No for this public post |
+| X | `historyinmemes/status/…3991` | ✅ 728x720 | `null`: X has no titles | ✅ post text | — none offered | — `not supported by yt-dlp; see #22` | No for this public post |
 
 Details:
 
 - **Title.** TikTok, Instagram and X posts have no title of their own; yt-dlp invents one ("Video by …", "TikTok video #…", "<author> - <text>"). The bundle sets `title: null` and keeps the post text in `description`.
 - **Subtitles.** Every uploaded track is kept (preferred languages first). Auto-generated tracks are kept in the source language and in `fetch.subtitle_langs` (default `ja`, `en`). `.vtt` is preferred, then `.srt`. Each entry in `meta.json` → `subtitles[]` records `lang`, `kind` (`manual` or `auto`), `source_language` and `file`; a failed track gets a `reason` instead. `subtitle_languages_available` lists every track the platform offered.
 - **Comments.**
-  - We ask yt-dlp for comments on every platform and use whatever it returns. For YouTube we ask for "top" order, with a capped count (`max_comments` derived from top / depth / max_replies); other platforms are ranked by likes.
+  - Comments come from pluggable **comment sources** (`lss.fetch.comment_sources`). The pipeline is source → raw comments (flat with `parent` ids, or nested with `replies`) → `to_tree` → top-X / depth-Y trim → `comments.json`.
+  - Default sources: yt-dlp for YouTube, Shorts and Instagram. For YouTube we ask for "top" order with a capped count (`max_comments` derived from top / depth / max_replies); other sources are ranked by likes.
+  - yt-dlp returns no comments for X or TikTok (only `comment_count`), so they have no default source: comments stay empty with the reason `not supported by yt-dlp; see #22`.
   - The cut to top-X / depth-Y and the per-comment reply cap (`max_replies`) happen in our own code (`lss.fetch.comments`), whatever the platform returned.
   - `comments_summary` records the request, `source`, `sort`, how many the platform returned, and what was kept.
-  - Other comment sources can be added through `fetch_bundle(..., comments_provider=...)` (issue #22).
+  - A follow-up adds sources by implementing `CommentSource` (`name`, `platform_sorted`, `max_depth`, `ydl_params()`, `fetch()`) and registering them per platform, e.g. twscrape for X and a client for the Evil0ctal TikTok sidecar (research: #22). Sources are tried in order; a failing source is recorded in `missing.comments` and the job still succeeds.
 - **Supported sites only.** yt-dlp runs with only the YouTube, TikTok, Instagram and X extractors enabled. Any other URL, including internal hosts like `http://llm-a:8080/`, is refused as `unsupported` before any request is made. Playlists and channel pages are refused too. `lss fetch --any-site` lifts this for local experiments.
 
 ### Fetch service

@@ -14,13 +14,21 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import lss.fetch.fetcher as _fetcher
-from lss.fetch.comments import build_tree, count, max_depth, trim
+from lss.fetch.comment_sources import (  # noqa: F401 (re-exported for callers and tests)
+    DEFAULT_SOURCES,
+    CommentSource,
+    YtDlpComments,
+    no_source_reason,
+    sources_for,
+    youtube_comment_args,
+)
+from lss.fetch.comments import CommentOptions, count, max_depth, to_tree, trim
 from lss.fetch.errors import FetchError, classify_error
 from lss.fetch.fetcher import (
     FetchLimits,
@@ -37,40 +45,14 @@ SUPPORTED_EXTRACTORS = ["youtube", "tiktok", "instagram", "twitter", "twitter:ca
 
 # Platforms whose posts have no title of their own (yt-dlp makes one up from the uploader or the text).
 NO_TITLE_PLATFORMS = {"tiktok", "instagram", "x"}
-# yt-dlp has no comment extractor for these (as of the pinned version); comments are still requested, so a
-# future yt-dlp that adds one is used automatically. Other sources plug in via `comments_provider` (issue #22).
-NO_COMMENT_EXTRACTOR = {"tiktok", "x"}
-# Deepest reply level the platform returns through yt-dlp (0 = top-level only). Unlisted: no known limit.
-PLATFORM_MAX_DEPTH = {"instagram": 0}
-# Platforms that return top-level comments already in "top" order (we ask YouTube for comment_sort=top).
-PLATFORM_SORTED = {"youtube", "youtube_shorts"}
-
 SUBTITLE_EXTS = ("vtt", "srt")
 MAX_MANUAL_TRACKS = 20
-MAX_COMMENTS_REQUESTED = 5000
-_REPLY_FALLBACK = 100  # per-thread fetch cap when max_replies is None
 
 _ISO3 = {
     "eng": "en", "jpn": "ja", "kor": "ko", "spa": "es", "fra": "fr", "fre": "fr", "deu": "de", "ger": "de",
     "por": "pt", "ita": "it", "zho": "zh", "chi": "zh", "cmn": "zh", "rus": "ru", "ind": "id", "tha": "th",
     "vie": "vi", "ara": "ar", "hin": "hi", "tur": "tr", "pol": "pl", "nld": "nl", "dut": "nl",
 }  # fmt: skip
-
-
-# (url, yt-dlp info dict, options) -> flat comments in yt-dlp form ({id, parent, author, text, like_count,
-# timestamp}) or None if it has none. Used when yt-dlp returns no comments; trimming stays generic.
-CommentsProvider = Callable[[str, dict, "CommentOptions"], list[dict] | None]
-
-
-@dataclass(frozen=True)
-class CommentOptions:
-    top: int = 20
-    depth: int = 2
-    max_replies: int | None = 10
-
-    def __post_init__(self) -> None:
-        if self.top < 0 or self.depth < 0 or (self.max_replies is not None and self.max_replies < 0):
-            raise ValueError("comments top, depth and max_replies must be >= 0")
 
 
 @dataclass
@@ -155,18 +137,6 @@ def select_subtitles(info: dict, prefer: list[str] | tuple[str, ...]) -> list[di
     return out
 
 
-def youtube_comment_args(opts: CommentOptions) -> list[str]:
-    """yt-dlp youtube:max_comments = total, parents, replies, replies-per-thread, depth (top-level = depth 1).
-
-    Fetches somewhat more than needed; the exact top-X / depth-Y cut is done by comments.trim.
-    """
-    per_thread = 0 if opts.depth == 0 else (opts.max_replies if opts.max_replies is not None else _REPLY_FALLBACK)
-    per_thread *= max(1, opts.depth)  # nested replies count against the same thread
-    replies = min(opts.top * per_thread, MAX_COMMENTS_REQUESTED)
-    total = min(opts.top + replies, MAX_COMMENTS_REQUESTED)
-    return [str(total), str(opts.top), str(replies), str(per_thread), str(opts.depth + 1)]
-
-
 def _iso_date(info: dict) -> str | None:
     d = info.get("upload_date")
     if isinstance(d, str) and re.fullmatch(r"\d{8}", d):
@@ -184,15 +154,8 @@ def _safe(name: str) -> str:
 # --- the bundle -----------------------------------------------------------------------------
 
 
-def _extras_params(base: dict, platform: str, opts: CommentOptions, with_comments: bool) -> dict:
-    params = {**base, "skip_download": True}
-    if with_comments:
-        params["getcomments"] = True
-        if platform.startswith("youtube"):
-            params["extractor_args"] = {
-                "youtube": {"max_comments": youtube_comment_args(opts), "comment_sort": ["top"]}
-            }
-    return params
+def _extras_params(base: dict, comment_params: dict) -> dict:
+    return {**base, "skip_download": True, **comment_params}
 
 
 def _save_subtitles(ydl, info: dict, prefer, out_dir: Path) -> list[dict]:
@@ -226,9 +189,11 @@ def fetch_bundle(
     cookies_file: str | Path | None = None,
     ydl_factory: YdlFactory | None = None,
     allowed_extractors: list[str] | None = SUPPORTED_EXTRACTORS,
-    comments_provider: CommentsProvider | None = None,
+    comment_sources: Mapping[str, Sequence[CommentSource]] | None = None,
 ) -> Bundle:
     """Download the video (required), then subtitles and comments (best effort), and write meta.json.
+
+    comment_sources: platform -> sources tried in order (default: DEFAULT_SOURCES; see comment_sources.py).
 
     Raises FetchError when the video cannot be fetched; <job_dir>/src is then removed if this call created it.
     """
@@ -256,7 +221,7 @@ def fetch_bundle(
             cookies_file,
             factory,
             allowed_extractors,
-            comments_provider,
+            comment_sources,
         )
     except FetchError:
         if created:
@@ -278,7 +243,7 @@ def _complete(
     cookies_file,
     factory: YdlFactory,
     allowed: list[str] | None,
-    provider: CommentsProvider | None = None,
+    registry: Mapping[str, Sequence[CommentSource]] | None = None,
 ) -> dict:
     m = result.metadata
     src = result.path.parent
@@ -286,14 +251,20 @@ def _complete(
     missing: dict[str, str] = {}
     warnings = list(result.warnings)
 
-    # One metadata pass for comments + subtitle URLs. If comment extraction breaks it, retry without comments.
-    want_comments = opts.top > 0
+    # One metadata pass for subtitle URLs, plus comments for sources that ride on yt-dlp.
+    # If comment extraction breaks the pass, retry it without comments.
+    sources = sources_for(platform, registry) if opts.top > 0 else ()
+    comment_params: dict = {}
+    for source in sources:
+        comment_params.update(source.ydl_params(platform, opts))
+    want_comments = bool(comment_params)
     info: dict = {}
     tracks: list[dict] = []
     comments_error = None
     for with_comments in [True, False] if want_comments else [False]:
         logger = _Logger()
-        params = _extras_params(_base_params(limits, cookies_file, logger, allowed), platform, opts, with_comments)
+        base = _base_params(limits, cookies_file, logger, allowed)
+        params = _extras_params(base, comment_params if with_comments else {})
         try:
             with factory(params) as ydl:
                 info = ydl.extract_info(url, download=False) or {}
@@ -329,39 +300,41 @@ def _complete(
         else:
             missing["subtitles"] = f"no track in the source language or {', '.join(subtitle_langs)}"
 
-    # comments: whatever yt-dlp returned; else the optional provider; else empty with a reason
+    # comments: first source that returns a list -> to_tree -> trim; else empty with a reason
     tree: list[dict] = []
-    raw = info.get("comments")
-    source = "yt-dlp" if raw is not None else None
-    if raw is None and provider is not None and opts.top > 0:
+    raw: list[dict] | None = None
+    used: CommentSource | None = None
+    errors = [comments_error] if comments_error else []
+    for source in sources:
         try:
-            raw = provider(url, info, opts)
-            source = "provider" if raw is not None else None
-        except Exception as e:  # a broken extra source must not fail the job
-            comments_error = f"comment provider failed: {e}"[:300]
+            got = source.fetch(url, info, opts)
+        except Exception as e:  # a broken source must not fail the job
+            errors.append(f"comment source {source.name} failed: {e}"[:300])
+            continue
+        if got is not None:
+            raw, used = list(got), source
+            break
     if opts.top == 0:
         missing["comments"] = "not requested (comments.top = 0)"
-    elif raw is None and comments_error:
-        missing["comments"] = comments_error
-    elif raw is None:
-        missing["comments"] = (
-            f"yt-dlp has no comment extractor for {platform}; no comments returned"
-            if platform in NO_COMMENT_EXTRACTOR
-            else "platform returned no comments (disabled, or login cookies needed)"
-        )
+    elif not sources:
+        missing["comments"] = no_source_reason(platform)
+    elif used is None:
+        missing["comments"] = "; ".join(errors) or "platform returned no comments (disabled, or login cookies needed)"
     else:
         tree = trim(
-            build_tree(raw),
+            to_tree(raw),
             opts.top,
             opts.depth,
             max_replies=opts.max_replies,
-            platform_sorted=platform in PLATFORM_SORTED and source == "yt-dlp",
+            platform_sorted=used.platform_sorted,
         )
         if not raw:
             missing["comments"] = "the post has no comments"
-        cap = PLATFORM_MAX_DEPTH.get(platform)
-        if cap is not None and cap < opts.depth and source == "yt-dlp":
-            missing["comment_depth"] = f"{platform} returns comments {cap} level(s) deep only; asked for {opts.depth}"
+        cap = used.max_depth
+        if cap is not None and cap < opts.depth:
+            missing["comment_depth"] = (
+                f"{used.name} returns {platform} comments {cap} level(s) deep only; asked for {opts.depth}"
+            )
     (src / "comments.json").write_text(json.dumps(tree, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
     meta = {
@@ -386,8 +359,8 @@ def _complete(
         },
         "comments_summary": {
             "requested": asdict(opts),
-            "source": source,
-            "sort": "top" if platform in PLATFORM_SORTED and source == "yt-dlp" else "likes",
+            "source": used.name if used else None,
+            "sort": None if used is None else ("top" if used.platform_sorted else "likes"),
             "returned_by_platform": None if raw is None else len(raw),
             "top_level": len(tree),
             "total": count(tree),

@@ -1,12 +1,25 @@
-"""Comment trees for the ingest bundle: build from yt-dlp's flat list, trim to top-X / depth-Y (issue #21).
+"""Comment trees for the ingest bundle: normalise a source's raw comments, trim to top-X / depth-Y (issue #21).
 
-yt-dlp returns comments as a flat list whose `parent` is "root" or the id of another comment.
-Trimming is done here, whatever the platform returned, so the bundle always honours the request.
+A comment source (see comment_sources.py) returns either a flat list whose `parent` is "root" or another
+comment's id (yt-dlp's form) or a nested list with `replies`. `to_tree` turns both into nodes
+{id, author, text, likes, timestamp, replies}; `trim` then applies the request, whatever the source returned.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class CommentOptions:
+    top: int = 20  # top-level comments to keep; 0 = none
+    depth: int = 2  # reply levels: 0 = top-level only, 1 = plus direct replies, ...
+    max_replies: int | None = 10  # per comment; None = no cap
+
+    def __post_init__(self) -> None:
+        if self.top < 0 or self.depth < 0 or (self.max_replies is not None and self.max_replies < 0):
+            raise ValueError("comments top, depth and max_replies must be >= 0")
 
 
 def _node(c: dict) -> dict:
@@ -14,7 +27,7 @@ def _node(c: dict) -> dict:
         "id": str(c.get("id")),
         "author": c.get("author"),
         "text": c.get("text") or "",
-        "likes": c.get("like_count") or 0,
+        "likes": (c.get("like_count") if c.get("like_count") is not None else c.get("likes")) or 0,
         "timestamp": c.get("timestamp"),
         "replies": [],
     }
@@ -33,6 +46,23 @@ def build_tree(flat: Iterable[dict]) -> list[dict]:
         else:
             roots.append(node)
     return roots
+
+
+def _nested(c: dict) -> dict:
+    node = _node(c)
+    node["replies"] = [_nested(r) for r in c.get("replies") or [] if isinstance(r, dict) and r.get("id") is not None]
+    return node
+
+
+def to_tree(raw: Iterable[dict]) -> list[dict]:
+    """Normalise a source's comments: flat with `parent` ids (yt-dlp) or nested with `replies`.
+
+    Accepts `like_count` or `likes`. Entries without an id are dropped.
+    """
+    items = [c for c in raw if isinstance(c, dict)]
+    if any("replies" in c for c in items):
+        return [_nested(c) for c in items if c.get("id") is not None]
+    return build_tree(items)
 
 
 def _by_likes(nodes: list[dict]) -> list[dict]:

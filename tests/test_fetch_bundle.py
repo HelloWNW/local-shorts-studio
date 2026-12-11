@@ -188,9 +188,10 @@ def test_tiktok_missing_parts_have_reasons(tmp_path):
     meta = b.meta
     assert meta["platform"] == "tiktok"
     assert meta["title"] is None and "no separate title" in meta["missing"]["title"]
-    assert "no comment extractor" in meta["missing"]["comments"]
+    assert meta["missing"]["comments"] == "not supported by yt-dlp; see #22"
     assert "no subtitles" in meta["missing"]["subtitles"]
-    assert any(p.get("getcomments") for p in sc.calls)  # still asked: use whatever yt-dlp gives
+    assert not any(p.get("getcomments") for p in sc.calls)  # no source for TikTok yet: don't ask yt-dlp
+    assert meta["comments_summary"]["source"] is None
     assert json.loads((tmp_path / "job" / "src" / "comments.json").read_text()) == []
     assert (tmp_path / "job" / "src" / "video.mp4").exists()
 
@@ -322,47 +323,109 @@ def test_comment_options_validation():
         CommentOptions(top=-1)
 
 
-def test_tiktok_uses_comments_if_ytdlp_returns_them(tmp_path):
-    info = yt_info(extractor_key="TikTok", subtitles={}, automatic_captions={})
-    sc = Scenario(info, comments=[com("x", likes=1), com("y", likes=9), com("y1", "y", likes=0)])
-    b = fetch_bundle("https://www.tiktok.com/@a/video/1", tmp_path / "job", ydl_factory=sc.factory)
-    assert "comments" not in b.meta["missing"]
-    assert b.meta["comments_summary"]["source"] == "yt-dlp"
-    assert (b.meta["comments_summary"]["top_level"], b.meta["comments_summary"]["max_depth"]) == (2, 1)
+class FakeSource:
+    """A non-yt-dlp source, e.g. twscrape for X: returns a nested tree."""
+
+    def __init__(self, name, result=None, exc=None, platform_sorted=False, max_depth=None):
+        self.name, self.result, self.exc = name, result, exc
+        self.platform_sorted, self.max_depth = platform_sorted, max_depth
+        self.calls = []
+
+    def ydl_params(self, platform, opts):
+        return {}
+
+    def fetch(self, url, info, opts):
+        self.calls.append((url, opts.top, info.get("id")))
+        if self.exc:
+            raise self.exc
+        return self.result
 
 
-def test_comments_provider_fills_gap(tmp_path):
-    info = yt_info(extractor_key="Twitter", subtitles={}, automatic_captions={})
-    calls = []
+NESTED = [
+    {"id": "r1", "author": "u1", "text": "t1", "likes": 3, "timestamp": 1, "replies": []},
+    {
+        "id": "r2",
+        "author": "u2",
+        "text": "t2",
+        "likes": 7,
+        "timestamp": 2,
+        "replies": [{"id": "r2a", "likes": 1, "replies": [{"id": "r2aa", "likes": 0}]}],
+    },
+]
 
-    def provider(url, info, opts):
-        calls.append((url, opts.top))
-        return [com("r1", likes=3), com("r2", likes=7), com("r2a", "r2"), com("r2aa", "r2a")]
 
+def x_info():
+    return yt_info(extractor_key="Twitter", subtitles={}, automatic_captions={})
+
+
+def test_source_interface_and_defaults():
+    from lss.fetch.comment_sources import DEFAULT_SOURCES, CommentSource, YtDlpComments, sources_for
+
+    assert isinstance(YtDlpComments(), CommentSource)
+    assert isinstance(FakeSource("x"), CommentSource)
+    assert sources_for("x") == () and sources_for("tiktok") == ()
+    assert [s.name for s in sources_for("youtube")] == ["yt-dlp"]
+    assert DEFAULT_SOURCES["instagram"][0].max_depth == 0
+    assert [s.name for s in sources_for("vimeo")] == ["yt-dlp"]  # --any-site platforms try yt-dlp
+
+
+def test_registered_source_fills_x_comments(tmp_path):
+    src = FakeSource("twscrape", result=NESTED)
+    sc = Scenario(x_info())
     b = fetch_bundle(
         "https://x.com/a/status/1",
         tmp_path / "job",
-        ydl_factory=Scenario(info).factory,
+        ydl_factory=sc.factory,
         comments=CommentOptions(top=1, depth=1),
-        comments_provider=provider,
+        comment_sources={"x": (src,)},
     )
-    assert calls == [("https://x.com/a/status/1", 1)]
+    assert src.calls == [("https://x.com/a/status/1", 1, "vid1")]  # gets yt-dlp's info too
+    assert not any(p.get("getcomments") for p in sc.calls)  # a non-yt-dlp source adds no yt-dlp params
     s = b.meta["comments_summary"]
-    assert (s["source"], s["sort"], s["top_level"], s["total"], s["max_depth"]) == ("provider", "likes", 1, 2, 1)
+    assert (s["source"], s["sort"], s["top_level"], s["total"], s["max_depth"]) == ("twscrape", "likes", 1, 2, 1)
+    tree = json.loads((tmp_path / "job" / "src" / "comments.json").read_text())
+    assert tree[0]["id"] == "r2" and tree[0]["replies"][0]["id"] == "r2a"
+    assert set(tree[0]) == {"id", "author", "text", "likes", "timestamp", "replies"}
     assert "comments" not in b.meta["missing"]
 
 
-def test_comments_provider_failure_is_a_reason(tmp_path):
-    info = yt_info(extractor_key="TikTok", subtitles={}, automatic_captions={})
+def test_sources_tried_in_order(tmp_path):
+    first = FakeSource("primary", result=None)
+    broken = FakeSource("broken", exc=RuntimeError("blocked"))
+    last = FakeSource("fallback", result=NESTED, max_depth=0)
+    b = fetch_bundle(
+        "https://x.com/a/status/1",
+        tmp_path / "job",
+        ydl_factory=Scenario(x_info()).factory,
+        comment_sources={"x": (first, broken, last)},
+    )
+    assert b.meta["comments_summary"]["source"] == "fallback"
+    assert "fallback returns x comments 0 level(s) deep only" in b.meta["missing"]["comment_depth"]
 
-    def provider(url, info, opts):
-        raise RuntimeError("blocked")
 
+def test_all_sources_failing_is_a_reason(tmp_path):
+    src = FakeSource("evil0ctal", exc=RuntimeError("sidecar down"))
     b = fetch_bundle(
         "https://www.tiktok.com/@a/video/1",
         tmp_path / "job",
-        ydl_factory=Scenario(info).factory,
-        comments_provider=provider,
+        ydl_factory=Scenario(yt_info(extractor_key="TikTok", subtitles={}, automatic_captions={})).factory,
+        comment_sources={"tiktok": (src,)},
     )
-    assert "comment provider failed: blocked" in b.meta["missing"]["comments"]
+    assert "comment source evil0ctal failed: sidecar down" in b.meta["missing"]["comments"]
     assert (tmp_path / "job" / "src" / "video.mp4").exists()
+
+
+def test_ytdlp_source_can_be_registered_for_tiktok(tmp_path):
+    from lss.fetch.comment_sources import YtDlpComments
+
+    info = yt_info(extractor_key="TikTok", subtitles={}, automatic_captions={})
+    sc = Scenario(info, comments=[com("x", likes=1), com("y", likes=9), com("y1", "y", likes=0)])
+    b = fetch_bundle(
+        "https://www.tiktok.com/@a/video/1",
+        tmp_path / "job",
+        ydl_factory=sc.factory,
+        comment_sources={"tiktok": (YtDlpComments(),)},
+    )
+    assert any(p.get("getcomments") for p in sc.calls)
+    s = b.meta["comments_summary"]
+    assert (s["source"], s["top_level"], s["max_depth"]) == ("yt-dlp", 2, 1)

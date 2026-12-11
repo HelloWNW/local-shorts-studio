@@ -1,6 +1,6 @@
 import pytest
 
-from lss.fetch.comments import build_tree, count, max_depth, trim
+from lss.fetch.comments import CommentOptions, build_tree, count, max_depth, to_tree, trim
 
 
 def c(id, parent="root", likes=0, ts=0):
@@ -88,3 +88,17 @@ def test_trim_does_not_mutate_input():
 def test_negative_rejected(kw):
     with pytest.raises(ValueError):
         trim([], **kw)
+
+
+def test_to_tree_accepts_flat_and_nested():
+    assert to_tree(FLAT) == build_tree(FLAT)
+    nested = [{"id": 1, "likes": 4, "replies": [{"id": 2, "like_count": 1, "replies": [{"text": "no id"}]}]}]
+    tree = to_tree(nested)
+    assert tree[0]["id"] == "1" and tree[0]["likes"] == 4
+    assert tree[0]["replies"][0]["likes"] == 1 and tree[0]["replies"][0]["replies"] == []
+    assert max_depth(trim(tree, top=5, depth=5)) == 1
+
+
+def test_comment_options_validation():
+    with pytest.raises(ValueError):
+        CommentOptions(depth=-1)
