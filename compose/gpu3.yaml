@@ -1,0 +1,11 @@
+# Overlay: GPU slot C (llm-c). Use with compose.yaml and gpu2.yaml for a 3-GPU box.
+services:
+  llm-c:
+    extends: { file: llm-common.yaml, service: llm }
+    environment:
+      CUDA_VISIBLE_DEVICES: "${GPU_SLOT_C_UUID:?set GPU_SLOT_C_UUID in .env}"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, device_ids: ["${GPU_SLOT_C_UUID}"], capabilities: [gpu] }

@@ -35,3 +35,6 @@ results.jsonl
 
 # lss init output
 /config.yaml
+
+# Model files (bind-mounted into the llm-<slot> containers)
+/models/

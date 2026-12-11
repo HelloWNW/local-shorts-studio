@@ -1,0 +1,11 @@
+# Overlay: GPU slot B (llm-b). Use with compose.yaml for a 2-GPU box.
+services:
+  llm-b:
+    extends: { file: llm-common.yaml, service: llm }
+    environment:
+      CUDA_VISIBLE_DEVICES: "${GPU_SLOT_B_UUID:?set GPU_SLOT_B_UUID in .env}"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, device_ids: ["${GPU_SLOT_B_UUID}"], capabilities: [gpu] }
