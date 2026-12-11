@@ -1,0 +1,90 @@
+# Local Shorts Studio
+
+**Version:** none yet (design only) | **Port:** not assigned (no server yet) | **Stack:** Bash, Python 3 (stdlib), CuPy, Docker + llama.cpp; planned: Python service, Ollama, yt-dlp, ffmpeg, faster-whisper, cloudflared
+
+## What
+A planned MCP server that turns a video URL into a Japanese-subtitled vertical short. All inference runs on local GPUs, and the finished clip is uploaded to YouTube as a private video.
+
+**Status: design complete, implementation not started.** The only code is GPU and LLM benchmark tooling in `bench/`. The design is in `README.md`, and its section 14 sets the rules for implementers.
+
+## Quick Start
+
+```bash
+./setup.sh                                 # Check tools, regenerate test transcript, fetch test frames
+bash bench/gpu/run_stress.sh <GPU-UUID> 60 # GPU stress test (on the WSL/Linux GPU host)
+python3 -m py_compile bench/llm/bench.py   # Quick syntax check (no test suite yet)
+```
+
+## Commands
+
+```bash
+# Setup
+./setup.sh                                  # Prerequisites, transcript, frames (no sudo)
+python3 bench/llm/make_transcript.py        # Regenerate bench/llm/testdata/transcript.json
+bash bench/llm/fetch_frames.sh              # Download Sintel trailer, extract 4 frames (needs ffmpeg, curl)
+
+# GPU stability test (WSL; script expects gpu_stress.py in /mnt/c/lss/bench)
+bash bench/gpu/run_stress.sh <GPU-UUID> [burn_sec]
+
+# LLM benchmark (remote llama.cpp server on a GPU host over SSH)
+export LSS_HOST=user@gpu-host               # SSH target, required by run_candidate.sh
+bash bench/llm/run_candidate.sh <label> <gpu-uuids-comma> <tasks> <model-under-/models> [mmproj | --] [-- extra llama-server args]
+python3 bench/llm/bench.py --url http://<host>:8080 --label <label> --tasks highlight,narration,vision --data bench/llm/testdata --out results.jsonl
+
+# Checks (no lint, build, or test framework yet)
+python3 -m py_compile bench/llm/bench.py bench/llm/make_transcript.py bench/gpu/gpu_stress.py
+bash -n setup.sh bench/gpu/run_stress.sh bench/llm/run_candidate.sh bench/llm/dl.sh bench/llm/fetch_frames.sh
+```
+
+Replace `<...>` placeholders before running. Details, host layout, and metric definitions: `bench/README.md`.
+
+## Architecture
+
+```
+bench/
+  gpu/gpu_stress.py        CuPy stress test: PCIe, VRAM patterns, SGEMM burn + checks
+  gpu/run_stress.sh        WSL wrapper: venv, nvidia-smi monitor, summary
+  llm/bench.py             stdlib client: highlight / narration / vision tasks
+  llm/run_candidate.sh     starts llama-server in Docker on GPU host over SSH, runs bench.py
+  llm/make_transcript.py   builds synthetic 15-min transcript with planted highlight
+  llm/dl.sh                Hugging Face download with free-space guard
+  llm/fetch_frames.sh      downloads Sintel CC-BY trailer, extracts frames
+  llm/testdata/            transcript.json (generated); frames/ (fetched, gitignored)
+```
+
+The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp container on the GPU host, then runs `bench.py` in a second container on the same Docker network. `bench.py` posts OpenAI-compatible chat requests and appends one JSON line per run to `results.jsonl`. The planned service (README section 4) is an MCP endpoint behind a Cloudflare Tunnel, with per-GPU model slots.
+
+## Key Files
+
+- `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
+- `bench/README.md`: how to run both benchmarks, env vars, metric meanings
+- `bench/llm/bench.py`: task benchmark and checks
+- `bench/gpu/gpu_stress.py`: single-GPU stability test
+- `bench/llm/run_candidate.sh`: remote llama-server lifecycle over SSH
+- `bench/llm/testdata/transcript.json`: fixture with a planted highlight at 460–506 s
+- `setup.sh`: workstation bootstrap for the bench tooling
+- `.env.example`: planned service configuration (no code reads it yet)
+
+## Configuration
+
+Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candidate.sh`) and `LLAMA_IMAGE` (optional). Neither is in `.env.example`.
+
+`.env.example` holds the planned service settings. Copy it to `.env` once the service exists:
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `PUBLIC_DOMAIN` | when built | Domain that fronts the MCP endpoint (Cloudflare Tunnel) |
+| `GPU_SLOT_A_UUID` | when built | First (or only) GPU, pinned by UUID. One GPU is enough: tasks run in sequence |
+| `GPU_SLOT_B_UUID`, `GPU_SLOT_C_UUID` | optional | Extra GPUs; which task uses which GPU first is set by per-task priority lists in `config.yaml` |
+| `DEEPL_API_KEY` | optional | Only when `translate.backend: deepl` |
+| `CLOUDFLARE_TUNNEL_TOKEN` | when built | Token for the cloudflared service |
+| `MCP_BEARER_TOKEN` | no | Optional static bearer token; empty disables it |
+| `YOUTUBE_CLIENT_ID` | when built | Google OAuth client ID for YouTube upload |
+| `YOUTUBE_CLIENT_SECRET` | when built | Google OAuth client secret |
+| `YOUTUBE_REFRESH_TOKEN` | when built | OAuth refresh token, encrypted at rest |
+| `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
+| `COOKIES_FILE` | no | Optional cookies file for sites that need login |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
