@@ -32,7 +32,7 @@ On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/
 python3 bench/llm/make_transcript.py        # Regenerate bench/llm/testdata/transcript.json
 bash bench/llm/fetch_frames.sh              # Download Sintel trailer, extract 4 frames (needs ffmpeg, curl)
 
-# GPU stability test (WSL; script expects gpu_stress.py in /mnt/c/lss/bench)
+# GPU stability test (on the GPU machine; gpu_stress.py next to the script or in $LSS_BENCH_DIR)
 bash bench/gpu/run_stress.sh <GPU-UUID> [burn_sec]
 
 # LLM benchmark (remote llama.cpp server on a GPU host over SSH)

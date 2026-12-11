@@ -18,23 +18,23 @@ Run `./setup.sh` from the repository root first. It checks for `python3`, `ffmpe
 
 ### Host layout the scripts expect
 
-The scripts hard-code these paths. Create them, or edit the variables at the top of each script.
+The scripts take their folders from environment variables:
 
 | Machine | Path | Used by |
 |---|---|---|
-| WSL | `/mnt/c/lss/bench/` (must contain `gpu_stress.py`; logs are written here) | `gpu/run_stress.sh` |
-| WSL | `/opt/lss-bench/` (Python venv, created on first run) | `gpu/run_stress.sh`, `llm/dl.sh` |
-| WSL | `/mnt/c/lss/models/` | `llm/dl.sh` |
-| GPU host | `C:\lss\models`, mounted at `/models` in the container | `llm/run_candidate.sh` |
-| GPU host | `C:\lss\llm\bench`, mounted at `/b` (copy `llm/bench.py` and `llm/testdata/` here) | `llm/run_candidate.sh` |
+| GPU machine | `LSS_BENCH_DIR` (default: the script's folder; must contain `gpu_stress.py`; logs are written here) | `gpu/run_stress.sh` |
+| GPU machine | `LSS_VENV` (default `/opt/lss-bench`, Python venv created on first run; `HF_CLI` overrides the `hf` path) | `gpu/run_stress.sh`, `llm/dl.sh` |
+| GPU machine | `LSS_MODELS_DIR` (download target) | `llm/dl.sh` |
+| GPU host | `LSS_HOST_MODELS_DIR`: the same models folder as Docker on the GPU host sees it, mounted at `/models` | `llm/run_candidate.sh` |
+| GPU host | `LSS_HOST_BENCH_DIR`, mounted at `/b` (copy `llm/bench.py` and `llm/testdata/` here) | `llm/run_candidate.sh` |
 
 ## GPU stability test
 
 `gpu/gpu_stress.py` runs on one GPU, selected by UUID. `gpu/run_stress.sh` wraps it: it sets `CUDA_VISIBLE_DEVICES`, starts an `nvidia-smi` monitor, and prints a summary.
 
 ```bash
-# In WSL: copy the stress test where run_stress.sh expects it
-cp bench/gpu/gpu_stress.py /mnt/c/lss/bench/
+# On the GPU machine: run from a checkout (gpu_stress.py sits next to run_stress.sh),
+# or copy both scripts into a folder and point LSS_BENCH_DIR at it
 
 # Find the UUID of the GPU under test
 nvidia-smi -L
@@ -139,7 +139,7 @@ Each line in `results.jsonl` has these fields:
 
 ### Other scripts
 
-- `llm/dl.sh <hf-repo> <local-dir> <include-pattern>...` downloads a model into `/mnt/c/lss/models` in WSL. It refuses to download if C: would have less than `MIN_FREE_GB` (default 50) free afterwards. Example: `bash bench/llm/dl.sh example-org/example-model-GGUF example-model "*Q4_K_M*"`.
+- `llm/dl.sh <hf-repo> <local-dir> <include-pattern>...` downloads a model into `$LSS_MODELS_DIR`. It refuses to download if that disk would have less than `MIN_FREE_GB` (default 50) free afterwards. Example: `bash bench/llm/dl.sh example-org/example-model-GGUF example-model "*Q4_K_M*"`.
 - `llm/make_transcript.py` regenerates the synthetic transcript. The output is deterministic.
 - `llm/fetch_frames.sh` downloads the Sintel trailer and extracts the four frames used by the `vision` task.
 

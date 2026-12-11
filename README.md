@@ -63,7 +63,7 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 | C1 | **All inference runs locally**, except one opt-in exception: **translation may use the DeepL API** (`translate.backend: deepl`). No external LLM, vision, ASR, or TTS APIs. | Gemini, OpenAI, ElevenLabs, and **Edge-TTS** are not allowed. Edge-TTS calls Microsoft's online service. With `translate.backend: local_llm` the whole pipeline stays offline. |
 | C2 | Network egress is limited to **fetching the source** (yt-dlp), **uploading to YouTube**, the **Cloudflare tunnel** for the MCP endpoint, and **DeepL** when enabled. | No telemetry, no cloud fallbacks. Containers that don't need network access should have none. |
 | C3 | **Finished videos don't stay on local disk.** | Upload, verify, delete. Intermediates are deleted when each job ends (§9). |
-| C4 | **Hardware-agnostic: one GPU or more.** GPUs may also be shared with other services (e.g. a media server's transcoder). | One GPU means a single sequential pipeline; several GPUs get a per-task priority list. Which GPU does what, and which GPUs carry outside work, is **configuration, not code** (§2, §5, §10). Check before every GPU stage. Back off rather than compete. |
+| C4 | **Hardware-agnostic: one GPU or more.** GPUs may also be shared with other workloads (e.g. video transcoding or a desktop session). | One GPU means a single sequential pipeline; several GPUs get a per-task priority list. Which GPU does what, and which GPUs carry outside work, is **configuration, not code** (§2, §5, §10). Check before every GPU stage. Back off rather than compete. |
 | C5 | **Source-agnostic.** | Any source language, any of the supported platforms, landscape or vertical. |
 | C6 | **Use only sources you have rights to**, even for experiments. | See §12. |
 
@@ -112,13 +112,13 @@ Pick a model per task to fit the GPU at the top of its priority list. MoE text m
 
 ### 2.4 Example setup (reference build)
 
-One tested configuration. Yours can differ.
+One tested configuration. Yours can differ. A GPU in a narrow PCIe slot (e.g. x1) works for ASR but loads models slowly, so give it the task with the smallest model.
 
 | GPU | Arch / CC | VRAM | Role (priority 1) | Notes |
 |---|---|---|---|---|
-| RTX 3060 | Ampere / 8.6 | 12 GB | `text_llm` (MoE, experts in RAM) | Also used by the desktop/media server |
+| RTX 3060 | Ampere / 8.6 | 12 GB | `text_llm` (MoE, experts in RAM) | |
 | GTX 1080 Ti | Pascal / 6.1 | 11 GB | `vlm` | |
-| GTX 1080 Ti | Pascal / 6.1 | 11 GB | `asr` | PCIe x1 slot. Fine for ASR, slow model loads |
+| GTX 1080 Ti | Pascal / 6.1 | 11 GB | `asr` | |
 
 ### 2.5 Pascal caveats (GTX 10-series and similar) ⚠️
 
@@ -310,12 +310,12 @@ A GPU passes admission for a stage if **all** of these hold:
 
 1. `free_vram ≥ stage_budget + safety_margin`. Budgets are measured in Phase 1.
 2. The orchestrator's own lock for that GPU is free.
-3. **Outside-workload policy** is satisfied. NVML lists processes using each GPU. Any process that isn't one of our containers counts as an outside workload (e.g. a media server's ffmpeg). On Windows + WSL2 hosts, NVML inside containers can't see Windows processes, so a small host-side probe reports them instead ⚠️. Each GPU has a policy:
+3. **Outside-workload policy** is satisfied. NVML lists processes using each GPU. Any process that isn't one of our containers counts as an outside workload (e.g. a video transcoder). On Windows + WSL2 hosts, NVML inside containers can't see Windows processes, so a small host-side probe reports them instead ⚠️. Each GPU has a policy:
    - `coexist`: allowed if VRAM fits. Good for light outside work.
    - `avoid`: use this GPU only if no other candidate passes.
    - `never`: skip this GPU while outside work is running.
    
-   Suggested default for a GPU that a media server transcodes on: `avoid`. A tone-mapped 4K transcode can stutter when an LLM is saturating the same GPU's compute, even if VRAM fits. On a single-GPU box, `avoid` behaves like `coexist` because there is no other candidate.
+   Suggested default for a GPU that also does video transcoding: `avoid`. A tone-mapped 4K transcode can stutter when an LLM is saturating the same GPU's compute, even if VRAM fits. On a single-GPU box, `avoid` behaves like `coexist` because there is no other candidate.
 
 Checks run **at submit time** and **immediately before each GPU stage**, because outside work can start mid-job. These checks race with outside processes, so they're best-effort. Failure detection and retry (§5.4) are the real safety net.
 
@@ -337,7 +337,7 @@ Checks run **at submit time** and **immediately before each GPU stage**, because
 
 ### 5.6 Pinning GPUs to containers
 
-GPUs are pinned by **UUID** (`nvidia-smi -L`), never by index. One `llm-<slot>` service per GPU; a single-GPU install has only `llm-a`. Set `CUDA_VISIBLE_DEVICES=<UUID>` as well as `device_ids`: under Docker Desktop + WSL2, every container sees every GPU, and the environment variable is what actually isolates it (verified).
+GPUs are pinned by **UUID** (`nvidia-smi -L`), never by index. One `llm-<slot>` service per GPU; a single-GPU install has only `llm-a`. Set `CUDA_VISIBLE_DEVICES=<UUID>` as well as `device_ids`: under Docker Desktop + WSL2, every container sees every GPU, and the environment variable is what actually isolates it.
 
 ```yaml
 # Skeleton — one llm-<slot> per GPU in config.yaml. Pin image tags.
@@ -567,7 +567,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 ### 7.10 Render
 
 - ffmpeg: trim/crop → burn ASS → mix (ducked original + narration + SFX) → `loudnorm` (≈ −14 LUFS) → H.264/AAC MP4, 1080×1920, ≤ 60 s by default.
-- **CPU encoding (libx264)** by default, leaving NVENC to other services (e.g. a media server).
+- **CPU encoding (libx264)** by default, leaving NVENC to other services.
 
 ---
 
@@ -653,7 +653,7 @@ models:                 # pick models that fit your VRAM (§2.3)
 
 ```yaml
 gpus:
-  gpu0: { uuid: "GPU-…", slot: llm-a, outside_policy: avoid }    # shared with a media server
+  gpu0: { uuid: "GPU-…", slot: llm-a, outside_policy: avoid }    # shared with other GPU work
   gpu1: { uuid: "GPU-…", slot: llm-b, outside_policy: coexist }
   gpu2: { uuid: "GPU-…", slot: asr,   outside_policy: coexist }
 placement:
