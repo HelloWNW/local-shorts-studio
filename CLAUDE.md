@@ -18,6 +18,8 @@ uv venv .venv --python 3.12 && uv pip install -p .venv -e '.[dev]'   # Python pa
 .venv/bin/lss init                         # Write config.yaml + .env (GPU UUIDs, COMPOSE_FILE) for the detected GPUs
 docker compose up -d                       # Start one llama.cpp slot (llm-a, llm-b, ...) per GPU; models in ./models
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
+uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
+.venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -53,12 +55,15 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 src/lss/
   gpus.py                  nvidia-smi parsing, per-GPU container isolation check
   config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
-  cli.py                   `lss doctor | init | config validate | slots plan|check | run`
+  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | run`
   slots/client.py          stdlib client for llama-server in router mode (models load/unload, chat, json_schema, images)
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
 compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays
+  asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
+                           core.py (speech ratio, speechless, language windows), srt.py, engine.py
+                           (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/

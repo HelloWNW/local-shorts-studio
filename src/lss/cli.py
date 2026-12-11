@@ -1,8 +1,9 @@
-"""`lss` command line: doctor, init, config validate, slots, run."""
+"""`lss` command line: doctor, init, config validate, slots, asr, run."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -125,6 +126,61 @@ def cmd_slots_check(args: argparse.Namespace) -> int:
     return 0 if all(r.ok for r in results) else 1
 
 
+def cmd_asr(args: argparse.Namespace) -> int:
+    from lss.asr import runner
+    from lss.asr.devices import candidates_for
+    from lss.asr.srt import to_srt
+
+    src = Path(args.input)
+    if not src.is_file():
+        print(f"input not found: {src}", file=sys.stderr)
+        return 2
+    cfg = None
+    cfg_path = Path(args.config) if args.config else Path("config.yaml")
+    if args.config or cfg_path.exists():
+        try:
+            cfg = load_config(cfg_path)
+        except (OSError, yaml.YAMLError, ValidationError) as e:
+            print(f"invalid config {cfg_path}:\n{e}", file=sys.stderr)
+            return 2
+    try:
+        candidates = candidates_for(cfg, args.device)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    model = args.model or (cfg.models.asr if cfg else "large-v3-turbo")
+    try:
+        res = runner.run_asr(
+            src, candidates, model=model, language=args.language, min_speech_ratio=args.min_speech_ratio
+        )
+    except runner.AsrError as e:
+        print(str(e), file=sys.stderr)
+        for a in e.attempts:
+            print(f"  {a['device']}: {a['error']}", file=sys.stderr)
+        return 1
+    out = Path(args.out_dir) if args.out_dir else src.parent
+    out.mkdir(parents=True, exist_ok=True)
+    rec_path = out / f"{src.stem}.asr.json"
+    rec_path.write_text(json.dumps(res.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    where = f"{res.device}/{res.compute_type or '-'}"
+    secs = res.timings.get("total_sec", 0.0)
+    if res.speechless:
+        print(f"speechless: speech {res.speech_ratio:.0%} < {args.min_speech_ratio:.0%} on {where} in {secs:.1f} s")
+        print(f"wrote {rec_path}")
+    else:
+        srt_path = out / f"{src.stem}.srt"
+        srt_path.write_text(to_srt(res.segments), encoding="utf-8")
+        conf = "forced" if res.language_confidence is None else f"{res.language_confidence:.2f}"
+        print(
+            f"{res.language} ({conf}) on {where}, speech {res.speech_ratio:.0%}, "
+            f"{len(res.segments)} segments in {secs:.1f} s"
+        )
+        print(f"wrote {srt_path} and {rec_path}")
+    for w in res.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     print("`lss run` is not implemented yet (README §14 phases 2-8)", file=sys.stderr)
     return 2
@@ -171,6 +227,15 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "check":
             sp.add_argument("--image", help="use this image for the vlm check instead of the built-in test image")
             sp.add_argument("--unload", action="store_true", help="unload all models afterwards (frees VRAM)")
+    a = sub.add_parser("asr", help="transcribe an audio or video file to SRT (faster-whisper)")
+    a.add_argument("input", help="audio or video file")
+    a.add_argument("--device", help="cpu or a GPU name from config gpus (default: walk placement.asr)")
+    a.add_argument("--config", help="config.yaml (default: ./config.yaml if present, else CPU only)")
+    a.add_argument("--model", help="faster-whisper model (default: models.asr, else large-v3-turbo)")
+    a.add_argument("--language", help="force the source language (e.g. en, ja); skips detection")
+    a.add_argument("--min-speech-ratio", type=float, default=0.10, help="below this speech coverage: speechless")
+    a.add_argument("--out-dir", help="where to write <name>.srt and <name>.asr.json (default: next to input)")
+    a.set_defaults(func=cmd_asr)
 
     r = sub.add_parser("run", help="process one video URL (not implemented yet)")
     r.add_argument("url")
