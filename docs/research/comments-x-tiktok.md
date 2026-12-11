@@ -161,5 +161,6 @@ Open:
 ## Open questions
 
 - Evil0ctal and TikTok-Api with real cookies: comment count, depth and stability are unmeasured until step 2 above runs.
+- **Evil0ctal without a browser:** with imported cookies, its default `signing.mode = native` signs TikTok requests in pure Python, and the `browser` profile is only for minting guest identities and an optional fallback signer. Open risk: upstream issue #852 (2026-12-11) reports stale TikTok signer constants in v5.2.0 (`SIGNING_BUILD_DRIFT`). If comments fail for that reason, wait for the fix or enable the browser fallback.
 - Rate limits under sustained use are unknown for both platforms. Phase 2 saw a per-IP block on one TikTok video.
 - Re-check after every twscrape or Evil0ctal upgrade, as for `docs/fetch-platforms.md`.
