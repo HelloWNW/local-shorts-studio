@@ -2,8 +2,8 @@
 # Usage: run_stress.sh <GPU-UUID> [burn_sec]
 set -euo pipefail
 UUID="$1"; BURN="${2:-600}"
-DIR=/mnt/c/lss/bench
-VENV=/opt/lss-bench
+DIR="${LSS_BENCH_DIR:-$(cd "$(dirname "$0")" && pwd)}"   # folder with gpu_stress.py; logs go here
+VENV="${LSS_VENV:-/opt/lss-bench}"
 if [ ! -x "$VENV/bin/python" ]; then
   python3 -m venv "$VENV"
   "$VENV/bin/pip" install -q --upgrade pip
