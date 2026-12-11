@@ -438,6 +438,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 - Model ⚠️: `large-v3-turbo` int8 as default (multilingual, ~2–3 GB; on GPUs under 4 GB or CPU-only, use `medium`). Accuracy drops for low-resource languages. Record per-language results in Phase 3.
 - Output: SRT, word timestamps, detected language + confidence. A low-confidence result adds a warning.
 - **No-speech detection:** if speech coverage < `min_speech_ratio` (e.g. 10%), mark the job `speechless` (§7.5).
+- CLI: `lss asr <audio-or-video> [--device cpu|gpuN] [--model …] [--language …]` writes `<name>.srt` and `<name>.asr.json` (device, compute type, language + confidence, speech ratio, per-step timings, attempts). Each device runs in its own worker process with `CUDA_VISIBLE_DEVICES=<UUID>`; on failure the next entry in `placement.asr` is tried, then CPU. Needs the `asr` extra.
 
 ### 7.5 Highlight selection
 

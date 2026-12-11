@@ -19,6 +19,9 @@ dev = [
   "pytest>=8",
   "ruff>=0.8",
 ]
+asr = [
+  "faster-whisper>=1.1",
+]
 
 [project.scripts]
 lss = "lss.cli:main"
