@@ -15,7 +15,9 @@ bash bench/gpu/run_stress.sh <GPU-UUID> 60 # GPU stress test (on the WSL/Linux G
 uv venv .venv --python 3.12 && uv pip install -p .venv -e '.[dev]'   # Python package + dev tools
 .venv/bin/pytest                           # Unit tests
 .venv/bin/lss doctor                       # List GPUs; add --containers to check per-GPU isolation
-.venv/bin/lss init                         # Write config.yaml + .env for the detected GPUs
+.venv/bin/lss init                         # Write config.yaml + .env (GPU UUIDs, COMPOSE_FILE) for the detected GPUs
+docker compose up -d                       # Start one llama.cpp slot (llm-a, llm-b, ...) per GPU; models in ./models
+.venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -51,7 +53,12 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 src/lss/
   gpus.py                  nvidia-smi parsing, per-GPU container isolation check
   config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
-  cli.py                   `lss doctor | init | config validate | run`
+  cli.py                   `lss doctor | init | config validate | slots plan|check | run`
+  slots/client.py          stdlib client for llama-server in router mode (models load/unload, chat, json_schema, images)
+  slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
+  slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
+  slots/compose.py         COMPOSE_FILE for the GPU count
+compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/

@@ -1,0 +1,12 @@
+# Debug overlay: publish llm-a on 127.0.0.1:18080 so `lss slots check` can run from the host.
+# Ports on an internal network are not published, so this also attaches llm-a to a normal
+# network, which has outbound access. Leave it out in normal operation. Add one overlay per slot
+# you run, after the gpu overlays:
+#   COMPOSE_FILE=compose/compose.yaml:compose/gpu2.yaml:compose/host-ports.yaml:compose/host-ports-b.yaml
+services:
+  llm-a:
+    networks: [lss-internal, lss-host]
+    ports: ["127.0.0.1:18080:8080"]
+
+networks:
+  lss-host: {}

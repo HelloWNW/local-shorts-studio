@@ -314,6 +314,8 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: utility   # monitoring only
 ```
 
+The working files are in `compose/`: `compose.yaml` runs `llm-a`, and `gpu2.yaml` / `gpu3.yaml` add `llm-b` / `llm-c`. `lss init` writes the matching `COMPOSE_FILE` into `.env`. Each slot runs llama-server in router mode over the models directory, and `src/lss/slots` loads and unloads models per `placement`. Slots sit on an internal network with no route out.
+
 > When a task falls back to a GPU whose slot is serving another model, the orchestrator asks that slot to swap models (§5.5). Two models stay loaded together on one GPU only when their `vram_budget_mb` values fit.
 
 ---

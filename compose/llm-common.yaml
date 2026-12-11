@@ -1,0 +1,26 @@
+# Shared definition of one llama.cpp inference slot (`llm-<slot>`), used via `extends`.
+# Not a runnable compose file on its own. GPU pinning lives in compose.yaml / gpu2.yaml / gpu3.yaml.
+#
+# The server runs in router mode: it serves every model under /models and loads on request
+# (POST /models/load, or a chat request naming the model). `--models-max` caps how many stay
+# resident; the slot manager (src/lss/slots) unloads the other model first on a shared GPU.
+services:
+  llm:
+    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:full-cuda-v1.1.1}
+    entrypoint: /app/llama-server
+    command: >-
+      --host 0.0.0.0 --port 8080
+      --models-dir /models --models-max ${LSS_MODELS_MAX:-1}
+      --jinja --fit on --load-mode none
+      -c ${LSS_CTX:-16384} -np 1
+      ${LSS_LLM_ARGS:-}
+    volumes:
+      - ${LSS_MODELS_DIR:-../models}:/models:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

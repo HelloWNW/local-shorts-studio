@@ -1,0 +1,28 @@
+# Local Shorts Studio: inference slots. One llama.cpp server (`llm-<slot>`) per GPU (README §5.6).
+#
+# This file is the single-GPU setup (slot A only). Add GPUs with overlays:
+#   2 GPUs: COMPOSE_FILE=compose/compose.yaml:compose/gpu2.yaml
+#   3 GPUs: COMPOSE_FILE=compose/compose.yaml:compose/gpu2.yaml:compose/gpu3.yaml
+# `lss init` writes the matching COMPOSE_FILE into .env.
+#
+# GPUs are pinned by UUID. CUDA_VISIBLE_DEVICES is set as well as device_ids because under
+# Docker Desktop + WSL2 every container sees every GPU and only the variable isolates it.
+#
+# Slots sit on an internal network with no route out; only other services on lss-internal
+# (the orchestrator) reach them. For `lss slots check` from the host, add compose/host-ports.yaml.
+name: lss
+
+services:
+  llm-a:
+    extends: { file: llm-common.yaml, service: llm }
+    environment:
+      CUDA_VISIBLE_DEVICES: "${GPU_SLOT_A_UUID:?set GPU_SLOT_A_UUID in .env}"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, device_ids: ["${GPU_SLOT_A_UUID}"], capabilities: [gpu] }
+
+networks:
+  lss-internal:
+    internal: true
