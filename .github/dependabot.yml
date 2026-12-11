@@ -1,0 +1,8 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+# Docker base images and Python packages are added here once services/*/Dockerfile exist.
+# Keep CUDA base images on 12.x (Pascal support): ignore nvidia/cuda major/minor >= 13.
