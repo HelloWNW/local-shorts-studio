@@ -1,0 +1,16 @@
+# Single-GPU example. Every task uses gpu0; stages run in sequence with one model resident at a time.
+# Generate one for your machine with `lss init`, then validate with `lss config validate`.
+gpus:
+  gpu0: {uuid: GPU-00000000-0000-0000-0000-000000000000, slot: llm-a}
+placement:          # per-task GPU priority lists; only asr may fall back to cpu
+  text_llm: [gpu0]
+  vlm: [gpu0]
+  asr: [gpu0, cpu]
+models:             # paths under the models directory; pick from bench/llm results
+  text_llm: {file: text-llm/model.gguf}
+  vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}
+  asr: large-v3-turbo
+  combined: false   # true = text_llm model (with mmproj) also serves vision
+translate:
+  backend: deepl    # deepl (needs DEEPL_API_KEY) | local_llm
+max_concurrent_jobs: 1

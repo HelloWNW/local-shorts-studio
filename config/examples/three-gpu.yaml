@@ -1,0 +1,16 @@
+# Three-GPU example: each task leads on its own GPU and falls back down its list.
+gpus:
+  gpu0: {uuid: GPU-00000000-0000-0000-0000-000000000000, slot: llm-a}   # 12 GB
+  gpu1: {uuid: GPU-00000000-0000-0000-0000-000000000001, slot: llm-b}   # 11 GB
+  gpu2: {uuid: GPU-00000000-0000-0000-0000-000000000002, slot: llm-c}   # 11 GB, slow PCIe link
+placement:
+  text_llm: [gpu0, gpu1, gpu2]
+  vlm: [gpu1, gpu2, gpu0]
+  asr: [gpu2, gpu0, gpu1, cpu]
+models:
+  text_llm: {file: text-llm/model.gguf}
+  vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}
+  asr: large-v3-turbo
+translate:
+  backend: deepl
+max_concurrent_jobs: 1
