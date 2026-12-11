@@ -478,6 +478,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 
 - Cookies (when needed) come from a file mounted read-only into `fetch`. Use a throwaway account where possible.
 - Unsupported or failing URLs fail in **preflight** with a clear `non_retryable_input` reason.
+- **Phase 2 results (2026-12-11):** all five platforms work for public posts without cookies; Instagram gives no duration or size up front. Per-URL table and findings: [`docs/fetch-platforms.md`](docs/fetch-platforms.md).
 
 ### 7.2 Metadata and preflight
 

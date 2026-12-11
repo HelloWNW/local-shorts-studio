@@ -181,6 +181,49 @@ def cmd_asr(args: argparse.Namespace) -> int:
     return 0
 
 
+EX_TEMPFAIL = 75  # retryable fetch failure (network, disk full)
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    import os
+    import tempfile
+
+    from lss.fetch import FetchError, FetchLimits, FetchResult, download, preflight, probe
+
+    limits, cookies = FetchLimits(), None
+    if args.config:
+        try:
+            cfg = load_config(args.config)
+        except (OSError, yaml.YAMLError, ValidationError) as e:
+            print(f"invalid config {args.config}:\n{e}", file=sys.stderr)
+            return 1
+        lim = cfg.limits
+        limits = FetchLimits(lim.max_source_duration_sec, lim.max_filesize_mb, lim.disk_reserve_mb)
+        cookies = cfg.input.cookies_file
+    if args.max_duration_sec is not None or args.max_filesize_mb is not None:
+        limits = FetchLimits(
+            args.max_duration_sec or limits.max_duration_sec,
+            args.max_filesize_mb or limits.max_filesize_mb,
+            limits.disk_reserve_mb,
+        )
+    cookies = args.cookies or os.environ.get("COOKIES_FILE") or cookies
+
+    try:
+        if args.meta_only:
+            warnings: list[str] = []
+            meta = probe(args.url, limits=limits, cookies_file=cookies, warnings=warnings)
+            warnings += preflight(meta, limits, args.job_dir or ".", check_disk=False)
+            result = FetchResult(metadata=meta, warnings=warnings)
+        else:
+            job_dir = args.job_dir or tempfile.mkdtemp(prefix="lss-job-")
+            result = download(args.url, job_dir, limits=limits, cookies_file=cookies)
+    except FetchError as e:
+        print(f"fetch failed: {e} ({e.error_class})", file=sys.stderr)
+        return EX_TEMPFAIL if e.retryable else 1
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     print("`lss run` is not implemented yet (README §14 phases 2-8)", file=sys.stderr)
     return 2
@@ -236,6 +279,15 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--min-speech-ratio", type=float, default=0.10, help="below this speech coverage: speechless")
     a.add_argument("--out-dir", help="where to write <name>.srt and <name>.asr.json (default: next to input)")
     a.set_defaults(func=cmd_asr)
+    f = sub.add_parser("fetch", help="probe a video URL and download a capped copy (needs lss[fetch])")
+    f.add_argument("url")
+    f.add_argument("--meta-only", action="store_true", help="print metadata and preflight result; no download")
+    f.add_argument("--job-dir", help="job workspace; the file goes to <job-dir>/src/ (default: a new temp dir)")
+    f.add_argument("--cookies", help="Netscape cookies file (default: $COOKIES_FILE, then input.cookies_file)")
+    f.add_argument("--config", help="config.yaml to read limits and input.cookies_file from")
+    f.add_argument("--max-duration-sec", type=int)
+    f.add_argument("--max-filesize-mb", type=int)
+    f.set_defaults(func=cmd_fetch)
 
     r = sub.add_parser("run", help="process one video URL (not implemented yet)")
     r.add_argument("url")
