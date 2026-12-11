@@ -67,6 +67,7 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
   fetch/                   yt-dlp probe, preflight limits + disk guard, capped download, error codes
+  fetch/comments_sources/  per-platform comment sources yt-dlp lacks (TikTok web endpoints; flag LSS_COMMENTS_TIKTOK_WEB)
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/
@@ -86,6 +87,7 @@ The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp co
 
 - `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
 - `docs/fetch-platforms.md`: Phase 2 per-platform fetch results (works / needs cookies / fails)
+- `docs/research/comments-x-tiktok.md`: how to get X and TikTok comments with reply trees (#22)
 - `bench/README.md`: how to run both benchmarks, env vars, metric meanings
 - `bench/llm/bench.py`: task benchmark and checks
 - `bench/gpu/gpu_stress.py`: single-GPU stability test
