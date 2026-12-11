@@ -1,0 +1,143 @@
+# session-login: remote-browser login from a phone behind Cloudflare Access (#26).
+# Security design, threat model and checks: docs/security/session-login.md. Isolation is the primary requirement:
+#   - session-login sits only on internal networks (no default route); its only way out is egress-proxy,
+#     which allows CONNECT :443 to an allowlist of login domains and never to private addresses;
+#   - it never joins lss-internal, publishes no ports, runs non-root on a read-only rootfs with no capabilities;
+#   - it holds only SESSION_PUBLIC_KEY: it can write sealed sessions but cannot read them or any other secret.
+#
+# Own project (lss-login), separate from the inference slots:
+#   docker compose -f compose/session-login.yaml --profile local up -d --build    # local test, 127.0.0.1:8090
+#   docker compose -f compose/session-login.yaml --profile tunnel up -d --build   # behind Cloudflare Access
+#   docker compose -f compose/session-login.yaml --profile check run --rm session-check   # daily health check
+# Values come from .env next to this file's project directory or the shell; never use env_file here.
+name: lss-login
+
+services:
+  session-login:
+    build: { context: .., dockerfile: services/session-login/Dockerfile }
+    image: lss/session-login:local
+    user: "10001:10001"
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default profile + clone/unshare/chroot for Chromium's user-namespace sandbox (see the doc, 3.1)
+      - seccomp=../services/session-login/seccomp-chromium.json
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /run/lss:size=768m,uid=10001,gid=10001,mode=0700
+    shm_size: 512m
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 1024
+    environment:
+      LSS_LOGIN_AUTH: ${LSS_LOGIN_AUTH:-access}
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
+      ACCESS_ALLOWED_EMAILS: ${ACCESS_ALLOWED_EMAILS:-}
+      LSS_LOGIN_PUBLIC_HOST: ${LSS_LOGIN_PUBLIC_HOST:-}
+      LSS_LOGIN_IDLE_SECONDS: ${LSS_LOGIN_IDLE_SECONDS:-600}
+      LSS_LOGIN_MAX_SECONDS: ${LSS_LOGIN_MAX_SECONDS:-1800}
+      LSS_EGRESS_PROXY: http://egress-proxy:3128
+      SESSION_PUBLIC_KEY: ${SESSION_PUBLIC_KEY:-}
+      SESSION_PUBLIC_KEY_X: ${SESSION_PUBLIC_KEY_X:-}
+      SESSION_PUBLIC_KEY_TIKTOK: ${SESSION_PUBLIC_KEY_TIKTOK:-}
+    volumes:
+      - lss-sessions:/sessions
+      - lss-session-status:/status:ro
+    networks: [lss-session-ui, lss-session-proxy]
+    depends_on: [egress-proxy]
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  egress-proxy:
+    build: { context: .., dockerfile: services/session-login/egress/Dockerfile }
+    image: lss/session-egress:local
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/squid:size=16m,mode=1777
+      - /var/run/squid:size=1m,mode=1777
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    networks: [lss-session-proxy, lss-session-egress]
+    restart: unless-stopped
+
+  # Health check of the saved sessions (one-shot). The only service besides consumers with the private key.
+  session-check:
+    profiles: [check]
+    image: lss/session-login:local
+    entrypoint: ["python3", "-m", "lss.sessions.cli", "check"]
+    user: "10001:10001"
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      LSS_EGRESS_PROXY: http://egress-proxy:3128
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-}
+      SESSION_ENCRYPTION_KEY_X: ${SESSION_ENCRYPTION_KEY_X:-}
+      SESSION_ENCRYPTION_KEY_TIKTOK: ${SESSION_ENCRYPTION_KEY_TIKTOK:-}
+      SESSION_NOTIFY_URL: ${SESSION_NOTIFY_URL:-}
+    volumes:
+      - lss-sessions:/sessions:ro
+      - lss-session-status:/status
+    networks: [lss-session-proxy]
+    depends_on: [egress-proxy]
+    restart: "no"
+
+  # Cloudflare Tunnel for login.example.com only (its own tunnel; never joins lss-internal).
+  cloudflared-login:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_LOGIN_TUNNEL_TOKEN:-}
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    networks: [lss-session-ui, lss-login-tunnel]
+    depends_on: [session-login]
+    restart: unless-stopped
+
+  # Local development only: stands where cloudflared-login stands and publishes the UI on loopback.
+  # session-login itself still publishes nothing and keeps no route out.
+  session-ui-local:
+    profiles: [local]
+    image: lss/session-egress:local
+    entrypoint: ["socat", "TCP-LISTEN:8090,fork,reuseaddr", "TCP:session-login:8080"]
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 64
+    ports: ["127.0.0.1:${LSS_LOGIN_LOCAL_PORT:-8090}:8090"]
+    networks: [lss-session-ui, lss-session-local]
+    depends_on: [session-login]
+    restart: unless-stopped
+
+networks:
+  lss-session-ui: { internal: true }
+  lss-session-proxy: { internal: true }
+  lss-session-egress: {}
+  lss-login-tunnel: {}
+  lss-session-local: {}
+
+volumes:
+  # Fixed names so consumers in other projects can mount them as external volumes (one subpath each, read-only).
+  lss-sessions: { name: "${LSS_SESSIONS_VOLUME:-lss-sessions}" }
+  lss-session-status: { name: "${LSS_SESSION_STATUS_VOLUME:-lss-session-status}" }

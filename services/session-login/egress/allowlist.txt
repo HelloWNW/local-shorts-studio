@@ -1,0 +1,25 @@
+# Domains session-login may reach (squid dstdomain: a leading dot also matches subdomains).
+# Login flows need their CDNs. Unverified until a real login (docs/security/session-login.md section 3.2):
+# if a login page breaks, check `docker compose -f compose/session-login.yaml logs egress-proxy | grep DENIED`.
+
+# X
+.x.com
+.twitter.com
+.twimg.com
+.t.co
+# X login captcha
+.arkoselabs.com
+
+# TikTok
+.tiktok.com
+.tiktokv.com
+.tiktokcdn.com
+.tiktokcdn-us.com
+.ttwstatic.com
+.ibytedtos.com
+.ibyteimg.com
+.byteoversea.com
+.tiktokw.us
+
+# Cloudflare Access public keys (controller JWT check)
+.cloudflareaccess.com
