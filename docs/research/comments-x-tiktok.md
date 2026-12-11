@@ -12,7 +12,7 @@ Question: how do we fill #21's `comments.json` (top-X top-level comments, reply 
 | Platform | Use | Fallback | Login? | Status |
 |---|---|---|---|---|
 | **X** | **`twscrape`** (MIT): GraphQL `TweetDetail`, "Relevance" (= top) order, with a logged-in account's cookies (`auth_token` + `ct0`) | Official X API, pay-per-use | **Yes** | twscrape **decided by the owner** |
-| **TikTok** | **[Evil0ctal/Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API) v5** as a self-hosted sidecar (REST), with an identity imported from the owner's TikTok cookies | **[davidteather/TikTok-Api](https://github.com/davidteather/TikTok-Api)** (MIT library) with an `ms_token` from the owner's cookies | Cookies recommended | Owner asked for a well-maintained repo instead of our own client; the choice of repo is open (decision 1) |
+| **TikTok** | **[Evil0ctal/Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API) v5** as a self-hosted sidecar (REST), with an identity imported from the owner's TikTok cookies | **[davidteather/TikTok-Api](https://github.com/davidteather/TikTok-Api)** (MIT library) with an `ms_token` from the owner's cookies | Cookies recommended | **Decided by the owner** (2026-12-11) |
 
 The owner also decided (2026-12-11):
 
@@ -148,15 +148,12 @@ Decided (2026-12-11):
 - yt-dlp stays the base.
 - The use is research and test, not business.
 
+- **TikTok uses Evil0ctal/Douyin_TikTok_Download_API v5**: no `browser` profile, with an identity imported from the owner's cookies. TikTok-Api stays the documented fallback.
+
 Open:
 
-1. **TikTok repo:**
-   - Evil0ctal v5: best maintained, Apache-2.0, but adds Postgres and Redis containers.
-   - TikTok-Api: lighter, MIT, but its comment code is maintained less often and it failed without `ms_token`.
-
-   Recommended: Evil0ctal.
-2. **X account:** a separate, throwaway account is recommended over the main one, because of the account-lock risk.
-3. **Comment retention:** keep comments only for the life of the job, and use them only as highlight context?
+1. **X account:** a separate, throwaway account is recommended over the main one, because of the account-lock risk.
+2. **Comment retention:** keep comments only for the life of the job, and use them only as highlight context?
 
 ## Open questions
 
