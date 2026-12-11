@@ -20,6 +20,8 @@ docker compose up -d                       # Start one llama.cpp slot (llm-a, ll
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
+uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
+.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits; drop --meta-only to download to <job-dir>/src/
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -55,7 +57,7 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 src/lss/
   gpus.py                  nvidia-smi parsing, per-GPU container isolation check
   config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
-  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | run`
+  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | fetch | run`
   slots/client.py          stdlib client for llama-server in router mode (models load/unload, chat, json_schema, images)
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
@@ -64,6 +66,7 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
+  fetch/                   yt-dlp probe, preflight limits + disk guard, capped download, error codes
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/
@@ -82,6 +85,7 @@ The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp co
 ## Key Files
 
 - `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
+- `docs/fetch-platforms.md`: Phase 2 per-platform fetch results (works / needs cookies / fails)
 - `bench/README.md`: how to run both benchmarks, env vars, metric meanings
 - `bench/llm/bench.py`: task benchmark and checks
 - `bench/gpu/gpu_stress.py`: single-GPU stability test
@@ -108,7 +112,7 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `YOUTUBE_CLIENT_SECRET` | when built | Google OAuth client secret |
 | `YOUTUBE_REFRESH_TOKEN` | when built | OAuth refresh token, encrypted at rest |
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
-| `COOKIES_FILE` | no | Optional cookies file for sites that need login |
+| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` |
 
 ## Contributing
 

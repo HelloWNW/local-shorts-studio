@@ -59,12 +59,26 @@ class Translate(_Strict):
     backend: Literal["deepl", "local_llm"] = "deepl"
 
 
+class Limits(_Strict):
+    """Source limits checked in fetch preflight (README §7.2, §9 disk guard)."""
+
+    max_source_duration_sec: int = Field(default=3600, ge=1)
+    max_filesize_mb: int = Field(default=1500, ge=1)
+    disk_reserve_mb: int = Field(default=2048, ge=0)
+
+
+class InputSettings(_Strict):
+    cookies_file: str | None = None  # Netscape cookies file for sites that need login (README §7.1)
+
+
 class Config(_Strict):
     gpus: dict[str, GpuEntry] = Field(min_length=1)
     placement: Placement
     models: Models
     translate: Translate = Translate()
     max_concurrent_jobs: int = Field(default=1, ge=1)
+    limits: Limits = Limits()
+    input: InputSettings = InputSettings()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:

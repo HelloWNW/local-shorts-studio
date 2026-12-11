@@ -22,6 +22,9 @@ dev = [
 asr = [
   "faster-whisper>=1.1",
 ]
+fetch = [
+  "yt-dlp[default]>=2025.11.12",  # extractors break often: keep this current (README §7.3)
+]
 
 [project.scripts]
 lss = "lss.cli:main"
