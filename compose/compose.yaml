@@ -23,6 +23,32 @@ services:
           devices:
             - { driver: nvidia, device_ids: ["${GPU_SLOT_A_UUID}"], capabilities: [gpu] }
 
+  # Fetch service (issue #21): URL -> ingest bundle in /data/jobs/<job_id>/src/. On lss-internal for the
+  # orchestrator (http://fetch:8090) and on lss-egress for the internet. No published ports.
+  # yt-dlp is pinned in docker/fetch/requirements.txt; bump it there and `docker compose build fetch`.
+  # Cookies: put a Netscape cookies file in ./secrets/ and set COOKIES_FILE=/secrets/<name> in .env
+  # (a path inside the container). If the file is missing, the service logs a warning and runs without it.
+  # Defaults from config.yaml: add `- ../config.yaml:/config/config.yaml:ro` to volumes (optional).
+  fetch:
+    build: { context: .., dockerfile: docker/fetch/Dockerfile }
+    image: lss-fetch:local
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      LSS_FETCH_CONCURRENCY: ${LSS_FETCH_CONCURRENCY:-1}
+      COOKIES_FILE: ${COOKIES_FILE:-}
+    volumes:
+      - ${LSS_DATA_DIR:-../data}:/data
+      - ${LSS_SECRETS_DIR:-../secrets}:/secrets:ro
+    networks: [lss-internal, lss-egress]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 networks:
   lss-internal:
     internal: true
+  lss-egress: {}  # normal bridge network with outbound access; only fetch (and later uploader etc.) join it

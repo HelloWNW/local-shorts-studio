@@ -19,6 +19,51 @@ Results of `lss fetch` (yt-dlp Python API) against public sample URLs. This is t
 
 No platform failed outright, and the public samples never needed cookies. Age-gated YouTube videos do need them (confirmed: `needs_login`). The login-wall messages of the other platforms also map to `needs_login`, but that mapping has only been unit-tested.
 
+## Ingest bundle (issue #21)
+
+`lss fetch <url>` (and `POST /fetch` on the fetch service) writes a bundle to `<job>/src/`: `video.<ext>`, `subtitles/<lang>.<manual|auto>.<vtt|srt>`, `meta.json` and `comments.json`. Only the video is required. Anything the platform can't provide is left empty, with a reason under `meta.json` → `missing`, and the job still succeeds.
+
+One public sample per platform, fetched live on 2026-12-11 with `--comments-top 5 --comments-depth 2` and no cookies. Files went to a temp folder and were deleted.
+
+| Platform | Sample | Video | Title | Description | Subtitles | Comments (top-level / total / max depth reached) | Needs cookies |
+|---|---|---|---|---|---|---|---|
+| YouTube | `watch?v=jNQXAC9IVRw` | ✅ 320x240 | ✅ | ✅ | ✅ `en`, `de` uploaded + `en` auto | ✅ 5 / 81 / 2 (real threads go 3 deep) | No |
+| YouTube Shorts | `shorts/XOjSScwwN78` | ✅ 1080x1920 | ✅ (the Short's caption) | — empty on this Short | — none offered | ✅ 5 / 29 / 2 | No |
+| TikTok | `@hankgreen1/video/…4758` | ✅ 576x1024 | `null`: TikTok has no titles | — this post has no caption | — none offered | — yt-dlp has no TikTok comment extractor (research: #22) | No |
+| Instagram Reels | `reel/Chunk8-jurw` | ✅ 720x1280 | `null`: Instagram has no titles | ✅ caption | — none offered | ✅ 5 / 5 / 0 (top-level only; 12 returned) | No for this public reel |
+| X | `historyinmemes/status/…3991` | ✅ 728x720 | `null`: X has no titles | ✅ post text | — none offered | — yt-dlp has no X comment extractor (research: #22) | No for this public post |
+
+Details:
+
+- **Title.** TikTok, Instagram and X posts have no title of their own; yt-dlp invents one ("Video by …", "TikTok video #…", "<author> - <text>"). The bundle sets `title: null` and keeps the post text in `description`.
+- **Subtitles.** Every uploaded track is kept (preferred languages first). Auto-generated tracks are kept in the source language and in `fetch.subtitle_langs` (default `ja`, `en`). `.vtt` is preferred, then `.srt`. Each entry in `meta.json` → `subtitles[]` records `lang`, `kind` (`manual` or `auto`), `source_language` and `file`; a failed track gets a `reason` instead. `subtitle_languages_available` lists every track the platform offered.
+- **Comments.**
+  - We ask yt-dlp for comments on every platform and use whatever it returns. For YouTube we ask for "top" order, with a capped count (`max_comments` derived from top / depth / max_replies); other platforms are ranked by likes.
+  - The cut to top-X / depth-Y and the per-comment reply cap (`max_replies`) happen in our own code (`lss.fetch.comments`), whatever the platform returned.
+  - `comments_summary` records the request, `source`, `sort`, how many the platform returned, and what was kept.
+  - Other comment sources can be added through `fetch_bundle(..., comments_provider=...)` (issue #22).
+- **Supported sites only.** yt-dlp runs with only the YouTube, TikTok, Instagram and X extractors enabled. Any other URL, including internal hosts like `http://llm-a:8080/`, is refused as `unsupported` before any request is made. Playlists and channel pages are refused too. `lss fetch --any-site` lifts this for local experiments.
+
+### Fetch service
+
+| Check | Result |
+|---|---|
+| `docker compose up fetch` | Image builds (yt-dlp pinned in `docker/fetch/requirements.txt`, plus deno and ffmpeg); container becomes `healthy`; joins `lss-internal` and `lss-egress`; publishes no ports |
+| `GET /health` from another container on `lss-internal` | `200 {"status": "ok", "yt_dlp": "<pinned version>", "busy": false}` |
+| `POST /fetch {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw", "comments": {"top": 3, "depth": 1}}` | `200`: bundle with the video, 3 subtitle tracks and 33 comments (3 top-level + 10 replies each); nothing missing; no yt-dlp warnings (deno in the image covers YouTube's JS challenge) |
+| `POST /fetch {"url": "http://llm-a:8080/health"}` | `422 unsupported`; no request made |
+
+API errors are `{"error": {"code", "class", "message"}}`, with status by class:
+
+| Class | Status |
+|---|---|
+| `non_retryable_input` | 422 |
+| `retryable_network` | 502 |
+| `busy` | 503 (also returned when the concurrency limit is reached) |
+| `non_retryable_internal` | 500 |
+| Bad request | 400 |
+| Existing `job_id` | 409 |
+
 ## Per URL (metadata probe)
 
 | Platform | URL | Status | Dimensions | Orientation | Duration (s) | Size before download |
@@ -69,15 +114,18 @@ Each probe took 0.5–2.2 s. YouTube sizes are for the final format choice (h264
 2. **Prefer h264 at equal resolution.** Without it, YouTube returns AV1 or VP9. Pascal NVDEC can't decode AV1, while h264 decodes everywhere, and on YouTube it also makes the size known before download.
 3. **Shorts detection uses the input URL**, because yt-dlp rewrites `webpage_url` to `watch?v=`.
 4. **Instagram and X report no size up front, and Instagram reports no duration either.** Preflight warns. The download is capped by yt-dlp's `max_filesize` plus a progress-hook guard. For Instagram the duration limit can only be enforced after the download (follow-up: ffprobe the file).
-5. **The fetch container needs a JS runtime for YouTube.** yt-dlp warns: "No supported JavaScript runtime could be found … some formats may be missing". Install **deno** in the `fetch` image; it is yt-dlp's default runtime, and `yt-dlp[default]` brings in `yt-dlp-ejs`. Formats were still found without one in these runs, but that may not last.
-6. **TikTok impersonation.** yt-dlp warns that no impersonate target is available. Installing `curl_cffi` in the image is cheap insurance against TikTok blocking.
-7. **Keep yt-dlp current** (README §7.3). Extractors for TikTok, Instagram and X break periodically. Re-run this table after upgrades.
+5. **The fetch container needs a JS runtime for YouTube.** yt-dlp warns: "No supported JavaScript runtime could be found … some formats may be missing". The `fetch` image (`docker/fetch/Dockerfile`) ships **deno**, yt-dlp's default runtime, and `yt-dlp[default]` brings in `yt-dlp-ejs`; inside the container the warning is gone. Outside it (plain `lss fetch`), formats were still found without one, but that may not last.
+6. **TikTok impersonation.** yt-dlp warns that no impersonate target is available. The image installs `yt-dlp[curl-cffi]` as cheap insurance against TikTok blocking.
+7. **Keep yt-dlp current** (README §7.3). Extractors for TikTok, Instagram and X break periodically. The image pins yt-dlp in `docker/fetch/requirements.txt`: bump it there, `docker compose build fetch`, and re-run the samples in this file.
 
 ## Re-running
 
 ```bash
 uv pip install -p .venv -e '.[fetch]'
 .venv/bin/lss fetch '<url>' --meta-only                               # metadata + limit check, JSON on stdout
-.venv/bin/lss fetch '<url>' --job-dir "$(mktemp -d)"                  # capped download to <dir>/src/source.<ext>
+.venv/bin/lss fetch '<url>' --out "$(mktemp -d)" --comments-top 5 --comments-depth 2   # full bundle in <out>/src/
 COOKIES_FILE=/path/to/cookies.txt .venv/bin/lss fetch '<url>' --meta-only   # Netscape-format cookies file
+
+docker compose up -d fetch            # service on lss-internal (needs .env from `lss init`)
+docker compose exec fetch python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8090/health').read())"
 ```

@@ -254,7 +254,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,fetch,translate,uploader,gateway,orch,reframe,asr,tts planned
+  class cloudflared,translate,uploader,gateway,orch,reframe,asr,tts planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -263,7 +263,7 @@ flowchart LR
 | `llm-b` | `compose/gpu2.yaml` | `lss-internal` | `GPU_SLOT_B_UUID` | in repo |
 | `llm-c` | `compose/gpu3.yaml` | `lss-internal` | `GPU_SLOT_C_UUID` | in repo |
 | `asr` | — | `lss-internal` | first free GPU in `placement.asr`, else CPU | code in `src/lss/asr/` (runs as a CLI for now), container planned |
-| `fetch` | — | egress | — | in progress (#4) |
+| `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
@@ -478,6 +478,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 
 - Cookies (when needed) come from a file mounted read-only into `fetch`. Use a throwaway account where possible.
 - Unsupported or failing URLs fail in **preflight** with a clear `non_retryable_input` reason.
+- **Ingest bundle:** `lss fetch <url>` / `POST /fetch` writes `src/video.<ext>`, `src/subtitles/`, `src/meta.json` and `src/comments.json` (top-X comments, replies Y levels deep). Missing parts are reported with a reason in `meta.json` and the job still succeeds.
 - **Phase 2 results (2026-12-11):** all five platforms work for public posts without cookies; Instagram gives no duration or size up front. Per-URL table and findings: [`docs/fetch-platforms.md`](docs/fetch-platforms.md).
 - **Comments on X and TikTok (#22):** yt-dlp extracts none for either. Decided: TikTok via Evil0ctal/Douyin_TikTok_Download_API (self-hosted sidecar, imported cookies; fallback TikTok-Api), X via twscrape with a logged-in account's cookies. Details and owner decisions: [`docs/research/comments-x-tiktok.md`](docs/research/comments-x-tiktok.md).
 
@@ -490,7 +491,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 ### 7.3 Download
 
 - Capped format, e.g. `-f "bv*[height<=1080]+ba/b[height<=1080]"`, plus `--max-filesize`.
-- `fetch` image rebuilt frequently (or `pip install -U yt-dlp` at container start).
+- `fetch` image rebuilt frequently: yt-dlp is pinned in `docker/fetch/requirements.txt`; bump it and `docker compose build fetch`.
 
 ### 7.4 ASR: any language
 
@@ -682,6 +683,9 @@ defaults:
   captions: { style: standard, position: auto, max_chars_per_line: 16, max_lines: 2 }
   narration: { enabled: true, voice: "<speaker>", speed: 1.1, scene_description: true }
   sfx: { enabled: true, max: 4, min_gap_sec: 3 }
+fetch:
+  comments: { top: 20, depth: 2, max_replies: 10 }   # per request: --comments-top / --comments-depth
+  subtitle_langs: [ja, en]   # besides the source language
 translate:
   backend: deepl       # deepl (API key via secret DEEPL_API_KEY) | local_llm
   pivot: none          # local_llm only: none | en

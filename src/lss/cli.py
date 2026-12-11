@@ -185,42 +185,62 @@ EX_TEMPFAIL = 75  # retryable fetch failure (network, disk full)
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
-    import os
     import tempfile
 
-    from lss.fetch import FetchError, FetchLimits, FetchResult, download, preflight, probe
+    from lss.fetch import FetchError, FetchLimits, FetchResult, preflight, probe
+    from lss.fetch.bundle import SUPPORTED_EXTRACTORS, CommentOptions, fetch_bundle
+    from lss.fetch.settings import defaults_from_config
 
-    limits, cookies = FetchLimits(), None
-    if args.config:
+    cfg = None
+    cfg_path = Path(args.config) if args.config else Path("config.yaml")
+    if args.config or cfg_path.exists():
         try:
-            cfg = load_config(args.config)
+            cfg = load_config(cfg_path)
         except (OSError, yaml.YAMLError, ValidationError) as e:
-            print(f"invalid config {args.config}:\n{e}", file=sys.stderr)
+            print(f"invalid config {cfg_path}:\n{e}", file=sys.stderr)
             return 1
-        lim = cfg.limits
-        limits = FetchLimits(lim.max_source_duration_sec, lim.max_filesize_mb, lim.disk_reserve_mb)
-        cookies = cfg.input.cookies_file
+    d = defaults_from_config(cfg)
+    limits = d.limits
     if args.max_duration_sec is not None or args.max_filesize_mb is not None:
         limits = FetchLimits(
             args.max_duration_sec or limits.max_duration_sec,
             args.max_filesize_mb or limits.max_filesize_mb,
             limits.disk_reserve_mb,
         )
-    cookies = args.cookies or os.environ.get("COOKIES_FILE") or cookies
+    cookies = args.cookies or d.cookies_file
+    try:
+        comments = CommentOptions(
+            top=d.comments.top if args.comments_top is None else args.comments_top,
+            depth=d.comments.depth if args.comments_depth is None else args.comments_depth,
+            max_replies=d.comments.max_replies if args.max_replies is None else args.max_replies,
+        )
+    except ValueError as e:
+        print(f"lss fetch: {e}", file=sys.stderr)
+        return 2
+    langs = [x.strip() for x in args.sub_langs.split(",") if x.strip()] if args.sub_langs else list(d.subtitle_langs)
+    allowed = None if args.any_site else SUPPORTED_EXTRACTORS
 
     try:
         if args.meta_only:
             warnings: list[str] = []
-            meta = probe(args.url, limits=limits, cookies_file=cookies, warnings=warnings)
-            warnings += preflight(meta, limits, args.job_dir or ".", check_disk=False)
-            result = FetchResult(metadata=meta, warnings=warnings)
-        else:
-            job_dir = args.job_dir or tempfile.mkdtemp(prefix="lss-job-")
-            result = download(args.url, job_dir, limits=limits, cookies_file=cookies)
+            meta = probe(args.url, limits=limits, cookies_file=cookies, warnings=warnings, allowed_extractors=allowed)
+            warnings += preflight(meta, limits, args.out or ".", check_disk=False)
+            print(json.dumps(FetchResult(metadata=meta, warnings=warnings).to_dict(), ensure_ascii=False, indent=2))
+            return 0
+        job_dir = Path(args.out or tempfile.mkdtemp(prefix="lss-job-"))
+        bundle = fetch_bundle(
+            args.url,
+            job_dir,
+            comments=comments,
+            subtitle_langs=langs,
+            limits=limits,
+            cookies_file=cookies,
+            allowed_extractors=allowed,
+        )
     except FetchError as e:
         print(f"fetch failed: {e} ({e.error_class})", file=sys.stderr)
         return EX_TEMPFAIL if e.retryable else 1
-    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    print(json.dumps({"job_id": job_dir.name, "manifest": bundle.manifest()}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -279,14 +299,21 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--min-speech-ratio", type=float, default=0.10, help="below this speech coverage: speechless")
     a.add_argument("--out-dir", help="where to write <name>.srt and <name>.asr.json (default: next to input)")
     a.set_defaults(func=cmd_asr)
-    f = sub.add_parser("fetch", help="probe a video URL and download a capped copy (needs lss[fetch])")
+    f = sub.add_parser("fetch", help="fetch a video URL into an ingest bundle (needs lss[fetch])")
     f.add_argument("url")
     f.add_argument("--meta-only", action="store_true", help="print metadata and preflight result; no download")
-    f.add_argument("--job-dir", help="job workspace; the file goes to <job-dir>/src/ (default: a new temp dir)")
+    f.add_argument(
+        "--out", "--job-dir", dest="out", help="job folder; the bundle goes to <out>/src/ (default: a new temp dir)"
+    )
+    f.add_argument("--comments-top", type=int, help="top-level comments to keep (default: fetch.comments.top)")
+    f.add_argument("--comments-depth", type=int, help="reply depth, 0 = top-level only (default: fetch.comments.depth)")
+    f.add_argument("--max-replies", type=int, help="replies kept per comment (default: fetch.comments.max_replies)")
+    f.add_argument("--sub-langs", help="comma-separated subtitle languages besides the source (default: ja,en)")
     f.add_argument("--cookies", help="Netscape cookies file (default: $COOKIES_FILE, then input.cookies_file)")
-    f.add_argument("--config", help="config.yaml to read limits and input.cookies_file from")
+    f.add_argument("--config", help="config.yaml (default: ./config.yaml if present)")
     f.add_argument("--max-duration-sec", type=int)
     f.add_argument("--max-filesize-mb", type=int)
+    f.add_argument("--any-site", action="store_true", help="allow every yt-dlp site, not only the supported four")
     f.set_defaults(func=cmd_fetch)
 
     r = sub.add_parser("run", help="process one video URL (not implemented yet)")
