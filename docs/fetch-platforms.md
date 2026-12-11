@@ -66,6 +66,38 @@ API errors are `{"error": {"code", "class", "message"}}`, with status by class:
 | Bad request | 400 |
 | Existing `job_id` | 409 |
 
+### Container hardening
+
+`compose/compose.yaml` runs `fetch` with strong isolation. The service still has to reach the internet, so the network is the one thing it keeps; everything else is locked down.
+
+| Setting | Value | Override (.env) |
+|---|---|---|
+| Root filesystem | `read_only: true` | — |
+| Scratch space | tmpfs `/tmp` (512 MB, mode 1777) for `HOME`, `XDG_CACHE_HOME` (yt-dlp cache) and `DENO_DIR` | `LSS_FETCH_TMP_SIZE` |
+| Writable mounts | `/data` only (job bundles) | `LSS_DATA_DIR` |
+| Secrets | `/secrets` read-only | `LSS_SECRETS_DIR` |
+| Capabilities | `cap_drop: [ALL]` | — |
+| Privilege escalation | `no-new-privileges:true` | — |
+| Process limit | `pids_limit: 256` | `LSS_FETCH_PIDS_LIMIT` |
+| Memory | `mem_limit: 2g` | `LSS_FETCH_MEM_LIMIT` |
+| CPU | `cpus: 2` | `LSS_FETCH_CPUS` |
+| User | non-root `lss` (uid 10001, set in the image) | — |
+| Ports | none published; reachable only as `http://fetch:8090` on `lss-internal` | — |
+| URLs | only the YouTube, TikTok, Instagram and X extractors (no `generic`) | `lss fetch --any-site` (CLI only) |
+
+Verified with `docker compose up fetch` (2026-12-11):
+
+- **Applied:** `docker inspect` shows `ReadonlyRootfs=true`, `CapDrop=[ALL]`, `no-new-privileges`, `PidsLimit=256`, a 2 GiB memory limit and 2 CPUs.
+- **Inside the container:**
+  - Writes to `/app`, `/home` and `/secrets` fail with "Read-only file system"; `/tmp` and `/data` are writable.
+  - The effective capability set is empty (`CapEff 0`) and `NoNewPrivs` is 1.
+- **Still works:**
+  - `/health` returns 200.
+  - `POST /fetch` for a public YouTube URL returns a full bundle with no warnings: deno, the yt-dlp cache and ffmpeg's merge all run within these limits.
+  - Memory at rest is about 70 MiB.
+
+If long sources fail while merging, raise `LSS_FETCH_MEM_LIMIT`: the merged file is written to `/data`, but ffmpeg and yt-dlp buffer in memory. `/tmp` only holds caches.
+
 ## Per URL (metadata probe)
 
 | Platform | URL | Status | Dimensions | Orientation | Duration (s) | Size before download |

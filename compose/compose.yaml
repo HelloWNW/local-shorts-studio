@@ -36,11 +36,26 @@ services:
       LSS_JOBS_DIR: /data/jobs
       LSS_FETCH_CONCURRENCY: ${LSS_FETCH_CONCURRENCY:-1}
       COOKIES_FILE: ${COOKIES_FILE:-}
+      # Read-only root: every scratch/cache path points into the /tmp tmpfs.
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/cache  # yt-dlp cache
+      DENO_DIR: /tmp/deno
+      PYTHONDONTWRITEBYTECODE: "1"
     volumes:
-      - ${LSS_DATA_DIR:-../data}:/data
+      - ${LSS_DATA_DIR:-../data}:/data  # the only writable mount: job bundles
       - ${LSS_SECRETS_DIR:-../secrets}:/secrets:ro
     networks: [lss-internal, lss-egress]
     restart: unless-stopped
+    # Hardening (owner requirement): read-only root filesystem, no Linux capabilities, no privilege
+    # escalation, bounded processes, memory and CPU. Limits are overridable in .env.
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_FETCH_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_FETCH_PIDS_LIMIT:-256}
+    mem_limit: ${LSS_FETCH_MEM_LIMIT:-2g}
+    cpus: ${LSS_FETCH_CPUS:-2}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=4)"]
       interval: 30s
