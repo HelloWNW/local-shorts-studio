@@ -23,6 +23,12 @@ With three GPUs (the default placement from `lss init`; GPU 1 = the card with th
 
 ```mermaid
 flowchart LR
+  client(["AI client"])
+  phone(["Owner's phone"])
+  sites(["Video sites<br/>YouTube, TikTok, Instagram, X"])
+  deepl(["DeepL API"])
+  youtube(["YouTube<br/>private upload"])
+
   subgraph g1["GPU 1"]
     llma["llm-a<br/>text LLM"]
   end
@@ -34,21 +40,47 @@ flowchart LR
     asr["asr<br/>speech to text"]
   end
   subgraph nogpu["No GPU (CPU)"]
-    fetch["fetch<br/>download bundle"]
-    sessionlogin["session-login<br/>remote browser login"]
-    egressproxy["egress-proxy<br/>allowlist proxy"]
-    cflogin["cloudflared-login<br/>login tunnel"]
-    sessioncheck["session-check<br/>session health"]
+    cloudflared["cloudflared<br/>MCP tunnel"]
     gateway["mcp-gateway<br/>MCP endpoint"]
-    orchestrator["orchestrator<br/>job queue"]
+    orchestrator["orchestrator<br/>job queue, render"]
+    fetch["fetch<br/>download bundle"]
     reframe["reframe<br/>face tracking, 9:16"]
     translate["translate<br/>DeepL client"]
     tts["tts<br/>VOICEVOX"]
     uploader["uploader<br/>YouTube"]
-    cloudflared["cloudflared<br/>MCP tunnel"]
+    cflogin["cloudflared-login<br/>login tunnel"]
+    sessionlogin["session-login<br/>remote browser login"]
+    egressproxy["egress-proxy<br/>allowlist proxy"]
+    sessioncheck["session-check<br/>session health"]
+    store[("encrypted<br/>session store")]
   end
+
+  client -- "MCP call: URL + options" --> cloudflared
+  cloudflared -- "forwards request" --> gateway
+  gateway -- "starts job, returns link" --> orchestrator
+  orchestrator -- "get video, subtitles, comments" --> fetch
+  fetch -- "download" --> sites
+  orchestrator -- "transcribe audio" --> asr
+  orchestrator -- "highlight, translate, narration script" --> llma
+  orchestrator -- "describe frames" --> llmb
+  orchestrator -. "extra capacity" .-> llmc
+  orchestrator -- "cut + reframe to 9:16" --> reframe
+  orchestrator -- "translate to Japanese" --> translate
+  translate -- "API call" --> deepl
+  orchestrator -- "narration audio" --> tts
+  orchestrator -- "upload finished short" --> uploader
+  uploader -- "private video" --> youtube
+
+  phone -- "owner logs in to X / TikTok / Instagram" --> cflogin
+  cflogin -- "forwards" --> sessionlogin
+  sessionlogin -- "browser traffic" --> egressproxy
+  egressproxy -- "allowlisted login sites only" --> sites
+  sessionlogin -- "saves cookies, encrypted" --> store
+  store -. "read-only, for comments" .-> fetch
+  sessioncheck -- "checks sessions still valid" --> store
+
   classDef planned stroke-dasharray: 5 5
-  class gateway,orchestrator,reframe,translate,tts,uploader,cloudflared planned
+  class cloudflared,gateway,orchestrator,reframe,translate,tts,uploader planned
 ```
 
 | Container | GPU | Status |
