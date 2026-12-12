@@ -71,6 +71,19 @@ class InputSettings(_Strict):
     cookies_file: str | None = None  # Netscape cookies file for sites that need login (README §7.1)
 
 
+class FetchComments(_Strict):
+    """Comment tree kept in the ingest bundle: `top` top-level comments, replies `depth` levels deep."""
+
+    top: int = Field(default=20, ge=0)  # 0 = no comments
+    depth: int = Field(default=2, ge=0)  # 0 = top-level only, 1 = plus direct replies, ...
+    max_replies: int | None = Field(default=10, ge=0)  # per comment; None = no cap
+
+
+class FetchSettings(_Strict):
+    comments: FetchComments = FetchComments()
+    subtitle_langs: list[str] = Field(default_factory=lambda: ["ja", "en"])  # besides the source language
+
+
 class Config(_Strict):
     gpus: dict[str, GpuEntry] = Field(min_length=1)
     placement: Placement
@@ -79,6 +92,7 @@ class Config(_Strict):
     max_concurrent_jobs: int = Field(default=1, ge=1)
     limits: Limits = Limits()
     input: InputSettings = InputSettings()
+    fetch: FetchSettings = FetchSettings()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:

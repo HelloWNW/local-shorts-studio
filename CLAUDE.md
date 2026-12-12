@@ -21,7 +21,9 @@ docker compose up -d                       # Start one llama.cpp slot (llm-a, ll
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
-.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits; drop --meta-only to download to <job-dir>/src/
+.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
+.venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
+docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -66,7 +68,11 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
-  fetch/                   yt-dlp probe, preflight limits + disk guard, capped download, error codes
+  fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
+                           bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
+                           comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
+                           sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/
@@ -113,7 +119,7 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `YOUTUBE_CLIENT_SECRET` | when built | Google OAuth client secret |
 | `YOUTUBE_REFRESH_TOKEN` | when built | OAuth refresh token, encrypted at rest |
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
-| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` |
+| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 
 ## Contributing
 
