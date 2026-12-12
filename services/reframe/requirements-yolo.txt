@@ -1,12 +1,12 @@
 # Only with --build-arg WITH_YOLO=1. ultralytics and ultralytics-thop are AGPL-3.0 (services/reframe/README.md).
 ultralytics==8.4.46
 ultralytics-thop==2.2.5
-psutil
-requests
-urllib3
-idna
-certifi
-charset-normalizer
+psutil==7.2.2
+requests==2.34.2
+urllib3==2.8.0
+idna==3.22
+certifi==2026.11.20
+charset-normalizer==3.5.3
 polars==2.2.0
-polars-runtime-32
+polars-runtime-32==2.2.0
 scipy==1.17.1
