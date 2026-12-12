@@ -32,6 +32,14 @@ PLATFORMS: dict[str, Platform] = {
         login_url="https://www.tiktok.com/login",
         probe_url="https://www.tiktok.com/passport/web/account/info/",
     ),
+    "instagram": Platform(
+        name="instagram",
+        label="Instagram",
+        cookie_domains=("instagram.com",),
+        required=("sessionid", "csrftoken", "ds_user_id"),
+        login_url="https://www.instagram.com/accounts/login/",
+        probe_url="https://www.instagram.com/accounts/edit/",  # logged out: redirect to /accounts/login/
+    ),
 }
 
 # Cookie names whose values are credentials. Values of *every* cookie are treated as secret anyway;
@@ -61,6 +69,12 @@ SENSITIVE_COOKIE_NAMES = frozenset(
         "multi_sids",
         "cmpl_token",
         "s_v_web_id",
+        "csrftoken",
+        "ds_user_id",
+        "rur",
+        "shbid",
+        "shbts",
+        "ig_did",
     }
 )
 

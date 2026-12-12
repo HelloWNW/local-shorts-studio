@@ -444,7 +444,7 @@ def create_app(
 def main() -> None:
     redactor = redact.install()
     settings = Settings.from_env()
-    if not crypto.public_key_for("x", settings.env) and not crypto.public_key_for("tiktok", settings.env):
+    if not any(crypto.public_key_for(p, settings.env) for p in PLATFORMS):
         log.warning("no SESSION_PUBLIC_KEY: saving sessions will fail until it is set")
     wipe_profiles(settings.run_dir / "browser")
     (settings.run_dir / "home").mkdir(parents=True, exist_ok=True)

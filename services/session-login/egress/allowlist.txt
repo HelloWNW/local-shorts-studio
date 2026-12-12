@@ -21,5 +21,9 @@
 .byteoversea.com
 .tiktokw.us
 
+# Instagram (login page, its scripts and images)
+.instagram.com
+.cdninstagram.com
+
 # Cloudflare Access public keys (controller JWT check)
 .cloudflareaccess.com

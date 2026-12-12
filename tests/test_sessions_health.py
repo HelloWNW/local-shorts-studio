@@ -64,7 +64,11 @@ def test_run_checks_writes_status_and_notifies_on_transition(tmp_path):
     rows = health.run_checks(st, sd, env=env, http=redirect, notify=sent.append, now=NOW + 10)
     by = {r["platform"]: r for r in rows}
     assert by["x"]["state"] == "expired" and by["tiktok"]["state"] == "missing"
-    assert {(n["platform"], n["state"]) for n in sent} == {("x", "expired"), ("tiktok", "missing")}
+    assert {(n["platform"], n["state"]) for n in sent} == {
+        ("x", "expired"),
+        ("tiktok", "missing"),
+        ("instagram", "missing"),
+    }
     assert all(set(n) == {"platform", "state", "checked_at", "action"} for n in sent)
     assert all(n["action"] == store.RELOGIN_HINT for n in sent)
     sent.clear()
@@ -115,3 +119,12 @@ def test_run_checks_rechecks_at_most_once(tmp_path):
 
     rows = health.run_checks(st, sd, platforms=["x"], env={"SESSION_ENCRYPTION_KEY": priv}, http=http, now=NOW + 10)
     assert rows[0]["state"] == "expired" and len(calls) == 2
+
+
+def test_classify_instagram():
+    login = {"Location": "https://www.instagram.com/accounts/login/?next=%2Faccounts%2Fedit%2F"}
+    assert health.classify("instagram", *resp(200)).state == "ok"
+    assert health.classify("instagram", *resp(302, login)).state == "expired"
+    assert health.classify("instagram", *resp(302, {"Location": "https://www.instagram.com/"})).state == "unknown"
+    assert health.classify("instagram", *resp(429)).state == "unknown"
+    assert health.get_platform("instagram").probe_url == "https://www.instagram.com/accounts/edit/"

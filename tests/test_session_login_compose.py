@@ -50,7 +50,12 @@ def test_session_login_hardening(doc):
 def test_session_login_holds_only_the_public_key(doc):
     env = doc["services"]["session-login"]["environment"]
     secretish = {k for k in env if SECRET_NAME.search(k)}
-    assert secretish == {"SESSION_PUBLIC_KEY", "SESSION_PUBLIC_KEY_X", "SESSION_PUBLIC_KEY_TIKTOK"}
+    assert secretish == {
+        "SESSION_PUBLIC_KEY",
+        "SESSION_PUBLIC_KEY_X",
+        "SESSION_PUBLIC_KEY_TIKTOK",
+        "SESSION_PUBLIC_KEY_INSTAGRAM",
+    }
     for name, svc in doc["services"].items():
         if name != "session-check":
             assert not any("ENCRYPTION_KEY" in k for k in svc.get("environment", {})), name
@@ -129,3 +134,22 @@ def test_squid_allows_only_connect_443_to_allowlist():
     domains = [d.strip() for d in lines if d.strip() and not d.lstrip().startswith("#")]
     assert domains and all(d.startswith(".") for d in domains)
     assert not any(d in (".com", ".net", ".org", ".") for d in domains)
+
+
+def test_session_check_gets_every_platform_private_key(doc):
+    env = doc["services"]["session-check"]["environment"]
+    assert {k for k in env if "ENCRYPTION_KEY" in k} == {
+        "SESSION_ENCRYPTION_KEY",
+        "SESSION_ENCRYPTION_KEY_X",
+        "SESSION_ENCRYPTION_KEY_TIKTOK",
+        "SESSION_ENCRYPTION_KEY_INSTAGRAM",
+    }
+
+
+def test_allowlist_covers_every_platform_login_domain():
+    from lss.sessions.platforms import PLATFORMS
+
+    allow = (ROOT / "services/session-login/egress/allowlist.txt").read_text().split()
+    for p in PLATFORMS.values():
+        for base in p.cookie_domains:
+            assert "." + base in allow, base

@@ -132,7 +132,12 @@ def test_no_other_secrets_in_environment():
     env = inspect("session-login")["Config"]["Env"]
     names = {e.split("=", 1)[0] for e in env}
     secretish = {n for n in names if any(w in n for w in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
-    assert secretish <= {"SESSION_PUBLIC_KEY", "SESSION_PUBLIC_KEY_X", "SESSION_PUBLIC_KEY_TIKTOK"}
+    assert secretish <= {
+        "SESSION_PUBLIC_KEY",
+        "SESSION_PUBLIC_KEY_X",
+        "SESSION_PUBLIC_KEY_TIKTOK",
+        "SESSION_PUBLIC_KEY_INSTAGRAM",
+    }
 
 
 # --- network -------------------------------------------------------------------------------------------------

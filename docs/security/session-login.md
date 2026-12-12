@@ -1,6 +1,6 @@
 # Security: session-login (remote-browser login, #26)
 
-`session-login` lets the owner refresh the X and TikTok sessions that the comment sources need (#22, #21) **from a phone**. A real Chromium runs in an isolated container and is shown in a web page behind Cloudflare Access. The owner logs in normally, then taps **Save session**. The service keeps only that platform's cookies and writes them **encrypted** to the session store. Nobody copies cookies by hand.
+`session-login` lets the owner refresh the X, TikTok and Instagram sessions that the comment sources need (#22, #21) **from a phone**. A real Chromium runs in an isolated container and is shown in a web page behind Cloudflare Access. The owner logs in normally, then taps **Save session**. The service keeps only that platform's cookies and writes them **encrypted** to the session store. Nobody copies cookies by hand.
 
 Isolation is the primary requirement. This document covers:
 
@@ -17,7 +17,7 @@ Code: `services/session-login/` (images, egress proxy, page), `src/lss/sessions/
 flowchart LR
   phone["Owner's phone<br/>(browser)"]
   cf[("Cloudflare Access<br/>login.example.com")]
-  sites[("x.com / tiktok.com<br/>+ their CDNs")]
+  sites[("x.com / tiktok.com / instagram.com<br/>+ their CDNs")]
 
   subgraph tunnel_net["lss-login-tunnel (internet)"]
     cfd["cloudflared-login<br/>(own tunnel)"]
@@ -79,7 +79,7 @@ The three ready-made images each break at least one must-have item: root init, a
 
 ### 2.1 Assets
 
-1. **Platform sessions**: X `auth_token` + `ct0`, TikTok `sessionid` and related cookies. Whoever holds them *is* the owner on that platform.
+1. **Platform sessions**: X `auth_token` + `ct0`, TikTok `sessionid`, Instagram `sessionid` + `csrftoken` + `ds_user_id`, and related cookies. Whoever holds them *is* the owner on that platform.
 2. **Other project secrets**: the YouTube refresh token, `TOKEN_ENCRYPTION_KEY`, DeepL key, the MCP tunnel token, models and job data on `lss-internal`.
 3. **The home network**: LAN devices, the host, the GPU server.
 
@@ -163,6 +163,7 @@ The allowlist covers:
 - X: `x.com`, `twitter.com`, `twimg.com`, `t.co`;
 - X's captcha provider: `arkoselabs.com`;
 - TikTok: `tiktok.com`, `tiktokv.com`, `tiktokcdn.com`, `tiktokcdn-us.com`, `ttwstatic.com`, `ibytedtos.com`, `ibyteimg.com`, `byteoversea.com`, `tiktokw.us`;
+- Instagram: `instagram.com`, `cdninstagram.com`. Loading the login page (nothing typed) used only `www.instagram.com` and `static.cdninstagram.com`. The proxy refused `www.facebook.com` and `accounts.meta.com`; they serve "Log in with Facebook" and Meta's account features, which a password login does not need, so they stay off the list;
 - `cloudflareaccess.com`, for the Access public keys.
 
 ⚠️ The login CDN list is unverified, because nobody may log in during development. If a login page breaks, run `docker compose -f compose/session-login.yaml logs egress-proxy | grep DENIED`, add the missing domain, and record the change here.
@@ -201,6 +202,7 @@ The allowlist covers:
     x/session.enc        sealed cookies (JSON list), 0640
     x/meta.json          saved_at, source (browser|upload|import), cookie count; no names, no values
     tiktok/...
+    instagram/...
     audit.log            ts, platform, action, ok
   lss-session-status/
     x.json               state (ok|expired|missing|unknown|error), checked_at, reason
@@ -324,7 +326,7 @@ The `local` profile starts `session-ui-local`, a socat forwarder that stands whe
 
 1. Open `https://login.example.com` on the phone. Cloudflare Access sends you to GitHub; sign in there with your passkey (and approve the OAuth app the first time).
 2. The control page opens. Tap **Start browser**. After a few seconds Chromium appears in the page.
-3. Tap **Open X login** (or **Open TikTok login**). Log in with username or phone and password, including 2FA. "Continue with Google/Apple" does not work: those identity providers are not on the allowlist, on purpose. Tap the keyboard button in the noVNC side bar to open the phone keyboard. Pinch-zoom works, and the remote screen follows the phone's screen size.
+3. Tap **Open X login** (or **Open TikTok login**, **Open Instagram login**). Log in with username or phone and password, including 2FA. "Continue with Google/Apple" and Instagram's "Log in with Facebook" do not work: those identity providers are not on the allowlist, on purpose. Tap the keyboard button in the noVNC side bar to open the phone keyboard. Pinch-zoom works, and the remote screen follows the phone's screen size.
 4. When the platform's home feed shows, tap **Save X session**. The page shows "saved" and the number of cookies. It never shows the values.
 5. Repeat for the other platform if needed.
 6. Tap **Stop and wipe**. Otherwise the browser stops by itself after 10 minutes without touches, and after 30 minutes in any case.
@@ -369,10 +371,10 @@ Account-specific values (domain, team name, AUD tag, tunnel token, email, OAuth 
 
 - **Health check:** `docker compose -f compose/session-login.yaml --profile check run --rm session-check`. Schedule it once a day (host cron or Task Scheduler; the orchestrator later). Run it on demand the same way, or with `lss sessions check`.
   - It decrypts each platform's session and checks expiry offline.
-  - Then it makes one request through the proxy: for X, `GET https://x.com/settings/account` without following redirects; for TikTok, `GET https://www.tiktok.com/passport/web/account/info/`.
+  - Then it makes one request through the proxy: for X, `GET https://x.com/settings/account` without following redirects; for TikTok, `GET https://www.tiktok.com/passport/web/account/info/`; for Instagram, `GET https://www.instagram.com/accounts/edit/` without following redirects (a redirect to `/accounts/login` or `/challenge` means expired).
   - Before it reports `expired` or `missing`, it re-reads the store. If a new session was saved while the check ran, it checks that one instead (once), so a fresh Save is never reported or notified as expired.
   - It writes `lss-session-status/<platform>.json`. A redirect to a login page, or an "expired" answer, sets `expired`. An unclear answer sets `unknown`. Nothing is ever deleted.
-  - ⚠️ Both probe rules are unverified until the owner saves a real session.
+  - ⚠️ The probe rules are unverified until the owner saves a real session on each platform.
 - **Status:** `GET /api/status` on the control page, `lss sessions status [--json]`, and later the MCP status tool. A session saved after the last check shows as `saved` until the next check.
 - **Notification:** if `SESSION_NOTIFY_URL` is set, `session-check` POSTs `{"platform", "state", "checked_at", "action"}` when a platform changes to `expired` or `missing`. `action` is the one next step: log in again on the session-login page and tap Save (`lss sessions status` and `check` print the same line). Its domain must be added to the proxy allowlist.
 - **Jobs never fail on sessions:** consumers call `lss.sessions.load_for_consumer(platform)`. It returns the cookies, or no cookies plus a reason (`session_missing`, `session_expired`, `session_key_missing`, `session_unreadable`). The comment source then returns empty comments with that reason, as in #21.
@@ -384,4 +386,4 @@ Account-specific values (domain, team name, AUD tag, tunnel token, email, OAuth 
 - `cloudflared-login` shares `lss-session-ui` with `session-login`. A compromised `session-login` can open TCP connections to `cloudflared-login`. Its metrics server is not exposed on that network (`--metrics 127.0.0.1:…`).
 - Chromium's sandbox relies on unprivileged user namespaces (§3.1). Kernel bugs in user namespaces are a known class of risk, but they are still a smaller risk than `--no-sandbox`.
 - Debian package versions are not pinned (only the base digest is). Rebuild regularly.
-- ⚠️ Unverified until real use: the login CDN allowlist (X's first page loads; the full login, its captcha and TikTok are untested), the two health-probe rules, and phone usability on a real device (keyboard, 2FA). Record the results here.
+- ⚠️ Unverified until real use: the login CDN allowlist (X's first page loads; the full login, its captcha, TikTok and Instagram are untested; Instagram's checkpoint or captcha may need a Meta domain), the health-probe rules, and phone usability on a real device (keyboard, 2FA). Record the results here.

@@ -8,6 +8,7 @@ NOW = 1_800_000_000.0
 X_AUTH = "synthetic-x-auth-token-0123456789abcdef"
 X_CT0 = "synthetic-x-ct0-fedcba9876543210"
 TT_SESSION = "synthetic-tiktok-sessionid-a1b2c3d4"
+IG_SESSION = "synthetic-instagram-sessionid-9f8e7d6c"
 OTHER_SECRET = "synthetic-google-sid-should-never-leave"
 
 
@@ -28,7 +29,7 @@ def cdp(name: str, value: str, domain: str, expires: float = FAR_FUTURE, **kw) -
 
 
 def browser_jar() -> list[dict]:
-    """A browser jar after logging in to both platforms, plus unrelated and lookalike cookies."""
+    """A browser jar after logging in to every platform, plus unrelated and lookalike cookies."""
     return [
         cdp("auth_token", X_AUTH, ".x.com"),
         cdp("ct0", X_CT0, ".x.com", httpOnly=False),
@@ -36,9 +37,13 @@ def browser_jar() -> list[dict]:
         cdp("sessionid", TT_SESSION, ".tiktok.com"),
         cdp("tt_csrf_token", "synthetic-csrf", "www.tiktok.com"),
         cdp("msToken", "synthetic-mstoken", ".tiktok.com", expires=-1),
+        cdp("sessionid", IG_SESSION, ".instagram.com"),
+        cdp("csrftoken", "synthetic-ig-csrf", ".instagram.com", httpOnly=False),
+        cdp("ds_user_id", "1234567890", ".instagram.com", httpOnly=False),
         cdp("SID", OTHER_SECRET, ".google.com"),
         cdp("auth_token", "lookalike-should-not-match", ".notx.com"),
         cdp("sessionid", "lookalike-should-not-match", "tiktok.com.evil.example"),
+        cdp("sessionid", "lookalike-should-not-match", ".notinstagram.com"),
     ]
 
 

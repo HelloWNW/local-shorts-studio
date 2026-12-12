@@ -62,7 +62,18 @@ def _classify_tiktok(status: int, headers: dict, body: bytes) -> ProbeResult:
     return ProbeResult("unknown", "unrecognised account info response")
 
 
-_CLASSIFIERS = {"x": _classify_x, "tiktok": _classify_tiktok}
+def _classify_instagram(status: int, headers: dict, body: bytes) -> ProbeResult:
+    if status in (301, 302, 303, 307, 308):
+        loc = headers.get("location", "").lower()
+        if "/accounts/login" in loc or "/challenge" in loc:
+            return ProbeResult("expired", "redirected to the login page")
+        return ProbeResult("unknown", f"unexpected redirect (HTTP {status})")
+    if status == 200:
+        return ProbeResult("ok")
+    return ProbeResult("unknown", f"HTTP {status}")
+
+
+_CLASSIFIERS = {"x": _classify_x, "tiktok": _classify_tiktok, "instagram": _classify_instagram}
 
 
 def classify(platform: str, status: int, headers: dict, body: bytes) -> ProbeResult:

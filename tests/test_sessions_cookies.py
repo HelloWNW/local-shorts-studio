@@ -9,7 +9,7 @@ from lss.sessions.cookies import (
     to_netscape,
 )
 from lss.sessions.platforms import PLATFORMS, domain_matches, get_platform
-from sessions_fixtures import NETSCAPE_X, NOW, OTHER_SECRET, TT_SESSION, X_AUTH, X_CT0, browser_jar, cdp
+from sessions_fixtures import IG_SESSION, NETSCAPE_X, NOW, OTHER_SECRET, TT_SESSION, X_AUTH, X_CT0, browser_jar, cdp
 
 
 def test_domain_matching():
@@ -24,7 +24,7 @@ def test_domain_matching():
 def test_unknown_platform():
     with pytest.raises(ValueError):
         get_platform("facebook")
-    assert set(PLATFORMS) == {"x", "tiktok"}
+    assert set(PLATFORMS) == {"x", "tiktok", "instagram"}
 
 
 def test_extract_x_only_x_cookies():
@@ -119,3 +119,21 @@ def test_parse_netscape_size_limit():
 def test_cookie_header():
     cookies = [Cookie("a", "1", ".x.com"), Cookie("b", "2", ".x.com")]
     assert cookie_header(cookies) == "a=1; b=2"
+
+
+def test_extract_instagram_only_instagram_cookies():
+    cookies = extract_platform_cookies(browser_jar(), "instagram", now=NOW)
+    assert sorted(c.name for c in cookies) == ["csrftoken", "ds_user_id", "sessionid"]
+    assert {c.domain for c in cookies} == {".instagram.com"}
+    # TikTok and Instagram both call their login cookie "sessionid": each platform gets only its own.
+    assert next(c for c in cookies if c.name == "sessionid").value == IG_SESSION
+    tiktok = extract_platform_cookies(browser_jar(), "tiktok", now=NOW)
+    assert next(c for c in tiktok if c.name == "sessionid").value != IG_SESSION
+
+
+def test_instagram_needs_all_three_cookies():
+    jar = [cdp("sessionid", IG_SESSION, ".instagram.com"), cdp("csrftoken", "c", ".instagram.com")]
+    with pytest.raises(CookieError) as e:
+        extract_platform_cookies(jar, "instagram", now=NOW)
+    assert e.value.code == "not_logged_in" and e.value.missing == ["ds_user_id"]
+    assert IG_SESSION not in str(e.value)
