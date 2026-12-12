@@ -21,9 +21,11 @@ docker compose up -d                       # Start one llama.cpp slot (llm-a, ll
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
+.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
+.venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
+docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
 docker compose -f compose/session-login.yaml --profile local up -d --build   # session-login on 127.0.0.1:8090 (LSS_LOGIN_AUTH=token)
 LSS_DOCKER_TESTS=1 .venv/bin/pytest -m integration                         # Docker isolation checks for session-login
-.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits; drop --meta-only to download to <job-dir>/src/
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -68,7 +70,11 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
-  fetch/                   yt-dlp probe, preflight limits + disk guard, capped download, error codes
+  fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
+                           bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
+                           comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
+                           sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
 services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
@@ -121,7 +127,7 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
 | `SESSION_PUBLIC_KEY` / `SESSION_ENCRYPTION_KEY` | for session-login | Sealed-box key pair from `lss sessions keygen`; session-login gets only the public key |
 | `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | for session-login | Separate tunnel + Cloudflare Access app for the login host |
-| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` |
+| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 
 ## Contributing
 
