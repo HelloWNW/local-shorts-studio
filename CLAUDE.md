@@ -20,6 +20,7 @@ docker compose up -d                       # Start one llama.cpp slot (llm-a, ll
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
+docker compose up -d asr                   # ASR service on lss-internal (:8091); models in ./models/hf, see services/asr/README.md
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
 .venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
 .venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
@@ -66,10 +67,13 @@ src/lss/
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
-compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays
+compose/                   compose.yaml (llm-a, asr) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
+                           asr-cpu.yaml (asr without a GPU)
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
-                           (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
+                           (VAD -> language runs -> transcript), worker.py (child process), runner.py (fallback),
+                           segment.py (sentences + cues), subs.py (VTT, SRT/VTT parsing), platform.py (uploaded
+                           subtitle checks), service.py (HTTP API: POST /transcribe, GET /health)
   fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
@@ -78,6 +82,7 @@ docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
 services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
+services/asr/              asr image (CUDA 12 + cuDNN 9, Python 3.12), pinned requirements, README
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/

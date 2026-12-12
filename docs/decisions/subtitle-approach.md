@@ -174,9 +174,11 @@ Two layers come out of ASR, both built from word timestamps (not from Whisper's 
   pause of 1.0 s or more, or when it reaches 30 s.
 - **Cues: the display units for the source SRT/VTT.** These are a readable reference and a fallback. #8 builds
   the Japanese lines from sentences plus word times, not from these cues. Rules:
-  - Cut a sentence into cues at commas or clause punctuation, or at pauses of 0.4 s or more.
+  - A sentence that does not fit one cue is cut, preferably after a comma or clause punctuation, or at a pause
+    of 0.4 s or more.
   - Max 7 s per cue; at most 2 lines of 42 characters (Latin, Cyrillic, etc.) or 2 × 20 (CJK).
-  - Min 0.8 s per cue: a shorter cue is merged with its neighbour if the result fits the limits.
+  - Min 0.8 s per cue: a shorter cue is merged with its neighbour if the result fits the limits, even across a
+    sentence boundary (so a cue lists the sentences it holds).
   - Never cut inside a word. For CJK, Whisper's "words" are tokens; the cut goes after the token that ends a clause.
   - Cues may not overlap. A gap shorter than 0.2 s is closed by extending the earlier cue.
 
@@ -201,24 +203,34 @@ Per job, under `<job>/asr/`:
   "model": "large-v3-turbo", "device": "gpu2", "compute_type": "int8",
   "sentences": [{"id": 0, "start": 0.0, "end": 2.4, "text": "...", "language": "ja", "words": [0, 5]}],
   "words": [{"start": 0.0, "end": 0.32, "word": "...", "probability": 0.97}],
-  "cues": [{"start": 0.0, "end": 2.4, "text": "...", "sentence": 0}],
+  "cues": [{"start": 0.0, "end": 2.4, "text": "...", "words": [0, 5], "sentences": [0]}],
+  "reference_tracks": [{"lang": "en", "file": "subtitles/en.manual.vtt"}],
   "warnings": [],
   "timings": {"decode_sec": 0.4, "vad_sec": 0.2, "load_sec": 3.1, "language_sec": 0.5, "transcribe_sec": 12.0}
 }
 ```
 
-`sentences[].words` is a half-open index range into `words`. Per-sentence `language` covers mixed-language
-input. For platform subtitles, `source` is `platform_manual` or `platform_auto`, `words` is `null`, and cues come
-from the track.
+`sentences[].words` and `cues[].words` are half-open index ranges into `words`. `reference_tracks` lists uploaded
+tracks in other languages (e.g. the creator's own Japanese) for #8. Per-sentence `language` covers mixed-language
+input. For platform subtitles, `source` is `platform_manual` or `platform_auto`, `words` is `null`, cues come from
+the track, and sentences index cues through `sentences[].cues` instead of `words`.
 
 ## Language and speech detection
 
-- Reuse #5: VAD speech ratio for `speechless`, and language ID on up to 3 speech-only windows, averaged.
-- **New: mixed-language handling.** Keep each window's language result. If the windows disagree (two
-  languages each over 0.5 in some window), split the audio at the VAD pause nearest each language change,
-  then transcribe each part with its language forced. Add a `mixed_language` warning, and fill `language` per sentence.
-  The top-level `language` is the one covering the most speech time. This avoids both failures above:
-  dropped speech and silent translation.
+- Reuse #5: VAD speech ratio for `speechless`. Language ID now runs on every 10 s chunk of speech-only audio
+  (at most 60 per clip; chunks in between take the nearest result), weighted by speech time.
+- **New: mixed-language handling.** Keep each chunk's language result. Neighbouring chunks with the same
+  language form runs; a run counts when it has at least 10 s of speech, 15% of all speech, and p ≥ 0.5.
+  With more than one run, each boundary is refined: language ID on 3 s windows, 1 s apart, over the two chunks at
+  the boundary; the cut goes midway between the last window of one language and the next, then to a pause within
+  1 s (fine VAD). Each part is transcribed with its language forced. Add a `mixed_language` warning, and fill
+  `language` per sentence. The top-level `language` is the one covering the most speech time. This avoids both
+  failures above: dropped speech and silent translation.
+  - Built and checked on the trial's mixed clip (15.5 s English, then 20 s Japanese, TTS with no pause at the
+    switch; `small` on CPU): with 30 s chunks the English part was never detected. With the above, the cut lands
+    at 16.2 s; both parts are transcribed, and only the first Japanese word before the cut is lost. A switch with
+    no pause can lose up to about a second of speech; real speakers usually pause there.
+  - Cost: about 20 extra language-ID calls per switch, a few seconds on GPU (about 25 s with `small` on CPU).
 - **New: Hindi/Urdu script guard.** Spoken Hindi and Urdu are very close, and Whisper sometimes picks the
   wrong one, which makes it write the right words in the wrong script (GPU trial: 2 of 9 Hindi clips with turbo).
   - When the detected language is `hi` or `ur`, the service checks the other one's probability. If it is

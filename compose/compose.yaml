@@ -63,6 +63,51 @@ services:
       retries: 3
       start_period: 10s
 
+  # asr service (issue #23): <job>/src/video.* -> <job>/asr/{source.srt, source.vtt, transcript.json}.
+  # Only on lss-internal (no internet): the orchestrator calls http://asr:8091. Design and choices:
+  # docs/decisions/subtitle-approach.md. Build, model download and checks: services/asr/README.md.
+  # GPU: every GPU is visible to the container; each attempt runs in a worker pinned to one GPU by UUID
+  # (CUDA_VISIBLE_DEVICES), walking placement.asr from config.yaml, then CPU. On a machine without an NVIDIA GPU,
+  # add compose/asr-cpu.yaml (CPU only, no config needed).
+  # Models: faster-whisper weights in ${LSS_MODELS_DIR}/hf (Hugging Face cache layout), read-only and offline.
+  asr:
+    build: { context: .., dockerfile: services/asr/Dockerfile }
+    image: lss-asr:local
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      LSS_CONFIG: /config/config.yaml
+      LSS_ASR_MODEL: ${LSS_ASR_MODEL:-}          # optional override of models.asr
+      LSS_ASR_CPU_MODEL: ${LSS_ASR_CPU_MODEL:-}  # optional override of models.asr_cpu
+      HF_HOME: /models/hf
+      HF_HUB_OFFLINE: "1"
+      HOME: /tmp
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ${LSS_DATA_DIR:-../data}:/data  # job bundles: reads <job>/src, writes <job>/asr
+      - ${LSS_MODELS_DIR:-../models}:/models:ro
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_ASR_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_ASR_PIDS_LIMIT:-256}
+    mem_limit: ${LSS_ASR_MEM_LIMIT:-8g}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/health', timeout=10)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+
 networks:
   lss-internal:
     internal: true

@@ -9,8 +9,12 @@ placement:          # per-task GPU priority lists; only asr may fall back to cpu
 models:             # paths under the models directory; pick from bench/llm results
   text_llm: {file: text-llm/model.gguf}
   vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}
-  asr: large-v3-turbo
+  asr: large-v3-turbo        # faster-whisper model on GPU (docs/decisions/subtitle-approach.md)
+  asr_cpu: small             # used when ASR falls back to CPU
   combined: false   # true = text_llm model (with mmproj) also serves vision
 translate:
   backend: deepl    # deepl (needs DEEPL_API_KEY) | local_llm
 max_concurrent_jobs: 1
+asr:
+  platform_subtitles: prefer_manual  # prefer_manual | never (always run ASR)
+  hi_ur_default: ur                  # Hindi/Urdu tie-breaker when nothing else decides
