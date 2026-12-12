@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from lss.config import Config
-from lss.fetch.bundle import CommentOptions
+from lss.fetch.comments import CommentOptions
 from lss.fetch.fetcher import FetchLimits
 
 
@@ -27,6 +27,12 @@ def defaults_from_config(cfg: Config | None, env: Mapping[str, str] = os.environ
     return FetchDefaults(
         limits=FetchLimits(lim.max_source_duration_sec, lim.max_filesize_mb, lim.disk_reserve_mb),
         cookies_file=env.get("COOKIES_FILE") or cfg.input.cookies_file,
-        comments=CommentOptions(top=fc.top, depth=fc.depth, max_replies=fc.max_replies),
+        comments=CommentOptions(
+            top=fc.top,
+            depth=fc.depth,
+            max_replies=fc.max_replies,
+            pool_factor=fc.pool_factor,
+            max_pool=fc.max_pool,
+        ),
         subtitle_langs=tuple(cfg.fetch.subtitle_langs),
     )

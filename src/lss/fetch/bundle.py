@@ -4,7 +4,7 @@ Layout:
     src/video.<ext>                          capped download (fetcher.download); the only required part
     src/subtitles/<lang>.<manual|auto>.<ext> uploaded and auto-generated tracks, .vtt or .srt
     src/meta.json                            title, description, ..., subtitles[], comments_summary, missing{}
-    src/comments.json                        [{id, author, text, likes, timestamp, replies: [...]}]
+    src/comments.json                        [{id, author, text, likes, reply_count, timestamp, replies: [...]}]
 
 Anything but the video may be missing; `meta.json["missing"]` then says why and the job still succeeds.
 """
@@ -156,6 +156,28 @@ def _safe(name: str) -> str:
 
 def _extras_params(base: dict, comment_params: dict) -> dict:
     return {**base, "skip_download": True, **comment_params}
+
+
+def _comment_order(platform, opts: CommentOptions, sources, used, cookies_file, missing: dict):
+    """(order, ranked_by, pool) for comments_summary; adds missing.comment_order when the order isn't popular.
+
+    order: "popular", or "not popular: <reason>" (never pretends); None when comments weren't requested.
+    ranked_by: "platform" (the source returned the platform's own ranking) or "score" (likes + replies).
+    """
+    if opts.top == 0:
+        return None, None, None
+    if used is None:
+        reason = no_source_reason(platform) if not sources else "no comments returned"
+        return f"not popular: {reason}", None, None
+    ranked_by = "platform" if used.platform_sorted else "score"
+    pool = {"requested": opts.top if used.platform_sorted else opts.pool}
+    if getattr(used, "popular_needs_login", False) and not cookies_file:
+        missing["comment_order"] = (
+            f"{platform} shows its popular comments only to a logged-in session and no cookies were used; "
+            "ranked by likes + replies among the comments it returned"
+        )
+        return "not popular: no login", ranked_by, pool
+    return "popular", ranked_by, pool
 
 
 def _save_subtitles(ydl, info: dict, prefer, out_dir: Path) -> list[dict]:
@@ -321,13 +343,9 @@ def _complete(
     elif used is None:
         missing["comments"] = "; ".join(errors) or "platform returned no comments (disabled, or login cookies needed)"
     else:
-        tree = trim(
-            to_tree(raw),
-            opts.top,
-            opts.depth,
-            max_replies=opts.max_replies,
-            platform_sorted=used.platform_sorted,
-        )
+        full = to_tree(raw)
+        received = len(full)
+        tree = trim(full, opts.top, opts.depth, max_replies=opts.max_replies, platform_sorted=used.platform_sorted)
         if not raw:
             missing["comments"] = "the post has no comments"
         cap = used.max_depth
@@ -335,6 +353,9 @@ def _complete(
             missing["comment_depth"] = (
                 f"{used.name} returns {platform} comments {cap} level(s) deep only; asked for {opts.depth}"
             )
+    order, ranked_by, pool = _comment_order(platform, opts, sources, used, cookies_file, missing)
+    if used is not None:
+        pool["received"] = received
     (src / "comments.json").write_text(json.dumps(tree, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
     meta = {
@@ -360,7 +381,9 @@ def _complete(
         "comments_summary": {
             "requested": asdict(opts),
             "source": used.name if used else None,
-            "sort": None if used is None else ("top" if used.platform_sorted else "likes"),
+            "order": order,
+            "ranked_by": ranked_by,
+            "pool": pool,
             "returned_by_platform": None if raw is None else len(raw),
             "top_level": len(tree),
             "total": count(tree),

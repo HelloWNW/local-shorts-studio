@@ -213,6 +213,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             top=d.comments.top if args.comments_top is None else args.comments_top,
             depth=d.comments.depth if args.comments_depth is None else args.comments_depth,
             max_replies=d.comments.max_replies if args.max_replies is None else args.max_replies,
+            pool_factor=d.comments.pool_factor if args.comments_pool_factor is None else args.comments_pool_factor,
+            max_pool=d.comments.max_pool,
         )
     except ValueError as e:
         print(f"lss fetch: {e}", file=sys.stderr)
@@ -308,6 +310,11 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--comments-top", type=int, help="top-level comments to keep (default: fetch.comments.top)")
     f.add_argument("--comments-depth", type=int, help="reply depth, 0 = top-level only (default: fetch.comments.depth)")
     f.add_argument("--max-replies", type=int, help="replies kept per comment (default: fetch.comments.max_replies)")
+    f.add_argument(
+        "--comments-pool-factor",
+        type=int,
+        help="candidates fetched before ranking = top * this, capped by fetch.comments.max_pool (default: 5)",
+    )
     f.add_argument("--sub-langs", help="comma-separated subtitle languages besides the source (default: ja,en)")
     f.add_argument("--cookies", help="Netscape cookies file (default: $COOKIES_FILE, then input.cookies_file)")
     f.add_argument("--config", help="config.yaml (default: ./config.yaml if present)")
