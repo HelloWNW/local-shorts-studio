@@ -1,0 +1,16 @@
+# Test-only overlay for tests/test_session_login_isolation.py: a stand-in for an lss-internal service
+# (the orchestrator, an llm slot, ...) that session-login must not be able to reach.
+services:
+  internal-target:
+    image: lss/session-egress:local
+    entrypoint: ["socat", "TCP-LISTEN:8080,fork,reuseaddr", "SYSTEM:echo internal-ok"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    privileged: false
+    mem_limit: 32m
+    pids_limit: 32
+    networks: [lss-internal]
+
+networks:
+  lss-internal: { internal: true }

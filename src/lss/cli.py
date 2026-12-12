@@ -1,4 +1,4 @@
-"""`lss` command line: doctor, init, config validate, slots, asr, run."""
+"""`lss` command line: doctor, init, config validate, slots, asr, fetch, sessions, run."""
 
 from __future__ import annotations
 
@@ -315,6 +315,10 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--max-filesize-mb", type=int)
     f.add_argument("--any-site", action="store_true", help="allow every yt-dlp site, not only the supported four")
     f.set_defaults(func=cmd_fetch)
+
+    from lss.sessions.cli import register as register_sessions
+
+    register_sessions(sub)
 
     r = sub.add_parser("run", help="process one video URL (not implemented yet)")
     r.add_argument("url")

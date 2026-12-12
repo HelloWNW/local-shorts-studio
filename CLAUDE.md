@@ -24,6 +24,8 @@ uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
 .venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
 .venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
 docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
+docker compose -f compose/session-login.yaml --profile local up -d --build   # session-login on 127.0.0.1:8090 (LSS_LOGIN_AUTH=token)
+LSS_DOCKER_TESTS=1 .venv/bin/pytest -m integration                         # Docker isolation checks for session-login
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -73,6 +75,9 @@ compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
                            sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
+  sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
+                           cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
+services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/
@@ -93,6 +98,7 @@ The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp co
 - `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
 - `docs/fetch-platforms.md`: Phase 2 per-platform fetch results (works / needs cookies / fails)
 - `docs/research/comments-x-tiktok.md`: how to get X and TikTok comments with reply trees (#22)
+- `docs/security/session-login.md`: remote-browser login (#26): threat model, isolation controls, checks, Cloudflare Access setup
 - `bench/README.md`: how to run both benchmarks, env vars, metric meanings
 - `bench/llm/bench.py`: task benchmark and checks
 - `bench/gpu/gpu_stress.py`: single-GPU stability test
@@ -119,6 +125,8 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `YOUTUBE_CLIENT_SECRET` | when built | Google OAuth client secret |
 | `YOUTUBE_REFRESH_TOKEN` | when built | OAuth refresh token, encrypted at rest |
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
+| `SESSION_PUBLIC_KEY` / `SESSION_ENCRYPTION_KEY` | for session-login | Sealed-box key pair from `lss sessions keygen`; session-login gets only the public key |
+| `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | for session-login | Separate tunnel + Cloudflare Access app for the login host |
 | `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 
 ## Contributing

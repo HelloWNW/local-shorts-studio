@@ -18,9 +18,15 @@ dependencies = [
 dev = [
   "pytest>=8",
   "ruff>=0.8",
+  "cryptography>=43",  # lss.sessions tests
+  "aiohttp>=3.11",     # lss.sessions controller tests
 ]
 asr = [
   "faster-whisper>=1.1",
+]
+sessions = [
+  "cryptography>=43",  # session store encryption (X25519 sealed box)
+  "aiohttp>=3.11",     # session-login controller
 ]
 fetch = [
   "yt-dlp[default]>=2025.11.12",  # extractors break often: keep this current (README §7.3)
@@ -36,6 +42,9 @@ packages = ["src/lss"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q"
+markers = [
+  "integration: needs Docker; skipped unless LSS_DOCKER_TESTS=1",
+]
 
 [tool.ruff]
 line-length = 120
