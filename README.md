@@ -97,6 +97,8 @@ flowchart LR
 
 Full network map: [§4.1 Container service map](#container-service-map).
 
+GPU scheduling for 1, 2 or 3 GPUs (Gantt charts for a 3-video queue, idle time, where the voice-over runs): [docs/pipeline/](docs/pipeline/README.md).
+
 ---
 
 ## Table of contents
