@@ -24,6 +24,9 @@ docker compose up -d asr                   # ASR service on lss-internal (:8091)
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
 .venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
 .venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
+uv pip install -p .venv -e '.[reframe]'    # MediaPipe, TransNetV2, torch for `lss reframe`
+.venv/bin/lss reframe video.mp4 --start 30 --end 60   # Writes video.reframe.mp4 (9:16) + video.reframe.json
+docker compose up -d reframe               # Reframe service on lss-internal (:8092), see services/reframe/README.md
 docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
 docker compose -f compose/session-login.yaml --profile local up -d --build   # session-login on 127.0.0.1:8090 (LSS_LOGIN_AUTH=token)
 LSS_DOCKER_TESTS=1 .venv/bin/pytest -m integration                         # Docker isolation checks for session-login
@@ -62,13 +65,13 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 src/lss/
   gpus.py                  nvidia-smi parsing, per-GPU container isolation check
   config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
-  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | fetch | run`
+  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | reframe | fetch | run`
   slots/client.py          stdlib client for llama-server in router mode (models load/unload, chat, json_schema, images)
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
-compose/                   compose.yaml (llm-a, asr) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
-                           asr-cpu.yaml (asr without a GPU)
+compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
+                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU)
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language runs -> transcript), worker.py (child process), runner.py (fallback),
@@ -78,11 +81,16 @@ compose/                   compose.yaml (llm-a, asr) + gpu2.yaml / gpu3.yaml ove
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
                            sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+  reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
+                           side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
+                           devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)
+third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit; patches listed in its README)
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
 services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
 services/asr/              asr image (CUDA 12 + cuDNN 9, Python 3.12), pinned requirements, README
+services/reframe/          reframe image (torch cu126 on Debian 12, or CPU build), pinned requirements, README
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/

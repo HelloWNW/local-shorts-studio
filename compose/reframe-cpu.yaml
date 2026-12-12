@@ -1,0 +1,16 @@
+# CPU-only reframe: for a machine without an NVIDIA GPU (dev machine, smoke test). CPU build of torch, no GPU
+# reservation, no config.yaml mount (no config = CPU only).
+#   docker compose -f compose/compose.yaml -f compose/reframe-cpu.yaml up --build reframe
+# compose.yaml still needs GPU_SLOT_A_UUID set to parse; any placeholder works when only reframe is started.
+services:
+  reframe:
+    build:
+      args:
+        TORCH_VARIANT: cpu
+    image: lss-reframe:cpu
+    environment:
+      LSS_CONFIG: /nonexistent
+    volumes: !override
+      - ${LSS_DATA_DIR:-../data}:/data
+      - ${LSS_MODELS_DIR:-../models}:/models:ro
+    deploy: !reset {}

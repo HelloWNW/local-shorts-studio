@@ -38,13 +38,13 @@ flowchart LR
   subgraph g3["GPU 3"]
     llmc["llm-c<br/>optional extra LLM slot"]
     asr["asr<br/>speech to text"]
+    reframe["reframe<br/>face tracking, 9:16"]
   end
   subgraph nogpu["No GPU (CPU)"]
     cloudflared["cloudflared<br/>MCP tunnel"]
     gateway["mcp-gateway<br/>MCP endpoint"]
     orchestrator["orchestrator<br/>job queue, render"]
     fetch["fetch<br/>download bundle"]
-    reframe["reframe<br/>face tracking, 9:16"]
     translate["translate<br/>DeepL client"]
     tts["tts<br/>VOICEVOX"]
     uploader["uploader<br/>YouTube"]
@@ -80,7 +80,7 @@ flowchart LR
   sessioncheck -- "checks sessions still valid" --> store
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,gateway,orchestrator,reframe,translate,tts,uploader planned
+  class cloudflared,gateway,orchestrator,translate,tts,uploader planned
 ```
 
 | Container | GPU | Status |
@@ -89,9 +89,10 @@ flowchart LR
 | `llm-b` | GPU 2 | in repo |
 | `llm-c` | GPU 3 (optional extra slot) | in repo |
 | `asr` | GPU 3, else the next free GPU, else CPU | in repo |
+| `reframe` | GPU 3 (shared with `asr`), else the next GPU, else CPU | in repo |
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
-| `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
+| `mcp-gateway`, `orchestrator`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
 
@@ -225,7 +226,7 @@ Input: URL (YouTube, YouTube Shorts, TikTok, Instagram Reels, X) + options
   ├─ 3. download      capped resolution / file size                         yt-dlp
   ├─ 4. asr           language detection, SRT, word timestamps              faster-whisper
   ├─ 5. highlight     choose segments (skipped for short sources)           local text LLM
-  ├─ 6. cut/reframe   trim; landscape → 9:16 with face tracking             ffmpeg + MediaPipe/OpenCV
+  ├─ 6. cut/reframe   trim; landscape → 9:16 with face tracking             OpenShorts TRACK (MediaPipe)
   ├─ 7. translate     any language → Japanese, re-segmented                 local text LLM
   ├─ 8. describe      scene description from a few frames                   local vision model
   ├─ 9. script        narration script fitted to clip length                local text LLM
@@ -267,7 +268,7 @@ When a video has little or no speech (music, ASMR, visual gags), 1 is empty. Hig
 | `mcp-gateway` | MCP endpoint (Streamable HTTP) behind Cloudflare. Job tools. | — |
 | `orchestrator` | Queue, stage sequencing, GPU admission and locks, retries, cleanup, YouTube quota tracking. SQLite state. | Read-only NVML on all GPUs |
 | `fetch` | yt-dlp; ffmpeg (cut, render, mix) | — |
-| `reframe` | Face tracking and 9:16 reframing | — (CPU) |
+| `reframe` | Face tracking and 9:16 reframing | per `reframe` priority list (may share with `asr`) |
 | `asr` | faster-whisper | per `asr` priority list |
 | `llm-<slot>` | One inference server per GPU slot (llama.cpp server; Ollama also works for dense models). Loads whichever model the orchestrator asks for: text, vision, or a combined multimodal model. | 1 GPU (+ system RAM for MoE experts) |
 | `translate` | DeepL client (when `translate.backend: deepl`); otherwise translation runs on `text_llm` | — |
@@ -313,7 +314,7 @@ flowchart LR
   subgraph internal["lss-internal (internal: true, no internet)"]
     gateway["mcp-gateway<br/>Streamable HTTP"]
     orch["orchestrator<br/>queue, GPU admission,<br/>retries, SQLite"]
-    reframe["reframe<br/>face tracking (CPU)"]
+    reframe["reframe<br/>face tracking"]
     asr["asr<br/>faster-whisper"]
     tts["tts<br/>VOICEVOX (CPU)"]
     subgraph slots["llm-&lt;slot&gt;: one llama.cpp server per GPU"]
@@ -336,7 +337,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,translate,uploader,gateway,orch,reframe,asr,tts planned
+  class cloudflared,translate,uploader,gateway,orch,tts planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -345,9 +346,10 @@ flowchart LR
 | `llm-b` | `compose/gpu2.yaml` | `lss-internal` | `GPU_SLOT_B_UUID` | in repo |
 | `llm-c` | `compose/gpu3.yaml` | `lss-internal` | `GPU_SLOT_C_UUID` | in repo |
 | `asr` | `compose/compose.yaml` | `lss-internal` | first free GPU in `placement.asr`, else CPU | in repo (`services/asr/`, `compose/compose.yaml`) |
+| `reframe` | `compose/compose.yaml` | `lss-internal` | first working GPU in `placement.reframe`, else CPU | in repo (`services/reframe/`): `POST /reframe` → vertical clip, port 8092 (not published) |
 | `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
-| `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
+| `mcp-gateway`, `orchestrator`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
 
@@ -380,7 +382,8 @@ Each task has an ordered **GPU priority list** in config (`placement`, §10), se
 | `vlm` (scene description) | `[gpu0]` | `[gpu1, gpu0]` | **`busy` at submit time** (job not started) |
 | `text_llm` (highlight, script, SFX; translation if local) | `[gpu0]` | `[gpu0, gpu1]` | Wait (bounded), then `deferred_gpu_busy` |
 | `asr` | `[gpu0, cpu]` | `[gpu2, gpu1, cpu]` | Run on CPU |
-| Face tracking, ffmpeg, TTS | CPU | CPU | — |
+| `reframe` (decode, encode, shot detection; face detection itself is CPU) | `[gpu0, cpu]` | `[gpu2, gpu1, cpu]` | Run on CPU |
+| Final render, TTS | CPU | CPU | — |
 
 - **Single GPU:** every list starts with the same GPU, so stages run strictly in sequence. The orchestrator holds that GPU's lock for one stage at a time and unloads the previous model before loading the next, unless `vram_budget_mb` shows both fit. `priority: batch` (§5.5) groups queued jobs by stage to cut the number of swaps. A `combined` model (one multimodal model for `text_llm` and `vlm`) avoids the swap entirely.
 - **Multi-GPU:** giving tasks different first choices lets a job's stages run back to back without swaps. If one GPU is unavailable, tasks take turns on the next GPU in their lists.
@@ -603,13 +606,12 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 
 ### 7.6 Cut and reframe
 
-- Landscape → face-tracked 9:16 crop with smoothing. When no face is found, fall back to center crop or a blurred-background letterbox.
-- Vertical → trim only.
-- **openshorts** (MIT) has cut, face tracking (MediaPipe + YOLOv8), reframing, and captioning.
-  - Its layout detection and screen-content detection **need Gemini**, which isn't allowed here. Without it, it falls back to plain face tracking, which is acceptable.
-  - Set the LLM context to **≥ 16384** when using it. A 4096 default silently truncates.
-  - ⚠️ **Key unknown:** can cut and face tracking be used on their own?
-  - If not, build it in-house with ffmpeg + MediaPipe/OpenCV. Reference: `--mode local` in Anil-matcha/AI-Youtube-Shorts-Generator.
+Built as the `reframe` service ([services/reframe/README.md](services/reframe/README.md)).
+
+- **Landscape** → face-tracked 9:16 crop with smoothing. Face tracking and reframing are **OpenShorts' TRACK code** (MIT), vendored at a pinned commit in [third_party/openshorts/](third_party/openshorts/README.md). It runs locally: MediaPipe for faces, TransNetV2 for shot changes, and optionally YOLOv8 as a person fallback (off by default: AGPL-3.0). Shots with no face, or with several, get a blurred background.
+- **Square** (and 4:5) → padded to 9:16 over a blurred background. **Vertical** → trim only.
+- Cut and face tracking do work on their own, without OpenShorts' LLM parts (2026-12-12).
+- **Not included yet:** OpenShorts' three frame-based features (the layout picker, the screencast detector and clips from silent videos) use Gemini upstream, which isn't allowed here (§1.2). They are planned to go through our local vision model (`llm-b`).
 
 ### 7.7 Subtitles: any language → Japanese
 
@@ -729,6 +731,7 @@ placement:              # ordered GPU priority list per task
   text_llm: [gpu0]
   vlm:      [gpu0]
   asr:      [gpu0, cpu]
+  reframe:  [gpu0, cpu] # default: same list as asr
 models:                 # pick models that fit your VRAM (§2.3)
   text_llm: { file: "<text model>.gguf", moe_experts_in_ram: true }
   vlm:      { file: "<vl model>.gguf", mmproj: "<mmproj>.gguf" }
@@ -747,6 +750,7 @@ placement:
   text_llm: [gpu0, gpu1]
   vlm:      [gpu1, gpu0]
   asr:      [gpu2, gpu1, cpu]
+  reframe:  [gpu2, gpu1, cpu]   # small enough to share a card with asr
 ```
 
 **Common settings:**
@@ -770,6 +774,8 @@ defaults:
 fetch:
   comments: { top: 20, depth: 2, max_replies: 10 }   # per request: --comments-top / --comments-depth
   subtitle_langs: [ja, en]   # besides the source language
+reframe:
+  yolo: false          # person fallback; ultralytics is AGPL-3.0 (§7.6)
 translate:
   backend: deepl       # deepl (API key via secret DEEPL_API_KEY) | local_llm
   pivot: none          # local_llm only: none | en
@@ -850,7 +856,7 @@ Not planned. If it's ever needed, options were: official platform APIs (all rest
 - [ ] Single-GPU profile end to end on an 8 GB card (swap time per stage)
 - [ ] Host driver branch supports Pascal; CUDA 12 images on Pascal cards
 - [ ] Pinned llama.cpp (and Ollama, if used) version that runs on Pascal; flash attention / KV-cache quantization availability on Pascal
-- [ ] openshorts: cut and face tracking usable on their own
+- [x] openshorts: cut and face tracking usable on their own (2026-12-12: yes, §7.6)
 - [ ] Per-platform fetch reliability incl. **X**; which need cookies; comment/reply availability
 - [ ] Whisper accuracy and language-ID reliability across languages; `large-v3-turbo` int8 fits in 4 GB
 - [ ] Text model: JSON reliability + multilingual → Japanese translation quality; direct vs. English pivot

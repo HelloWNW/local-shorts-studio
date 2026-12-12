@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lss.gpus import DetectedGpu
 
-TASKS = ("text_llm", "vlm", "asr")
+TASKS = ("text_llm", "vlm", "asr", "reframe")
+CPU_TASKS = ("asr", "reframe")  # tasks whose placement list may contain "cpu"
 MAX_SLOTS = 3
 
 
@@ -24,11 +25,18 @@ class GpuEntry(_Strict):
 
 
 class Placement(_Strict):
-    """Per-task GPU priority lists: first entry is tried first. Only `asr` may fall back to `cpu`."""
+    """Per-task GPU priority lists: first entry is tried first. Only `asr` and `reframe` may fall back to `cpu`."""
 
     text_llm: list[str] = Field(min_length=1)
     vlm: list[str] = Field(min_length=1)
     asr: list[str] = Field(min_length=1)
+    reframe: list[str] = Field(default_factory=list)  # empty: same list as asr (they may share a GPU)
+
+    @model_validator(mode="after")
+    def _reframe_follows_asr(self) -> Placement:
+        if not self.reframe:
+            self.reframe = list(self.asr)
+        return self
 
 
 class ModelFile(_Strict):
@@ -75,6 +83,12 @@ class AsrSettings(_Strict):
     hi_ur_default: Literal["hi", "ur"] | None = "ur"  # Hindi/Urdu tie-breaker when no title/track hint exists
 
 
+class ReframeSettings(_Strict):
+    """reframe service (README §7.6)."""
+
+    yolo: bool = False  # person fallback when no face is visible; ultralytics + weights are AGPL-3.0, so opt-in
+
+
 class InputSettings(_Strict):
     cookies_file: str | None = None  # Netscape cookies file for sites that need login (README §7.1)
 
@@ -102,6 +116,7 @@ class Config(_Strict):
     input: InputSettings = InputSettings()
     fetch: FetchSettings = FetchSettings()
     asr: AsrSettings = AsrSettings()
+    reframe: ReframeSettings = ReframeSettings()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:
@@ -114,8 +129,9 @@ class Config(_Strict):
         for task in TASKS:
             for name in getattr(self.placement, task):
                 if name == "cpu":
-                    if task != "asr":
-                        raise ValueError(f"'cpu' is only allowed in placement.asr, not placement.{task}")
+                    if task not in CPU_TASKS:
+                        allowed = " and ".join(f"placement.{t}" for t in CPU_TASKS)
+                        raise ValueError(f"'cpu' is only allowed in {allowed}, not placement.{task}")
                 elif name not in self.gpus:
                     raise ValueError(f"unknown GPU '{name}' in placement.{task}")
         return self
@@ -138,7 +154,8 @@ def _rotate(items: list[str], k: int) -> list[str]:
 def default_config_for(gpus: list[DetectedGpu]) -> dict:
     """Starting config for the detected GPUs (first MAX_SLOTS).
 
-    The largest-VRAM GPU leads text_llm, the next one leads vlm, the next one leads asr.
+    The largest-VRAM GPU leads text_llm, the next one leads vlm, the next one leads asr
+    and reframe (both small enough to share a card).
     With one GPU every task uses it and stages run in sequence.
     """
     if not gpus:
@@ -152,6 +169,7 @@ def default_config_for(gpus: list[DetectedGpu]) -> dict:
             "text_llm": by_mem,
             "vlm": _rotate(by_mem, 1),
             "asr": _rotate(by_mem, 2) + ["cpu"],
+            "reframe": _rotate(by_mem, 2) + ["cpu"],
         },
         "models": {
             # Pick these from your bench/llm results (see bench/README.md).

@@ -1,4 +1,4 @@
-"""`lss` command line: doctor, init, config validate, slots, asr, fetch, sessions, run."""
+"""`lss` command line: doctor, init, config validate, slots, asr, reframe, fetch, sessions, run."""
 
 from __future__ import annotations
 
@@ -189,6 +189,51 @@ def cmd_asr(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reframe(args: argparse.Namespace) -> int:
+    from lss.reframe import runner
+    from lss.reframe.devices import candidates_for
+    from lss.reframe.engine import InputError
+    from lss.reframe.service import write_json
+
+    src = Path(args.input)
+    if not src.is_file():
+        print(f"input not found: {src}", file=sys.stderr)
+        return 2
+    cfg = None
+    cfg_path = Path(args.config) if args.config else Path("config.yaml")
+    if args.config or cfg_path.exists():
+        try:
+            cfg = load_config(cfg_path)
+        except (OSError, yaml.YAMLError, ValidationError) as e:
+            print(f"invalid config {cfg_path}:\n{e}", file=sys.stderr)
+            return 2
+    out = Path(args.out_dir) if args.out_dir else src.parent
+    clip, rec_path = out / f"{src.stem}.reframe.mp4", out / f"{src.stem}.reframe.json"
+    try:
+        candidates = candidates_for(cfg, args.device)
+        out.mkdir(parents=True, exist_ok=True)
+        yolo = args.yolo or bool(cfg and cfg.reframe.yolo)
+        rec = runner.run_reframe(src, clip, candidates, start=args.start, end=args.end, yolo=yolo)
+    except (InputError, ValueError) as e:
+        print(f"lss reframe: {e}", file=sys.stderr)
+        return 2
+    except runner.ReframeError as e:
+        for a in e.attempts:
+            print(f"  {a['device']}: {a['error']}", file=sys.stderr)
+        print(str(e), file=sys.stderr)
+        return 1
+    write_json(rec_path, {"input": str(src), **rec})
+    o = rec["output"]
+    print(
+        f"{rec['mode']} on {rec['device']}/{rec['encoder']}: {o['width']}x{o['height']}, {o['duration_sec']:.1f} s "
+        f"in {rec['timings']['total_sec']:.1f} s"
+    )
+    print(f"wrote {clip} and {rec_path}")
+    for w in rec["warnings"]:
+        print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
 EX_TEMPFAIL = 75  # retryable fetch failure (network, disk full)
 
 
@@ -310,6 +355,15 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--min-speech-ratio", type=float, default=0.10, help="below this speech coverage: speechless")
     a.add_argument("--out-dir", help="where to write <name>.srt and <name>.asr.json (default: next to input)")
     a.set_defaults(func=cmd_asr)
+    rf = sub.add_parser("reframe", help="cut a clip and make it vertical 9:16 (face-tracked; needs lss[reframe])")
+    rf.add_argument("input", help="video file")
+    rf.add_argument("--start", type=float, help="clip start in seconds (default: 0)")
+    rf.add_argument("--end", type=float, help="clip end in seconds (default: end of the video)")
+    rf.add_argument("--device", help="cpu or a GPU name from config gpus (default: walk placement.reframe)")
+    rf.add_argument("--config", help="config.yaml (default: ./config.yaml if present, else CPU only)")
+    rf.add_argument("--yolo", action="store_true", help="YOLO person fallback (AGPL-3.0; needs ultralytics + weights)")
+    rf.add_argument("--out-dir", help="where to write <name>.reframe.mp4 and .reframe.json (default: next to input)")
+    rf.set_defaults(func=cmd_reframe)
     f = sub.add_parser("fetch", help="fetch a video URL into an ingest bundle (needs lss[fetch])")
     f.add_argument("url")
     f.add_argument("--meta-only", action="store_true", help="print metadata and preflight result; no download")
