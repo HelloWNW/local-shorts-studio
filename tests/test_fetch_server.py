@@ -189,3 +189,17 @@ def test_server_main_ignores_missing_cookies_file(tmp_path, monkeypatch, capsys)
     assert srv.main(["--jobs-dir", str(tmp_path), "--config", str(tmp_path / "none.yaml"), "--port", "0"]) == 0
     assert seen["cookies"] is None
     assert "cookies file not found" in capsys.readouterr().err
+
+
+def test_parse_request_pool_factor():
+    from lss.fetch.comments import CommentOptions
+    from lss.fetch.server import BadRequest, parse_request
+
+    d = FetchDefaults(comments=CommentOptions(max_pool=40))
+    _, c, _, _ = parse_request({"url": "https://youtu.be/x", "comments": {"top": 10, "pool_factor": 8}}, d)
+    assert (c.pool_factor, c.max_pool, c.pool) == (8, 40, 40)  # server cap applies
+    for bad in (0, 51, True, "5"):
+        with pytest.raises(BadRequest):
+            parse_request({"url": "https://youtu.be/x", "comments": {"pool_factor": bad}}, d)
+    with pytest.raises(BadRequest):
+        parse_request({"url": "https://youtu.be/x", "comments": {"max_pool": 9999}}, d)

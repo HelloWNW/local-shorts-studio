@@ -77,6 +77,8 @@ class FetchComments(_Strict):
     top: int = Field(default=20, ge=0)  # 0 = no comments
     depth: int = Field(default=2, ge=0)  # 0 = top-level only, 1 = plus direct replies, ...
     max_replies: int | None = Field(default=10, ge=0)  # per comment; None = no cap
+    pool_factor: int = Field(default=5, ge=1, le=50)  # candidates fetched before ranking = top * pool_factor
+    max_pool: int = Field(default=500, ge=1, le=5000)  # cap on that pool
 
 
 class FetchSettings(_Strict):

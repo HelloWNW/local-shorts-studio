@@ -684,7 +684,7 @@ defaults:
   narration: { enabled: true, voice: "<speaker>", speed: 1.1, scene_description: true }
   sfx: { enabled: true, max: 4, min_gap_sec: 3 }
 fetch:
-  comments: { top: 20, depth: 2, max_replies: 10 }   # per request: --comments-top / --comments-depth
+  comments: { top: 20, depth: 2, max_replies: 10, pool_factor: 5, max_pool: 500 }   # per request: --comments-top / --comments-depth / --comments-pool-factor
   subtitle_langs: [ja, en]   # besides the source language
 translate:
   backend: deepl       # deepl (API key via secret DEEPL_API_KEY) | local_llm

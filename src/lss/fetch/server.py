@@ -1,6 +1,6 @@
 """fetch service: a small HTTP API on lss-internal (issue #21). Stdlib only.
 
-    POST /fetch   {"url": "...", "comments": {"top": 20, "depth": 2, "max_replies": 10},
+    POST /fetch   {"url": "...", "comments": {"top": 20, "depth": 2, "max_replies": 10, "pool_factor": 5},
                    "subtitle_langs": ["ja", "en"], "job_id": "optional"}
         200 {"job_id": ..., "manifest": {...}}        bundle written to <jobs_dir>/<job_id>/src/
         4xx/5xx {"error": {"code", "class", "message"}}
@@ -56,6 +56,16 @@ def _nonneg_int(v, name: str) -> int:
     return v
 
 
+MAX_POOL_FACTOR = 50
+
+
+def _pool_factor(v) -> int:
+    n = _nonneg_int(v, "comments.pool_factor")
+    if not 1 <= n <= MAX_POOL_FACTOR:
+        raise BadRequest(f"comments.pool_factor must be 1..{MAX_POOL_FACTOR}")
+    return n
+
+
 def parse_request(body: dict, defaults: FetchDefaults) -> tuple[str, CommentOptions, list[str], str | None]:
     if not isinstance(body, dict):
         raise BadRequest("body must be a JSON object")
@@ -66,14 +76,16 @@ def parse_request(body: dict, defaults: FetchDefaults) -> tuple[str, CommentOpti
     if not isinstance(url, str) or len(url) > MAX_URL or urlsplit(url).scheme not in ("http", "https"):
         raise BadRequest("url must be an http(s) URL")
     c = body.get("comments") or {}
-    if not isinstance(c, dict) or set(c) - {"top", "depth", "max_replies"}:
-        raise BadRequest("comments must be an object with top, depth and/or max_replies")
+    if not isinstance(c, dict) or set(c) - {"top", "depth", "max_replies", "pool_factor"}:
+        raise BadRequest("comments must be an object with top, depth, max_replies and/or pool_factor")
     d = defaults.comments
     max_replies = c.get("max_replies", d.max_replies)
     comments = CommentOptions(
         top=_nonneg_int(c.get("top", d.top), "comments.top"),
         depth=_nonneg_int(c.get("depth", d.depth), "comments.depth"),
         max_replies=None if max_replies is None else _nonneg_int(max_replies, "comments.max_replies"),
+        pool_factor=_pool_factor(c.get("pool_factor", d.pool_factor)),
+        max_pool=d.max_pool,  # server-side cap; not settable per request
     )
     langs = body.get("subtitle_langs", list(defaults.subtitle_langs))
     if (
