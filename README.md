@@ -19,7 +19,7 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 
 ## Containers at a glance
 
-With three GPUs (the default placement from `lss init`; GPU 1 = the card with the most VRAM). With one GPU, every GPU task shares GPU 1 in turn.
+With three GPUs (the default placement from `lss init`; GPU 1 = the card with the most VRAM). With one GPU, every GPU task shares GPU 1 in turn. Solid boxes are in the repo; dashed boxes are planned.
 
 ```mermaid
 flowchart LR
@@ -30,13 +30,25 @@ flowchart LR
     llmb["llm-b<br/>vision LLM"]
   end
   subgraph g3["GPU 3"]
+    llmc["llm-c<br/>optional extra LLM slot"]
     asr["asr<br/>speech to text"]
   end
-  subgraph cpu["No GPU"]
+  subgraph nogpu["No GPU (CPU)"]
     fetch["fetch<br/>download bundle"]
-    login["session-login<br/>+ egress-proxy, cloudflared-login"]
-    planned["planned: mcp-gateway, orchestrator,<br/>reframe, translate, tts, uploader, cloudflared"]
+    sessionlogin["session-login<br/>remote browser login"]
+    egressproxy["egress-proxy<br/>allowlist proxy"]
+    cflogin["cloudflared-login<br/>login tunnel"]
+    sessioncheck["session-check<br/>session health"]
+    gateway["mcp-gateway<br/>MCP endpoint"]
+    orchestrator["orchestrator<br/>job queue"]
+    reframe["reframe<br/>face tracking, 9:16"]
+    translate["translate<br/>DeepL client"]
+    tts["tts<br/>VOICEVOX"]
+    uploader["uploader<br/>YouTube"]
+    cloudflared["cloudflared<br/>MCP tunnel"]
   end
+  classDef planned stroke-dasharray: 5 5
+  class gateway,orchestrator,reframe,translate,tts,uploader,cloudflared planned
 ```
 
 | Container | GPU | Status |
@@ -46,8 +58,10 @@ flowchart LR
 | `llm-c` | GPU 3 (optional extra slot) | in repo |
 | `asr` | GPU 3, else the next free GPU, else CPU | in repo |
 | `fetch` | none | in repo |
-| `session-login`, `egress-proxy`, `cloudflared-login` | none | in repo |
+| `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
 | `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
+
+`translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
 
 Full network map: [§4.1 Container service map](#container-service-map).
 
