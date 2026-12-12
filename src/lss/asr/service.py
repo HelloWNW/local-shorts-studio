@@ -323,20 +323,21 @@ class AsrService:
             info["devices"] = [c.name for c in candidates_for(self.cfg)]
         except ValueError as e:
             info["devices"], info["config_error"] = [], str(e)
-        try:
-            import ctranslate2
-            import faster_whisper
-
-            info["faster_whisper"] = faster_whisper.__version__
-            info["cuda_devices"] = ctranslate2.get_cuda_device_count()
-        except ImportError as e:
-            info["faster_whisper"], info["cuda_devices"] = None, 0
-            info["import_error"] = str(e)
+        info |= self._runtime()
         info["models"] = {"gpu": self.gpu_model, "cpu": self.cpu_model, "present": self._models_present()}
         needed = [self.cpu_model] + ([self.gpu_model] if any(d != "cpu" for d in info["devices"]) else [])
         ok = info["faster_whisper"] and info["jobs_dir_ok"] and all(info["models"]["present"].get(m) for m in needed)
         info["status"] = "ok" if ok else "degraded"
         return info
+
+    def _runtime(self) -> dict:
+        """faster-whisper version and CUDA device count as CTranslate2 sees them (None/0 + import_error if missing)."""
+        try:
+            import ctranslate2
+            import faster_whisper
+        except ImportError as e:
+            return {"faster_whisper": None, "cuda_devices": 0, "import_error": str(e)}
+        return {"faster_whisper": faster_whisper.__version__, "cuda_devices": ctranslate2.get_cuda_device_count()}
 
     def _models_present(self) -> dict[str, bool]:
         out = {}

@@ -217,6 +217,8 @@ def test_bad_meta_and_track_outside_src_are_warnings(jobs):
 @pytest.fixture
 def server(jobs):
     s = svc(jobs)
+    # hermetic: no faster-whisper install or model cache needed (CI installs only the dev extra)
+    s._runtime = lambda: {"faster_whisper": "1.2.1", "cuda_devices": 0}
     s._models_present = lambda: {"large-v3-turbo": False, "small": True}
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(s))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -275,3 +277,30 @@ def test_runner_uses_cpu_model_on_cpu_and_passes_hints():
     assert [s[:2] for s in seen] == [("gpu0", "large-v3-turbo"), ("cpu", "small")]
     assert seen[1][2] == {"script": None} and seen[1][3][0]["file"] == "f"
     assert res.model == "small" and res.device == "cpu" and res.source == "asr"
+
+
+def test_health_degraded_without_runtime_or_needed_model(jobs):
+    s = svc(jobs)
+    s._runtime = lambda: {"faster_whisper": None, "cuda_devices": 0, "import_error": "No module named 'faster_whisper'"}
+    s._models_present = lambda: {"large-v3-turbo": True, "small": True}
+    h = s.health()
+    assert h["status"] == "degraded" and "import_error" in h
+    s._runtime = lambda: {"faster_whisper": "1.2.1", "cuda_devices": 0}
+    s._models_present = lambda: {"large-v3-turbo": True, "small": False}  # the CPU model is always needed
+    assert s.health()["status"] == "degraded"
+
+
+def test_health_needs_gpu_model_when_a_gpu_is_placed(jobs):
+    cfg = Config.model_validate(
+        {
+            "gpus": {"gpu0": {"uuid": U1, "slot": "llm-a"}},
+            "placement": {"text_llm": ["gpu0"], "vlm": ["gpu0"], "asr": ["gpu0", "cpu"]},
+            "models": {"text_llm": {"file": "t.gguf", "mmproj": "m.gguf"}, "combined": True},
+        }
+    )
+    s = svc(jobs, cfg=cfg)
+    s._runtime = lambda: {"faster_whisper": "1.2.1", "cuda_devices": 1}
+    s._models_present = lambda: {"large-v3-turbo": False, "small": True}
+    assert s.health()["status"] == "degraded"
+    s._models_present = lambda: {"large-v3-turbo": True, "small": True}
+    assert s.health()["status"] == "ok"
