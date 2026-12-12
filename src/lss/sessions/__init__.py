@@ -6,6 +6,14 @@ needs aiohttp; crypto needs cryptography (`pip install 'lss[sessions]'`).
 """
 
 from lss.sessions.platforms import PLATFORMS, Platform, get_platform
-from lss.sessions.store import SessionLoad, load_for_consumer
+from lss.sessions.store import RELOGIN_HINT, SessionLoad, load_for_consumer, reload_after_auth_failure
 
-__all__ = ["PLATFORMS", "Platform", "SessionLoad", "get_platform", "load_for_consumer"]
+__all__ = [
+    "PLATFORMS",
+    "RELOGIN_HINT",
+    "Platform",
+    "SessionLoad",
+    "get_platform",
+    "load_for_consumer",
+    "reload_after_auth_failure",
+]

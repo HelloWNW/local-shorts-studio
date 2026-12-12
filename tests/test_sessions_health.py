@@ -65,7 +65,8 @@ def test_run_checks_writes_status_and_notifies_on_transition(tmp_path):
     by = {r["platform"]: r for r in rows}
     assert by["x"]["state"] == "expired" and by["tiktok"]["state"] == "missing"
     assert {(n["platform"], n["state"]) for n in sent} == {("x", "expired"), ("tiktok", "missing")}
-    assert all(set(n) == {"platform", "state", "checked_at"} for n in sent)
+    assert all(set(n) == {"platform", "state", "checked_at", "action"} for n in sent)
+    assert all(n["action"] == store.RELOGIN_HINT for n in sent)
     sent.clear()
     health.run_checks(st, sd, env=env, http=redirect, notify=sent.append, now=NOW + 20)
     assert sent == []  # no change, no notification
@@ -74,3 +75,43 @@ def test_run_checks_writes_status_and_notifies_on_transition(tmp_path):
     for p in sd.iterdir():
         text = p.read_text()
         assert X_AUTH not in text and X_CT0 not in text
+
+
+def test_run_checks_rereads_store_before_reporting_expired(tmp_path):
+    """A Save that lands while the check runs must not end up reported (and notified) as expired."""
+    priv, pub = crypto.generate_keypair()
+    st, sd = tmp_path / "store", tmp_path / "status"
+    s = store.SessionStore(st)
+    cookies = extract_platform_cookies(browser_jar(), "x", now=NOW)
+    s.write("x", cookies, pub, "browser", now=NOW)
+    calls = []
+
+    def http(url, headers):
+        calls.append(url)
+        if len(calls) == 1:  # the old session is rejected, and the owner saves a new one right then
+            s.write("x", cookies, pub, "browser", now=NOW + 5)
+            return resp(302, {"Location": "/i/flow/login"})
+        return resp(200)
+
+    sent = []
+    rows = health.run_checks(
+        st, sd, platforms=["x"], env={"SESSION_ENCRYPTION_KEY": priv}, http=http, notify=sent.append, now=NOW + 10
+    )
+    assert rows[0]["state"] == "ok" and len(calls) == 2 and sent == []
+
+
+def test_run_checks_rechecks_at_most_once(tmp_path):
+    priv, pub = crypto.generate_keypair()
+    st, sd = tmp_path / "store", tmp_path / "status"
+    s = store.SessionStore(st)
+    cookies = extract_platform_cookies(browser_jar(), "x", now=NOW)
+    s.write("x", cookies, pub, "browser", now=NOW)
+    calls = []
+
+    def http(url, headers):  # a new save lands during every probe, and each is rejected
+        calls.append(url)
+        s.write("x", cookies, pub, "browser", now=NOW + len(calls))
+        return resp(302, {"Location": "/i/flow/login"})
+
+    rows = health.run_checks(st, sd, platforms=["x"], env={"SESSION_ENCRYPTION_KEY": priv}, http=http, now=NOW + 10)
+    assert rows[0]["state"] == "expired" and len(calls) == 2

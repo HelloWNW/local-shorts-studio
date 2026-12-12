@@ -99,3 +99,40 @@ def test_load_for_consumer_never_raises(tmp_path, keys, x_cookies):
     exp = store.load_for_consumer("x", st, sd, env=env)
     assert exp.cookies is None and exp.reason == "session_expired"
     assert store.load_for_consumer("myspace", st, sd, env=env).reason == "unknown_platform"
+
+
+def test_load_carries_saved_at_and_relogin_hint(tmp_path, keys, x_cookies):
+    priv, pub = keys
+    st, sd = tmp_path / "store", tmp_path / "status"
+    env = {"SESSION_ENCRYPTION_KEY": priv}
+    missing = store.load_for_consumer("x", st, sd, env=env)
+    assert missing.saved_at is None and missing.hint == store.RELOGIN_HINT
+    store.SessionStore(st).write("x", x_cookies, pub, source="browser", now=NOW)
+    ok = store.load_for_consumer("x", st, sd, env=env)
+    assert ok.saved_at == store.iso(NOW) and ok.hint is None
+    assert X_AUTH not in repr(ok) and X_AUTH not in store.RELOGIN_HINT
+
+
+def test_reload_after_auth_failure_rereads_the_store_first(tmp_path, keys, x_cookies):
+    """rclone pattern: before declaring a session dead, re-read the store (someone may have saved a new one)."""
+    priv, pub = keys
+    st, sd = tmp_path / "store", tmp_path / "status"
+    env = {"SESSION_ENCRYPTION_KEY": priv}
+    s = store.SessionStore(st)
+    s.write("x", x_cookies, pub, source="browser", now=NOW)
+    first = store.load_for_consumer("x", st, sd, env=env)
+    assert first
+
+    # The platform rejected these cookies and nobody saved since: expired, with the next step.
+    again = store.reload_after_auth_failure("x", first, st, sd, env=env)
+    assert again.cookies is None and again.reason == "session_expired" and again.hint == store.RELOGIN_HINT
+
+    # The owner saved a new session meanwhile (even after a check marked the old one expired): use it.
+    store.write_status(sd, "x", "expired", "redirected to login", now=NOW + 10)
+    s.write("x", x_cookies, pub, source="browser", now=NOW + 20)
+    fresh = store.reload_after_auth_failure("x", first, st, sd, env=env)
+    assert fresh and fresh.reason is None and fresh.saved_at == store.iso(NOW + 20)
+
+    # Never raises, whatever it is given.
+    assert store.reload_after_auth_failure("myspace", first, st, sd, env=env).reason == "unknown_platform"
+    assert store.reload_after_auth_failure("x", store.SessionLoad(None, "session_missing"), st, sd, env={}).reason

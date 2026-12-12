@@ -37,6 +37,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     for r in rows:
         extra = f" ({r['reason']})" if r.get("reason") else ""
         print(f"{r['platform']:7} {r['state']:8} saved {r['saved_at'] or '-'}  checked {r['checked_at'] or '-'}{extra}")
+        if r["state"] in ("expired", "missing"):
+            print(f"        -> {store.RELOGIN_HINT}")
     return 0
 
 
@@ -53,6 +55,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     for r in rows:
         extra = f" ({r['reason']})" if r.get("reason") else ""
         print(f"{r['platform']:7} {r['state']}{extra}")
+        if r["state"] in ("expired", "missing"):
+            print(f"        -> {store.RELOGIN_HINT}")
     return 0
 
 
@@ -86,6 +90,8 @@ def cmd_export(args: argparse.Namespace) -> int:
     loaded = store.load_for_consumer(args.platform, st, sd)
     if loaded.cookies is None:
         print(f"no usable {args.platform} session: {loaded.reason}", file=sys.stderr)
+        if loaded.hint:
+            print(f"-> {loaded.hint}", file=sys.stderr)
         return 1
     text = to_netscape(loaded.cookies) if args.format == "netscape" else cookie_header(loaded.cookies) + "\n"
     out = Path(args.out)

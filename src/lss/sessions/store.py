@@ -161,13 +161,22 @@ def combined_status(store: str | Path, status: str | Path, platforms: list[str] 
     return rows
 
 
+# The one next step for a person when a session is missing or expired (notifications, CLI, consumers).
+RELOGIN_HINT = "log in again on the session-login page and tap Save"
+
+
 @dataclass(frozen=True)
 class SessionLoad:
     cookies: list[Cookie] | None
     reason: str | None  # None when cookies are present
+    saved_at: str | None = None  # when the stored session was saved; compare to spot a newer save
 
     def __bool__(self) -> bool:
         return self.cookies is not None
+
+    @property
+    def hint(self) -> str | None:
+        return RELOGIN_HINT if self.reason in ("session_missing", "session_expired") else None
 
 
 def load_for_consumer(
@@ -188,11 +197,37 @@ def load_for_consumer(
         if not s.exists(platform):
             return SessionLoad(None, "session_missing")
         row = next(iter(combined_status(s.root, status if status is not None else status_root(env), [platform])))
+        saved_at = row.get("saved_at")
         if row["state"] in ("expired", "missing"):
-            return SessionLoad(None, "session_expired" if row["state"] == "expired" else "session_missing")
+            reason = "session_expired" if row["state"] == "expired" else "session_missing"
+            return SessionLoad(None, reason, saved_at)
         key = crypto.private_key_for(platform, env)
         if not key:
-            return SessionLoad(None, "session_key_missing")
-        return SessionLoad(s.read(platform, key), None)
+            return SessionLoad(None, "session_key_missing", saved_at)
+        return SessionLoad(s.read(platform, key), None, saved_at)
     except Exception:  # noqa: BLE001 - any failure becomes a reason, never an exception or a value in a log
+        return SessionLoad(None, "session_unreadable")
+
+
+def reload_after_auth_failure(
+    platform: str,
+    previous: SessionLoad,
+    store: str | Path | None = None,
+    status: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> SessionLoad:
+    """Call when the platform rejected `previous`'s cookies. Never raises.
+
+    Re-reads the store first (the rclone pattern): if a newer session was saved since `previous` was loaded,
+    returns it. Otherwise returns reason "session_expired" with `hint`, the person's next step.
+    """
+    if platform not in PLATFORMS:
+        return SessionLoad(None, "unknown_platform")
+    try:
+        meta = SessionStore(store if store is not None else store_root(env)).meta(platform) or {}
+        current = meta.get("saved_at")
+        if current and (_parse_iso(current) or 0) > (_parse_iso(previous.saved_at) or 0):
+            return load_for_consumer(platform, store, status, env)
+        return SessionLoad(None, "session_expired", current or previous.saved_at)
+    except Exception:  # noqa: BLE001
         return SessionLoad(None, "session_unreadable")

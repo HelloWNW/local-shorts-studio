@@ -370,11 +370,13 @@ Account-specific values (domain, team name, AUD tag, tunnel token, email, OAuth 
 - **Health check:** `docker compose -f compose/session-login.yaml --profile check run --rm session-check`. Schedule it once a day (host cron or Task Scheduler; the orchestrator later). Run it on demand the same way, or with `lss sessions check`.
   - It decrypts each platform's session and checks expiry offline.
   - Then it makes one request through the proxy: for X, `GET https://x.com/settings/account` without following redirects; for TikTok, `GET https://www.tiktok.com/passport/web/account/info/`.
+  - Before it reports `expired` or `missing`, it re-reads the store. If a new session was saved while the check ran, it checks that one instead (once), so a fresh Save is never reported or notified as expired.
   - It writes `lss-session-status/<platform>.json`. A redirect to a login page, or an "expired" answer, sets `expired`. An unclear answer sets `unknown`. Nothing is ever deleted.
   - ⚠️ Both probe rules are unverified until the owner saves a real session.
 - **Status:** `GET /api/status` on the control page, `lss sessions status [--json]`, and later the MCP status tool. A session saved after the last check shows as `saved` until the next check.
-- **Notification:** if `SESSION_NOTIFY_URL` is set, `session-check` POSTs `{"platform", "state", "checked_at"}` when a platform changes to `expired` or `missing`. Its domain must be added to the proxy allowlist.
+- **Notification:** if `SESSION_NOTIFY_URL` is set, `session-check` POSTs `{"platform", "state", "checked_at", "action"}` when a platform changes to `expired` or `missing`. `action` is the one next step: log in again on the session-login page and tap Save (`lss sessions status` and `check` print the same line). Its domain must be added to the proxy allowlist.
 - **Jobs never fail on sessions:** consumers call `lss.sessions.load_for_consumer(platform)`. It returns the cookies, or no cookies plus a reason (`session_missing`, `session_expired`, `session_key_missing`, `session_unreadable`). The comment source then returns empty comments with that reason, as in #21.
+- **Re-read before giving up (for consumers, #21):** a consumer that keeps cookies in memory and gets a login error from the platform calls `lss.sessions.reload_after_auth_failure(platform, previous)`. It reads the store again first, the way rclone re-reads its config before refreshing a token. If the owner saved a newer session since `previous.saved_at`, it returns that one. Otherwise it returns `session_expired` with `hint`, the next step for the owner. Consumers never write to the store or the status, so a failed request can't mark a session expired on its own; only `session-check` does that.
 
 ## 8. Residual risks and open items
 

@@ -135,26 +135,35 @@ def run_checks(
     rows = []
     for name in platforms or list(PLATFORMS):
         before = store.read_status(status_dir, name)
-        if not s.exists(name):
-            state, reason = "missing", "no saved session"
-        else:
-            key = crypto.private_key_for(name, env)
-            if not key:
-                state, reason = "error", "session_key_missing"
-            else:
-                try:
-                    cookies = s.read(name, key)
-                except Exception as e:  # noqa: BLE001
-                    state, reason = "error", f"session_unreadable ({type(e).__name__})"
-                else:
-                    r = check_platform(name, cookies, http, now)
-                    state, reason = r.state, r.reason
+        # Re-read the store before reporting a bad state (the rclone pattern): a Save that landed while this
+        # check ran gets checked too, instead of being reported, and notified, as expired. At most one recheck.
+        for _attempt in range(2):
+            saved_at = (s.meta(name) or {}).get("saved_at") if s.exists(name) else None
+            state, reason = _check_one(s, name, env, http, now)
+            if state not in ("expired", "missing"):
+                break
+            if ((s.meta(name) or {}).get("saved_at") if s.exists(name) else None) == saved_at:
+                break
         row = store.write_status(status_dir, name, state, reason, now)
         rows.append(row)
         store.audit(store_dir, name, "check", state == "ok", now) if s.root.is_dir() and _writable(s.root) else None
         if notify and state in ("expired", "missing") and (before or {}).get("state") != state:
-            notify({"platform": name, "state": state, "checked_at": row["checked_at"]})
+            notify({"platform": name, "state": state, "checked_at": row["checked_at"], "action": store.RELOGIN_HINT})
     return rows
+
+
+def _check_one(s: store.SessionStore, name: str, env: Mapping[str, str], http: HttpFn | None, now: float | None):
+    if not s.exists(name):
+        return "missing", "no saved session"
+    key = crypto.private_key_for(name, env)
+    if not key:
+        return "error", "session_key_missing"
+    try:
+        cookies = s.read(name, key)
+    except Exception as e:  # noqa: BLE001
+        return "error", f"session_unreadable ({type(e).__name__})"
+    r = check_platform(name, cookies, http, now)
+    return r.state, r.reason
 
 
 def _writable(path: Path) -> bool:
