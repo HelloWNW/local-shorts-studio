@@ -262,7 +262,7 @@ flowchart LR
 | `llm-a` | `compose/compose.yaml` | `lss-internal` | `GPU_SLOT_A_UUID` | in repo |
 | `llm-b` | `compose/gpu2.yaml` | `lss-internal` | `GPU_SLOT_B_UUID` | in repo |
 | `llm-c` | `compose/gpu3.yaml` | `lss-internal` | `GPU_SLOT_C_UUID` | in repo |
-| `asr` | — | `lss-internal` | first free GPU in `placement.asr`, else CPU | code in `src/lss/asr/` (runs as a CLI for now), container planned |
+| `asr` | `compose/compose.yaml` | `lss-internal` | first free GPU in `placement.asr`, else CPU | in repo (`services/asr/`, `compose/compose.yaml`) |
 | `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
 | `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
@@ -502,6 +502,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 - Output: SRT, word timestamps, detected language + confidence. A low-confidence result adds a warning.
 - **No-speech detection:** if speech coverage < `min_speech_ratio` (e.g. 10%), mark the job `speechless` (§7.5).
 - CLI: `lss asr <audio-or-video> [--device cpu|gpuN] [--model …] [--language …]` writes `<name>.srt` and `<name>.asr.json` (device, compute type, language + confidence, speech ratio, per-step timings, attempts). Each device runs in its own worker process with `CUDA_VISIBLE_DEVICES=<UUID>`; on failure the next entry in `placement.asr` is tried, then CPU. Needs the `asr` extra.
+- Service: the `asr` container (`services/asr/`, `http://asr:8091` on `lss-internal`): `POST /transcribe {job_id}` writes `<job>/asr/source.srt`, `source.vtt` and `transcript.json` (words, sentences for translation, cues). Uploaded platform subtitles in the spoken language are used when they pass quality checks; mixed-language audio is split per language. Decision and trial numbers: [docs/decisions/subtitle-approach.md](docs/decisions/subtitle-approach.md).
 
 ### 7.5 Highlight selection
 

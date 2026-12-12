@@ -1,0 +1,12 @@
+# CPU-only asr: for a machine without an NVIDIA GPU (dev machine, smoke test). Drops the GPU reservation and the
+# config.yaml mount (no config = CPU only, models.asr_cpu default `small`).
+#   docker compose -f compose/compose.yaml -f compose/asr-cpu.yaml up asr
+# compose.yaml still needs GPU_SLOT_A_UUID set to parse; any placeholder works when only asr is started.
+services:
+  asr:
+    environment:
+      LSS_CONFIG: /nonexistent
+    volumes: !override
+      - ${LSS_DATA_DIR:-../data}:/data
+      - ${LSS_MODELS_DIR:-../models}:/models:ro
+    deploy: !reset {}

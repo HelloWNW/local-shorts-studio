@@ -148,10 +148,18 @@ def cmd_asr(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
+    # --model forces one model everywhere; otherwise GPU uses models.asr and CPU models.asr_cpu.
     model = args.model or (cfg.models.asr if cfg else "large-v3-turbo")
+    cpu_model = args.model or (cfg.models.asr_cpu if cfg else "small")
     try:
         res = runner.run_asr(
-            src, candidates, model=model, language=args.language, min_speech_ratio=args.min_speech_ratio
+            src,
+            candidates,
+            model=model,
+            cpu_model=cpu_model,
+            language=args.language,
+            min_speech_ratio=args.min_speech_ratio,
+            twin_default=cfg.asr.hi_ur_default if cfg else "ur",
         )
     except runner.AsrError as e:
         print(str(e), file=sys.stderr)
@@ -169,7 +177,7 @@ def cmd_asr(args: argparse.Namespace) -> int:
         print(f"wrote {rec_path}")
     else:
         srt_path = out / f"{src.stem}.srt"
-        srt_path.write_text(to_srt(res.segments), encoding="utf-8")
+        srt_path.write_text(to_srt(res.cues or res.segments), encoding="utf-8")
         conf = "forced" if res.language_confidence is None else f"{res.language_confidence:.2f}"
         print(
             f"{res.language} ({conf}) on {where}, speech {res.speech_ratio:.0%}, "
@@ -294,7 +302,10 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("input", help="audio or video file")
     a.add_argument("--device", help="cpu or a GPU name from config gpus (default: walk placement.asr)")
     a.add_argument("--config", help="config.yaml (default: ./config.yaml if present, else CPU only)")
-    a.add_argument("--model", help="faster-whisper model (default: models.asr, else large-v3-turbo)")
+    a.add_argument(
+        "--model",
+        help="faster-whisper model for every device (default: models.asr on GPU, models.asr_cpu on CPU)",
+    )
     a.add_argument("--language", help="force the source language (e.g. en, ja); skips detection")
     a.add_argument("--min-speech-ratio", type=float, default=0.10, help="below this speech coverage: speechless")
     a.add_argument("--out-dir", help="where to write <name>.srt and <name>.asr.json (default: next to input)")

@@ -1,0 +1,7 @@
+# Build context for services/asr/Dockerfile is the repo root; send only what the image needs.
+*
+!pyproject.toml
+!README.md
+!src/
+!services/asr/requirements.txt
+**/__pycache__

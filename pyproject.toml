@@ -23,6 +23,7 @@ dev = [
 ]
 asr = [
   "faster-whisper>=1.1",
+  "av<19",  # PyAV 19 dropped an argument faster-whisper 1.2 passes when decoding
 ]
 sessions = [
   "cryptography>=43",  # session store encryption (X25519 sealed box)
