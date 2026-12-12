@@ -170,13 +170,14 @@ The allowlist covers:
 ### 3.3 Access
 
 - Cloudflare Access on a **separate hostname** (`login.example.com`) from the MCP endpoint, with its **own tunnel**, so that `cloudflared-login` never joins `lss-internal`.
-- Policy: allow only the owner's email (one-time PIN or passkey). Session duration 30 minutes or less.
+- Identity: GitHub (an OAuth app) is the only login method; the GitHub account is protected with a passkey. The policy allows only the owner's email. The Access session lasts 1 hour and uses an HttpOnly, `SameSite=Strict` cookie with a binding cookie. The browser's own limits (10 minutes idle, 30 minutes max, below) are shorter, so a still-valid Access session never keeps a browser alive.
+- The tunnel ingress also enforces Access (*Protect with Access*): `cloudflared-login` drops requests without a valid Access token before they reach `session-login`.
 - In the controller (`LSS_LOGIN_AUTH=access`): every request needs a valid `Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie. The controller checks:
   - the RS256 signature against the team's published keys;
   - `aud` = `ACCESS_AUD`;
   - `iss` = `https://<team>.cloudflareaccess.com`;
   - `exp` / `nbf`;
-  - the email, if `ACCESS_ALLOWED_EMAILS` is set.
+  - the email, if `ACCESS_ALLOWED_EMAILS` is set (recommended: a second, independent check, so a too-broad Access policy alone does not open the page).
 - The page's CSP allows no inline script. noVNC's `vnc.html` has one inline module; the controller hashes it at startup and allows exactly that hash, not `'unsafe-inline'`.
 - Local dev (`LSS_LOGIN_AUTH=token`): a random one-time token is written to `/run/lss/login-token` (tmpfs, 0600). `/login?token=…` exchanges it for an `HttpOnly; SameSite=Strict` cookie, and a new token is written.
 - The browser stops and its profile is wiped after `LSS_LOGIN_IDLE_SECONDS` (default 600) without user input on the page, and after `LSS_LOGIN_MAX_SECONDS` (default 1800) in any case.
@@ -321,7 +322,7 @@ The `local` profile starts `session-ui-local`, a socat forwarder that stands whe
 
 ### 5.3 Phone walkthrough (after §6)
 
-1. Open `https://login.example.com` on the phone. Cloudflare asks for your email and sends a one-time code (or uses your passkey).
+1. Open `https://login.example.com` on the phone. Cloudflare Access sends you to GitHub; sign in there with your passkey (and approve the OAuth app the first time).
 2. The control page opens. Tap **Start browser**. After a few seconds Chromium appears in the page.
 3. Tap **Open X login** (or **Open TikTok login**). Log in with username or phone and password, including 2FA. "Continue with Google/Apple" does not work: those identity providers are not on the allowlist, on purpose. Tap the keyboard button in the noVNC side bar to open the phone keyboard. Pinch-zoom works, and the remote screen follows the phone's screen size.
 4. When the platform's home feed shows, tap **Save X session**. The page shows "saved" and the number of cookies. It never shows the values.
@@ -331,26 +332,38 @@ The `local` profile starts `session-ui-local`, a socat forwarder that stands whe
 
 ## 6. Cloudflare setup (step by step)
 
-Account-specific values go in `.env` only. Names in the Zero Trust dashboard change from time to time. ⚠️ Verify the labels in Phase 10.
+Account-specific values (domain, team name, AUD tag, tunnel token, email, OAuth client secret) go in `.env` or the Cloudflare and GitHub dashboards only, never in the repo. Below, `login.example.com` and `<team>.cloudflareaccess.com` stand for your own values. Names in the Zero Trust dashboard change from time to time. ⚠️ Verify the labels in Phase 10.
 
-1. **Tunnel.** Zero Trust → Networks → Tunnels → *Create a tunnel* → Cloudflared. Name it, for example, `lss-login`. Use a separate tunnel from the MCP one. Copy the token into `.env` as `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`.
-2. **Public hostname.** In that tunnel: *Public hostname* → subdomain `login`, domain `example.com`, service `HTTP` → `session-login:8080`. Under *Additional application settings → Access*, turn on **Protect with Access / enforce JWT validation**, so that `cloudflared` also drops requests without a valid token.
-3. **Access application.** Zero Trust → Access → Applications → *Add* → Self-hosted:
+1. **GitHub account.** Turn on a passkey for the GitHub account you will log in with (GitHub → Settings → Password and authentication → Passkeys). That account and its passkey are now the key to the login page, so keep 2FA on as well and store the recovery codes offline.
+2. **GitHub OAuth app.** GitHub → Settings → Developer settings → OAuth Apps → *New OAuth App*:
+   - Homepage URL: `https://<team>.cloudflareaccess.com`;
+   - Authorization callback URL: `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`;
+   - copy the *Client ID* and generate a *Client secret*. They go only into Cloudflare (next step), not into `.env`.
+3. **Identity provider.** Zero Trust → Settings → Authentication → Login methods → *Add new* → GitHub. Paste the Client ID and secret, save, and use *Test*. Cloudflare reads the account's verified email from GitHub, and the policy below matches on it.
+4. **Tunnel.** Zero Trust → Networks → Tunnels → *Create a tunnel* → Cloudflared. Name it, for example, `lss-login`. Use a separate tunnel from the MCP one. Copy the token into `.env` as `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`.
+5. **Public hostname.** In that tunnel: *Public hostname* → subdomain `login`, domain `example.com`, service `HTTP` → `session-login:8080`. Under *Additional application settings → Access*, turn on **Protect with Access** (enforce JWT validation) and pick the application from step 6, so that `cloudflared` also drops requests without a valid token.
+6. **Access application.** Zero Trust → Access → Applications → *Add* → Self-hosted:
    - application domain `login.example.com`;
-   - session duration: 15 or 30 minutes;
-   - cookie settings: HTTP-only on, binding cookie on, SameSite `Lax` or `Strict`.
-4. **Policy.** Action *Allow*. Include → *Emails* → your own address only. Login methods: One-time PIN (and/or a passkey / your identity provider). Add no other rules.
-5. **AUD tag and team domain.** Copy the application's *Application Audience (AUD) Tag* into `.env` as `ACCESS_AUD`. Copy your team domain (`<team>.cloudflareaccess.com`) as `ACCESS_TEAM_DOMAIN`. Optionally set `ACCESS_ALLOWED_EMAILS` to your address.
-6. **Start it:**
+   - login methods: **GitHub only** (turn off One-time PIN and any other method); turn on *Instant Auth* so users go straight to GitHub;
+   - session duration: **1 hour**;
+   - cookie settings: HTTP-only on, **binding cookie** on, SameSite **Strict**.
+7. **Policy.** Action *Allow*. Include → *Emails* → your own address only. Add no other rules (no *Everyone*, no email domain, no bypass).
+8. **AUD tag, team domain, email.** In `.env`:
+   - `ACCESS_AUD` = the application's *Application Audience (AUD) Tag*;
+   - `ACCESS_TEAM_DOMAIN` = `<team>.cloudflareaccess.com`;
+   - `ACCESS_ALLOWED_EMAILS` = your address (the same as in the policy). **Recommended**: the controller then rejects any other identity even if the Access policy is widened by mistake;
+   - `LSS_LOGIN_PUBLIC_HOST` = `login.example.com`.
+9. **Start it:**
 
    ```bash
    docker compose -f compose/session-login.yaml --profile tunnel up -d --build
    ```
 
-7. **Check it:**
-   - in a private window, `https://login.example.com` must show the Access login page;
-   - after login, the control page appears;
-   - a request to the tunnel without the Access cookie must be refused by Cloudflare.
+10. **Check it:**
+    - in a private window, `https://login.example.com` must go to GitHub's sign-in (no email/PIN form);
+    - after login, the control page appears;
+    - a request to the hostname without the Access cookie (for example `curl -sI https://login.example.com`) must get a redirect to the Access login, never the control page;
+    - logging in with a different GitHub account must be refused by Access.
 
 ## 7. Maintenance
 
