@@ -17,6 +17,42 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 
 ---
 
+## Containers at a glance
+
+With three GPUs (the default placement from `lss init`; GPU 1 = the card with the most VRAM). With one GPU, every GPU task shares GPU 1 in turn.
+
+```mermaid
+flowchart LR
+  subgraph g1["GPU 1"]
+    llma["llm-a<br/>text LLM"]
+  end
+  subgraph g2["GPU 2"]
+    llmb["llm-b<br/>vision LLM"]
+  end
+  subgraph g3["GPU 3"]
+    asr["asr<br/>speech to text"]
+  end
+  subgraph cpu["No GPU"]
+    fetch["fetch<br/>download bundle"]
+    login["session-login<br/>+ egress-proxy, cloudflared-login"]
+    planned["planned: mcp-gateway, orchestrator,<br/>reframe, translate, tts, uploader, cloudflared"]
+  end
+```
+
+| Container | GPU | Status |
+|---|---|---|
+| `llm-a` | GPU 1 | in repo |
+| `llm-b` | GPU 2 | in repo |
+| `llm-c` | GPU 3 (optional extra slot) | in repo |
+| `asr` | GPU 3, else the next free GPU, else CPU | in repo |
+| `fetch` | none | in repo |
+| `session-login`, `egress-proxy`, `cloudflared-login` | none | in repo |
+| `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
+
+Full network map: [§4.1 Container service map](#container-service-map).
+
+---
+
 ## Table of contents
 
 1. [Goals and constraints](#1-goals-and-constraints)
