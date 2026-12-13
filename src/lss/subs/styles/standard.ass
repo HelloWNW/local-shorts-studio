@@ -1,0 +1,21 @@
+[Script Info]
+; lss style "standard", version 1: dialogue on a dark box, coloured title and pops
+; Sizes are for Noto Sans CJK JP; other languages replace Fontname and scale Fontsize (lss/subs/ass.py, FONTS).
+; Every event sets its own position, so Alignment and margins here are only defaults.
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Title1,Noto Sans CJK JP,132,&H0000F0FF,&H0000F0FF,&H000000C0,&H00000000,-1,0,0,0,100,100,0,0,1,7,0,5,40,40,40,1
+Style: Title2,Noto Sans CJK JP,132,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,7,0,5,40,40,40,1
+Style: Dialogue,Noto Sans CJK JP,82,&H00FFFFFF,&H00FFFFFF,&H28000000,&H28000000,-1,0,0,0,100,100,0,0,3,12,0,5,40,40,40,1
+Style: InnerVoice,Noto Sans CJK JP,76,&H0032BEFF,&H0032BEFF,&H28000000,&H28000000,-1,0,0,0,100,100,0,0,3,12,0,5,40,40,40,1
+Style: Emphasis,Noto Sans CJK JP,140,&H002020F0,&H002020F0,&H00FFFFFF,&H60000000,-1,0,0,0,100,100,0,6,1,8,5,5,40,40,40,1
+Style: Narration,Noto Sans CJK JP,96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,8,3,5,40,40,40,1
+Style: Reaction,Noto Sans CJK JP,66,&H0000F0FF,&H0000F0FF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,6,2,5,40,40,40,1
+Style: Credit,Noto Sans CJK JP,36,&H30FFFFFF,&H30FFFFFF,&H40000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,1,40,40,40,1

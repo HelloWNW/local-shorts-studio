@@ -151,6 +151,34 @@ services:
       retries: 3
       start_period: 60s
 
+  # render service (README §7.10): <job>/{reframe,subs,narration,scene} -> <job>/out/final.mp4. CPU only (ffmpeg, libass,
+  # libx264). Only on lss-internal: the orchestrator calls http://render:8094. See services/render/README.md.
+  render:
+    build: { context: .., dockerfile: services/render/Dockerfile }
+    image: lss-render:local
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/cache  # fontconfig
+    volumes:
+      - ${LSS_DATA_DIR:-../data}:/data  # job bundles: reads the stage folders, writes <job>/out
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_RENDER_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_RENDER_PIDS_LIMIT:-256}
+    mem_limit: ${LSS_RENDER_MEM_LIMIT:-4g}
+    cpus: ${LSS_RENDER_CPUS:-4}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8094/health', timeout=10)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+
 networks:
   lss-internal:
     internal: true

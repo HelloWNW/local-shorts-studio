@@ -1,4 +1,4 @@
-"""`lss` command line: doctor, init, config validate, slots, asr, reframe, fetch, sessions, run."""
+"""`lss` command line: doctor, init, config validate, slots, asr, reframe, fetch, subs, render, sessions, run."""
 
 from __future__ import annotations
 
@@ -297,6 +297,37 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_subs(args: argparse.Namespace) -> int:
+    from lss.subs import SubsError, run_subs
+    from lss.subs.translate import TranslateError
+
+    cfg = None
+    cfg_path = Path(args.config) if args.config else Path("config.yaml")
+    try:
+        if args.config or cfg_path.exists():
+            cfg = load_config(cfg_path)
+        res = run_subs(args.job_dir, args.lang, cfg=cfg, style=args.style, position=args.position)
+    except (OSError, yaml.YAMLError, ValidationError, ValueError, SubsError, TranslateError) as e:
+        print(f"lss subs: {e}", file=sys.stderr)
+        return 1
+    secs = res["timings"]["total_sec"]
+    print(f"{res['source_lang']} -> {res['lang']} ({res['backend']}): {len(res['cues'])} cues in {secs:.1f} s")
+    print(f"wrote {Path(args.job_dir) / 'subs'}")
+    return 0
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    from lss.render import RenderError, run_render
+
+    try:
+        res = run_render(args.job_dir)
+    except RenderError as e:
+        print(f"lss render: {e} ({e.code})", file=sys.stderr)
+        return 1
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     print("`lss run` is not implemented yet (README §14 phases 2-8)", file=sys.stderr)
     return 2
@@ -380,6 +411,17 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--max-filesize-mb", type=int)
     f.add_argument("--any-site", action="store_true", help="allow every yt-dlp site, not only the supported four")
     f.set_defaults(func=cmd_fetch)
+
+    u = sub.add_parser("subs", help="translate and lay out subtitles: <job>/asr -> <job>/subs")
+    u.add_argument("job_dir")
+    u.add_argument("--lang", required=True, choices=["ja", "en"], help="target language")
+    u.add_argument("--style", default="standard", choices=["standard", "emphasis"])
+    u.add_argument("--position", default="auto", choices=["auto", "top", "bottom"])
+    u.add_argument("--config", help="config.yaml (default: ./config.yaml if present)")
+    u.set_defaults(func=cmd_subs)
+    n = sub.add_parser("render", help="render <job>/out/final.mp4 (needs ffmpeg with libass and the Noto fonts)")
+    n.add_argument("job_dir")
+    n.set_defaults(func=cmd_render)
 
     from lss.sessions.cli import register as register_sessions
 

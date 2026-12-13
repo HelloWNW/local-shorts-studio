@@ -1,0 +1,198 @@
+"""subs stage and ASS output."""
+
+import json
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from lss import cli
+from lss.subs import SubsError, make_subs, run_subs
+from lss.subs.ass import Layout, ass_escape, ass_time, build_ass, burned_in_zones, choose_y, highlight
+
+CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
+
+
+def style_row(ass, name):
+    fmt = next(x for x in ass.splitlines() if x.startswith("Format: Name"))
+    row = next(x for x in ass.splitlines() if x.startswith(f"Style: {name},"))
+    keys = [k.strip() for k in fmt.split(":", 1)[1].split(",")]
+    return dict(zip(keys, row.split(":", 1)[1].strip().split(","), strict=True))
+
+
+def events(ass, style):
+    """[(y, text)] of the events of one style."""
+    out = []
+    for row in ass.splitlines():
+        if row.startswith("Dialogue:") and row.split(",")[3] == style:
+            text = row.split(",", 9)[9]
+            out.append((int(re.search(r"\\pos\(\d+,(\d+)\)", text)[1]), text))
+    return out
+
+
+def scene(**info):
+    return {"burned_in_text": {"present": True, "region": None, **info}}
+
+
+BANDS = Layout(top=250, bottom=90)
+
+
+def test_layout_maps_clip_to_canvas():
+    assert Layout().y(0.5) == 960
+    assert BANDS.video_height == 1580
+    assert BANDS.y(0.5) == 250 + 1580 / 2
+
+
+def test_burned_in_zones():
+    assert burned_in_zones(None, BANDS) == []
+    assert burned_in_zones({"burned_in_text": {"present": False, "region": "top"}}, BANDS) == []
+    (a, b) = burned_in_zones(scene(region="bottom"), Layout())[0]
+    assert a > 1152 and b < 1920
+    zones = burned_in_zones(scene(region="top", blocks=[{"y": 0.27}, {"y": 0.67}]), Layout())
+    assert [round((a + b) / 2) for a, b in zones] == [518, 1286]
+
+
+def test_choose_y():
+    assert choose_y(1300, 200, [], [], BANDS) == 1300
+    y = choose_y(1300, 200, [(1280, 1440)], [], BANDS)
+    assert y + 100 <= 1280
+    assert choose_y(1300, 200, [], [(1200, 1400)], BANDS) <= 1100
+    assert choose_y(0, 200, [], [], BANDS) - 100 >= 250  # never on the title band
+    assert choose_y(1900, 200, [], [], BANDS) + 100 <= 1540  # nor under the app's own UI
+    # No free place: rather cover burned-in text than our own.
+    y = choose_y(1300, 200, [(0, 1920)], [(1000, 1540)], BANDS)
+    assert y + 100 <= 1000
+
+
+@pytest.mark.parametrize("region", [None, "top", "middle", "bottom"])
+def test_texts_avoid_burned_in_text_and_each_other(region):
+    captions = [{"start": 1, "end": 2, "text": "*よいしょ*", "kind": "inner_voice", "speaker": "猫"}]
+    zones = burned_in_zones(scene(region=region), BANDS)
+    ass = build_ass(CUES, "ja", 5, layout=BANDS, zones=zones, captions=captions)
+    (sub, _), (inner, text) = events(ass, "Dialogue")[0], events(ass, "InnerVoice")[0]
+    assert abs(sub - inner) >= 170
+    assert all(y < a or y > b for y in (sub, inner) for a, b in zones)
+    assert "猫:" in text and "\\N*よいしょ*" in text
+
+
+@pytest.mark.parametrize("style", ["standard", "emphasis"])
+def test_ass(style):
+    ass = build_ass(CUES, "ja", 5, style=style, layout=BANDS, title=["猫の社交界", "審査がゆるい"], credit="someone")
+    assert "PlayResX: 1080\nPlayResY: 1920" in ass
+    assert "Dialogue: 0,0:00:01.00,0:00:02.50,Dialogue," in ass and "一行目\\N二行目" in ass
+    (y1, t1), (y2, _) = events(ass, "Title1")[0], events(ass, "Title2")[0]
+    assert 0 < y1 < y2 < 250 and "猫の社交界" in t1
+    assert "引用元: someone" in events(ass, "Credit")[0][1]
+    assert style_row(ass, "Dialogue")["Fontname"] == "Noto Sans CJK JP"
+    assert style_row(build_ass([], "en", 5, style=style), "Dialogue")["Fontname"] == "Noto Sans"
+
+
+def test_position_option():
+    top, bottom = (events(build_ass(CUES, "ja", 5, position=p), "Dialogue")[0][0] for p in ("top", "bottom"))
+    assert top < 700 < 1200 < bottom
+
+
+def test_speaker_colours_are_stable():
+    captions = [
+        {"start": i, "end": i + 1, "text": "x", "kind": "inner_voice", "speaker": s} for i, s in enumerate("ABA")
+    ]
+    a, b, c = (
+        re.search(r"\\c(&H\w+&)", t)[1] for _, t in events(build_ass([], "en", 5, captions=captions), "InnerVoice")
+    )
+    assert a == c != b
+
+
+def test_long_line_gets_a_smaller_font():
+    long, short = ([{"start": 0, "end": 1, "text": t, "kind": "emphasis"}] for t in ("あ" * 16, "成功"))
+    assert "\\fs" in events(build_ass([], "ja", 5, captions=long), "Emphasis")[0][1].split("\\fscx")[0]
+    assert "\\fs" not in events(build_ass([], "ja", 5, captions=short), "Emphasis")[0][1].split("\\fscx")[0]
+
+
+def test_highlight():
+    assert highlight("まだ下手な子", 0) == "まだ{\\c&H4040FF&}下手{\\c}な子"
+    assert highlight("は", 0) == "は"
+    assert "{\\c&H00F0FF&}viewers{\\c}" in highlight("the viewers", 1)
+
+
+def test_ass_details():
+    assert ass_time(3661.239) == "1:01:01.24"
+    assert ass_escape("{\\b1}x\\N") == "｛＼b1｝x＼N"
+    with pytest.raises(ValueError, match="style"):
+        build_ass([], "ja", 5, style="../x")
+    with pytest.raises(ValueError, match="position"):
+        build_ass([], "ja", 5, position="left")
+
+
+def job(tmp_path, transcript, **files):
+    for name, data in {"asr/transcript": transcript, **files}.items():
+        p = tmp_path / f"{name}.json"
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(json.dumps(data), encoding="utf-8")
+    return tmp_path
+
+
+class Fake:
+    name = "fake"
+
+    def __init__(self):
+        self.seen = []
+
+    def translate(self, units, target, rules):
+        self.seen = [u.text for u in units]
+        return ["やあ、猫さん"] * len(units)
+
+
+SPEECH = {"language": "en", "duration_sec": 30, "cues": [{"start": 12, "end": 14, "text": "hi cats"}]}
+
+
+def test_stage_writes_clip_time(tmp_path):
+    d = job(tmp_path, SPEECH, **{"highlight/segments": {"segments": [{"start": 10, "end": 20}]}})
+    res = run_subs(d, "ja", translator=Fake())
+    saved = json.loads((d / "subs/cues.json").read_text(encoding="utf-8"))
+    assert saved == res
+    assert saved["cues"] == [{"start": 2.0, "end": 4.0, "text": "やあ、猫さん", "source_text": "hi cats"}]
+    assert (saved["lang"], saved["source_lang"], saved["backend"]) == ("ja", "en", "fake")
+    assert "00:00:02,000 --> 00:00:04,000" in (d / "subs/subs.srt").read_text(encoding="utf-8")
+    assert "やあ、猫さん" in (d / "subs/subs.ass").read_text(encoding="utf-8")
+
+
+def test_make_subs_loads_the_model_only_when_needed(tmp_path):
+    asked = []
+    reply = SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": "やあ"}]})
+    slots = SimpleNamespace(acquire=lambda t: asked.append(t) or SimpleNamespace(chat=lambda *a, **k: reply))
+    d = job(tmp_path, SPEECH)
+    assert make_subs(d, slots, lang="en")["backend"] == "none" and asked == []
+    assert make_subs(d, slots, lang="ja")["cues"][0]["text"] == "やあ" and asked == ["text_llm"]
+
+
+def test_same_language_needs_no_translator(tmp_path, monkeypatch):
+    monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
+    res = run_subs(job(tmp_path, SPEECH), "en")
+    assert res["backend"] == "none" and res["cues"][0]["text"] == "hi cats"
+
+
+def test_only_foreign_sentences_are_translated(tmp_path):
+    w = [{"word": " hi", "start": 0, "end": 1}, {"word": "はい", "start": 1, "end": 2}]
+    sentences = [{"words": [0, 1], "language": "en"}, {"words": [1, 2], "language": "ja"}]
+    fake = Fake()
+    res = run_subs(job(tmp_path, {"language": "en", "words": w, "sentences": sentences, "duration_sec": 2, "cues": [
+        {"start": 0, "end": 2, "text": "", "words": [0, 2]}]}), "ja", translator=fake)  # fmt: skip
+    assert fake.seen == ["hi"]
+    assert [c["text"] for c in res["cues"]] == ["やあ、猫さん", "はい"]
+
+
+def test_speechless_writes_empty_files(tmp_path):
+    d = job(tmp_path, {"language": None, "speechless": True, "cues": [], "duration_sec": 12})
+    assert run_subs(d, "ja")["cues"] == []
+    assert (d / "subs/subs.srt").read_text() == ""
+    assert "[Events]" in (d / "subs/subs.ass").read_text(encoding="utf-8")
+
+
+def test_errors(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SubsError, match="asr/transcript.json"):
+        run_subs(tmp_path, "ja")
+    assert cli.main(["subs", str(job(tmp_path, SPEECH)), "--lang", "ja"]) == 1
+    assert "LSS_LLM_TEXT_URL" in capsys.readouterr().err
+    assert cli.main(["subs", str(tmp_path), "--lang", "en"]) == 0
