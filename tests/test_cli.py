@@ -53,8 +53,8 @@ def test_config_validate(tmp_path, capsys):
     assert main(["config", "validate", str(bad)]) == 1
 
 
-def test_run_not_implemented(capsys):
-    assert main(["run", "https://example.com/v"]) == 2
+def test_run_needs_a_url_or_a_job_folder(capsys):
+    assert main(["run", "/no/such/folder"]) == 2
 
 
 def test_init_caps_at_three_gpus(tmp_path):

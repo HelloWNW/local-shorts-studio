@@ -1,0 +1,208 @@
+"""orchestrator service: the job queue and its HTTP API on lss-internal, port 8095 (README §4, §6).
+
+    POST /jobs              {"url", "target_lang": "ja"|"en", ...}   the job request (README §6.3)
+        202 {"job_id", "status": "queued"}        200 {"status": "busy", "reason", "retry_after_sec"}
+    GET  /jobs/<id>         {"job_id", "status", "stage", "progress", "message", "eta_sec", "warnings", "error"}
+    GET  /jobs/<id>/result  result.json; 409 while the job is not finished
+    POST /jobs/<id>/cancel  {"job_id", "status"}
+    GET  /options           what a request may contain
+    GET  /health            {"status": "ok", "queued", "active"}
+
+    python -m lss.orchestrator.service [--port 8095] [--jobs-dir /data/jobs] [--config /config/config.yaml]
+
+One job runs at a time; the others wait in the queue. The state is in SQLite on the jobs volume, so a restart
+resumes an interrupted job after its last finished stage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import os
+import re
+import threading
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from lss.config import load_config
+from lss.orchestrator import store as st
+from lss.orchestrator.errors import BAD_INPUT, StageError
+from lss.orchestrator.http import error, make_server
+from lss.orchestrator.request import TARGET_LANGS, JobRequest, SubmitRequest
+from lss.orchestrator.result import read_json
+from lss.orchestrator.runner import JobRunner, log, progress_of, remove_outputs
+from lss.orchestrator.store import JobStore
+
+DB_NAME = ".orchestrator.sqlite3"
+MAX_QUEUE = 20
+JOB_PATH = re.compile(r"^/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:/(result|cancel))?$")
+
+
+def explain(e: ValidationError) -> str:
+    parts = [f"{'.'.join(map(str, x['loc'])) or 'body'}: {x['msg']}" for x in e.errors()[:5]]
+    return "; ".join(parts)
+
+
+@contextlib.contextmanager
+def one_job_at_a_time(jobs_dir: Path) -> Iterator[None]:
+    """Shared by the service and `lss run`, so both can use one jobs folder without running two jobs at once."""
+    with open(jobs_dir / ".runner.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield  # closing the file releases the lock
+
+
+class Orchestrator:
+    def __init__(self, store: JobStore, runner: JobRunner, *, max_queue: int = MAX_QUEUE, idle_sec: float = 2.0):
+        self.store, self.runner = store, runner
+        self.max_queue, self.idle_sec = max_queue, idle_sec
+        self._wake, self._stop = threading.Event(), threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---------- queue ----------
+    def start(self) -> None:
+        for job_id in self.store.recover():
+            log("recovered", job_id=job_id)
+        self._thread = threading.Thread(target=self._loop, name="queue", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread:
+            self._thread.join(10)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake.clear()
+            try:
+                with one_job_at_a_time(self.runner.jobs_dir):
+                    job = self.store.claim_next()
+                    if job:
+                        self.runner.run(job)
+            except Exception as e:  # noqa: BLE001  the queue must survive a bad job or a full disk
+                log("queue_error", error=f"{type(e).__name__}: {e}")
+                job = None
+            if not job:
+                self._wake.wait(self.idle_sec)
+
+    # ---------- API ----------
+    def route(self, method: str, path: str, body: object) -> tuple[int, dict]:
+        if (method, path) == ("GET", "/health"):
+            return 200, {
+                "status": "ok" if self._thread and self._thread.is_alive() else "degraded",
+                "queued": self.store.count(st.QUEUED, *st.PARKED),
+                "active": self.store.count(*st.ACTIVE),
+            }
+        if (method, path) == ("GET", "/options"):
+            return 200, self.options()
+        if (method, path) == ("POST", "/jobs"):
+            return self.submit(body)
+        m = JOB_PATH.match(path)
+        action = m.group(2) if m else None
+        if not m or method != ("POST" if action == "cancel" else "GET"):
+            return 404, error("not_found", BAD_INPUT, "unknown path")
+        job = self.store.get(m.group(1))
+        if job is None:
+            return 404, error("job_not_found", BAD_INPUT, f"no job {m.group(1)}")
+        return {None: self.status, "result": self.result, "cancel": self.cancel}[action](job)
+
+    def submit(self, body: object) -> tuple[int, dict]:
+        try:
+            req = SubmitRequest.model_validate(body)
+        except ValidationError as e:
+            return 400, error("bad_request", BAD_INPUT, explain(e))
+        if self.store.count(st.QUEUED, *st.ACTIVE, *st.PARKED) >= self.max_queue:
+            return 200, {"status": "busy", "reason": "queue_full", "retry_after_sec": 300}
+        try:
+            reason = self.runner.stages.admission(req)
+        except StageError as e:
+            return 500, error(e.code, e.error_class, str(e))
+        if reason:
+            return 200, {"status": "busy", "reason": reason, "retry_after_sec": 300}
+        job_id = uuid.uuid4().hex[:16]
+        request = req.model_dump(exclude={"rights_confirmed"})
+        self.store.create(job_id, request)
+        log("submitted", job_id=job_id, rights_confirmed=req.rights_confirmed, target_lang=req.target_lang)
+        self._wake.set()
+        return 202, {"job_id": job_id, "status": st.QUEUED}
+
+    def status(self, job: dict) -> tuple[int, dict]:
+        averages = self.store.stage_averages()
+        progress, eta = progress_of(job, averages, self.store.clock())
+        message = job["message"]
+        if job["status"] == st.QUEUED:
+            ahead = self.store.ahead_of(job)
+            message = f"Waiting in the queue ({ahead} ahead)" if ahead else "Starting soon"
+            eta = eta and eta * (ahead + 1)
+        out = {k: job[k] for k in ("job_id", "status", "stage")}
+        return 200, {
+            **out,
+            "progress": progress,
+            "message": message,
+            "eta_sec": eta,
+            "warnings": job["warnings"],
+            "error": job["error"],
+        }
+
+    def result(self, job: dict) -> tuple[int, dict]:
+        if job["status"] != st.SUCCEEDED:
+            return 409, error("not_ready", BAD_INPUT, f"job is {job['status']}")
+        return 200, {"job_id": job["job_id"], **read_json(self.runner.jobs_dir / job["job_id"] / "result.json")}
+
+    def cancel(self, job: dict) -> tuple[int, dict]:
+        row = self.store.request_cancel(job["job_id"])
+        if row["status"] == st.CANCELLED:
+            remove_outputs(self.runner.jobs_dir / job["job_id"])
+            return 200, {"job_id": job["job_id"], "status": st.CANCELLED}
+        stopping = row["status"] in st.ACTIVE
+        return 200, {"job_id": job["job_id"], "status": "cancelling" if stopping else row["status"]}
+
+    def options(self) -> dict:
+        schema = JobRequest.model_json_schema()
+        return {
+            "target_langs": list(TARGET_LANGS),
+            "limits": {"clip_count": 1, "max_queue": self.max_queue},
+            "request_schema": schema,
+        }
+
+
+def build(jobs_dir: str | Path, config: str | Path | None) -> tuple[JobStore, JobRunner]:
+    """Store and runner with the real stages; also used by `lss run`."""
+    from lss.orchestrator.stages import PipelineStages
+
+    jobs_dir = Path(jobs_dir).resolve()
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    cfg = load_config(config) if config else None
+    store = JobStore(jobs_dir / DB_NAME)
+    return store, JobRunner(store, PipelineStages(cfg), jobs_dir)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m lss.orchestrator.service", description="lss orchestrator service")
+    p.add_argument("--host", default=os.environ.get("LSS_ORCHESTRATOR_HOST", "0.0.0.0"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("LSS_ORCHESTRATOR_PORT", "8095")))
+    p.add_argument("--jobs-dir", default=os.environ.get("LSS_JOBS_DIR", "/data/jobs"))
+    p.add_argument("--config", default=os.environ.get("LSS_CONFIG", "/config/config.yaml"))
+    args = p.parse_args(argv)
+    config = args.config if args.config and Path(args.config).is_file() else None
+    store, runner = build(args.jobs_dir, config)
+    orch = Orchestrator(store, runner)
+    orch.start()
+    server = make_server("orchestrator", orch.route, args.host, args.port)
+    log("listening", port=args.port, config=config is not None)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        orch.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
