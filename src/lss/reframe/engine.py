@@ -127,17 +127,15 @@ def _track(clip: str, dst: str, device: str) -> dict:
 
 
 def _pinned_free_mb() -> int | None:
-    """Free memory (MB) of the card in CUDA_VISIBLE_DEVICES, or None when nvidia-smi cannot tell."""
-    cmd = ["nvidia-smi", "-i", os.environ.get("CUDA_VISIBLE_DEVICES", "")]
+    """Free memory (MB) of the worker's GPU, or None when it cannot be read.
+
+    Asked through torch, which sees only the pinned card: the container may have no nvidia-smi.
+    """
+    import torch
+
     try:
-        out = subprocess.run(
-            [*cmd, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return int(out.stdout.split()[0]) if out.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return torch.cuda.mem_get_info()[0] // 2**20
+    except RuntimeError:
         return None
 
 
