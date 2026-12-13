@@ -73,6 +73,8 @@ The benchmark has two parts:
 1. `llm/run_candidate.sh` runs on your workstation. Over SSH it starts a llama.cpp server container on the GPU host, waits for `/health`, and then runs `bench.py` in a second container on the same Docker network. It saves logs to `llm/logs/`, which is ignored by git.
 2. `llm/bench.py` sends chat requests to the server and writes one JSON line per run to `results.jsonl`.
 
+Results measured on the reference build are in [docs/benchmarks.md](../docs/benchmarks.md).
+
 ### Environment variables
 
 | Variable | Required | Default | Meaning |
