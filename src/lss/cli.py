@@ -424,10 +424,12 @@ def build_parser() -> argparse.ArgumentParser:
     n.set_defaults(func=cmd_render)
 
     from lss.brain.cli import register as register_brain
+    from lss.gpu.cli import add_parser as add_gpu_parser
     from lss.sessions.cli import register as register_sessions
 
     register_brain(sub)
     register_sessions(sub)
+    add_gpu_parser(sub)
 
     r = sub.add_parser("run", help="process one video URL (not implemented yet)")
     r.add_argument("url")

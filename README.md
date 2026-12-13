@@ -378,6 +378,8 @@ Split only if one of these applies:
 
 ## 5. GPU scheduling
 
+> **GPU broker ([docs/gpu-broker.md](docs/gpu-broker.md)).** Every GPU use takes a lease from the `gpu-broker` service: VRAM per GPU, a priority queue, expiry, and LRU eviction of resident models through their unload URLs. It is the one source of truth for what is free; it replaces the per-GPU orchestrator lock of §5.2 and the manual checks of containers. §5.1 placement lists still say which GPU a task prefers.
+
 ### 5.1 Data-driven placement
 
 Each task has an ordered **GPU priority list** in config (`placement`, §10), set by the user. At each GPU stage the orchestrator goes through the list and picks the first GPU that passes admission (§5.2).
