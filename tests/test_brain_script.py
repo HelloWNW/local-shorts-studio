@@ -1,12 +1,17 @@
 import json
+from pathlib import Path
 
 import pytest
 
 from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, narration_captions, shorten, write_script
 from lss.brain.lang import caption_chunks, units, wrong_language
-from lss.brain.script import gaps_between, tidy_captions, tidy_sfx, voice_level, voice_slots
+from lss.brain.script import SFX_TAGS, gaps_between, tidy_captions, tidy_sfx, voice_level, voice_slots
 from lss.config import Narration
+from lss.render.stage import split_texts
+from lss.subs.ass import KINDS, build_ass
+
+ROOT = Path(__file__).resolve().parents[1]
 
 SCENE = {
     "frames": [{"t": 2.0, "path": "scene/frame_0.jpg", "description": "a kitten sits in a box"}],
@@ -271,3 +276,21 @@ def test_shorten_never_returns_a_longer_text():
     with fake_slots([{"text": "a b c d e"}, {"text": "a b c d e f"}]) as (slots, _):
         with pytest.raises(BrainError, match="shorter than 4"):
             shorten(slots, "a b c d", 1.0, "en")
+
+
+# --- what lss.render reads -------------------------------------------------------------------
+
+
+def test_render_can_lay_out_the_script(tmp_path):
+    job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE)
+    with fake_slots([PLAN, DIALOGUE, _written(FULL_JA[:2])]) as (slots, _):
+        r = write_script(job, slots, "ja")
+    assert {c["kind"] for c in r["captions"]} <= set(KINDS)
+    assert all((ROOT / "sfx" / tag).is_dir() for tag in SFX_TAGS)
+    ass = build_ass(
+        split_texts(r["dialogue"], "ja", 12), "ja", 12, captions=split_texts(r["captions"], "ja", 12),
+        title=r["hook_title"], characters=r["characters"], keywords=r["keywords"],
+    )  # fmt: skip
+    for style in ("Title1", "Title2", "Dialogue", "Narration", "InnerVoice"):
+        assert f",{style}," in ass
+    assert "猫:" in ass  # the speaker label above the dialogue
