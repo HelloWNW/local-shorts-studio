@@ -345,3 +345,43 @@ def test_cli_busy(served, capsys):
     for extra, busy in (([], True), (["--off"], False)):
         assert main(["gpu", "busy", got["id"][:8], *extra]) == 0
         assert w.broker.get(got["id"])["busy"] is busy
+
+
+@pytest.mark.parametrize(("used", "kept"), [(0, []), (6200, ["new"]), (9800, ["new", "old"])])
+def test_restart_drops_residents_that_are_not_loaded(tmp_path: Path, used, kept):
+    db, memory = str(tmp_path / "leases.db"), {"mb": 0}
+    now = {"t": 0.0}
+
+    def start() -> Broker:
+        smi = lambda: {A: Sample(12000, memory["mb"]), B: Sample(12000, 0)}  # noqa: E731
+        return Broker(make_config(), db, smi=smi, clock=lambda: now["t"])
+
+    broker = start()
+    for owner, mb in (("old", 4000), ("new", 6000)):
+        now["t"] += 1
+        broker.request(
+            {
+                "gpu": "gpu1",
+                "vram_mb": mb,
+                "owner": owner,
+                "purpose": "p",
+                "ttl_sec": 0,
+                "unload_url": "http://tts:8093/unload",
+            }
+        )
+    memory["mb"] = used
+    leases = start().status()["gpus"]["gpu1"]["leases"]
+    assert sorted(r["owner"] for r in leases) == kept
+
+
+def test_restart_waits_for_a_reading_before_dropping(tmp_path: Path):
+    db = str(tmp_path / "leases.db")
+    good = lambda: {A: Sample(12000, 0), B: Sample(12000, 0)}  # noqa: E731
+    Broker(make_config(), db, smi=good).request(
+        {"gpu": "gpu1", "vram_mb": 4000, "owner": "o", "purpose": "p", "unload_url": "http://tts:8093/u"}
+    )
+    readings = iter([{}, good()])
+    broker = Broker(make_config(), db, smi=lambda: next(readings))
+    assert broker.status()["gpus"]["gpu1"]["leases"]
+    broker.sample()
+    assert broker.status()["gpus"]["gpu1"]["leases"] == []

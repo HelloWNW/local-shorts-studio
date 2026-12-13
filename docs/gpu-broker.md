@@ -49,6 +49,8 @@ lss gpu acquire --gpu gpu1 --vram 11000 --purpose qwen4 --owner llm-a --ttl 0 \
 
 - A model that is **already loaded** is registered with `--adopt` (`"adopt": true`): its memory is in use, so it is
   only checked against other leases.
+- When the broker starts, it drops stored residents whose memory is not in use (after a machine restart nothing is
+  loaded), busy ones included. Register them again once they have loaded.
 - `lss gpu busy <id>` / `busy <id> --off` sets and clears the busy flag by hand.
 - The unload URL must be on a host in `broker.unload_hosts`.
 - Heartbeat with `{"busy": true}` while serving so the model is not unloaded under a request, and
