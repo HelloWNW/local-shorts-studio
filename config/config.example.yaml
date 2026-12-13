@@ -2,16 +2,18 @@
 # Generate one for your machine with `lss init`, then validate with `lss config validate`.
 gpus:
   gpu0: {uuid: GPU-00000000-0000-0000-0000-000000000000, slot: llm-a}
-placement:          # per-task GPU priority lists; only asr and reframe may fall back to cpu
+placement:          # per-task GPU priority lists; only asr, reframe and tts may fall back to cpu
   text_llm: [gpu0]
   vlm: [gpu0]
   asr: [gpu0, cpu]
   reframe: [gpu0, cpu]   # default: same list as asr
+  tts: [gpu0, cpu]       # default: same list as asr
 models:             # paths under the models directory; pick from bench/llm results
   text_llm: {file: text-llm/model.gguf}
   vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}
   asr: large-v3-turbo        # faster-whisper model on GPU (docs/decisions/subtitle-approach.md)
   asr_cpu: small             # used when ASR falls back to CPU
+  tts: Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only  # narration voice (services/tts/README.md)
   combined: false   # true = text_llm model (with mmproj) also serves vision
 translate:
   backend: local_llm    # local_llm (offline) | deepl (needs DEEPL_API_KEY; sends subtitle text to DeepL)
@@ -30,3 +32,9 @@ reframe:
 #   reserve_mb: 512
 #   gpu_reserve_mb: {gpu0: 1500}   # e.g. the card that drives a display
 #   any_order: [gpu0]
+
+tts:
+  min_free_vram_mb: 6000             # skip a GPU with less free VRAM (fp32 model: 9000)
+  idle_unload_sec: 300               # free the VRAM after this idle time; 0 = keep loaded
+  # voices:                          # voice described in words, per target language (ja and en are built in)
+  #   en: {voice_caption: "A calm, warm adult male narrator.", style_caption: "Calm, clear narration.", seed: 7}

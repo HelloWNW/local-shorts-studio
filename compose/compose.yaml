@@ -179,6 +179,50 @@ services:
       retries: 3
       start_period: 20s
 
+  # tts service: Irodori-TTS v5 (ja + en narration), http://tts:8093 for the orchestrator. Only on lss-internal.
+  # GPU: like asr, the model runs in a child process pinned by UUID, walking placement.tts, then CPU.
+  # Models: ${LSS_MODELS_DIR}/hf, read-only and offline. Build, model download and numbers: services/tts/README.md.
+  tts:
+    build: { context: .., dockerfile: services/tts/Dockerfile }
+    image: lss-tts:local
+    init: true
+    environment:
+      LSS_CONFIG: /config/config.yaml
+      LSS_TTS_MODEL: ${LSS_TTS_MODEL:-}      # optional override of models.tts
+      LSS_TTS_API_KEY: ${LSS_TTS_API_KEY:-}  # optional bearer token
+      HF_HOME: /models/hf
+      HF_HUB_OFFLINE: "1"
+      HF_MODULES_CACHE: /tmp/hf-modules
+      HOME: /tmp
+      NUMBA_CACHE_DIR: /tmp/numba
+      MPLCONFIGDIR: /tmp/matplotlib
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ${LSS_MODELS_DIR:-../models}:/models:ro
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_TTS_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_TTS_PIDS_LIMIT:-512}
+    mem_limit: ${LSS_TTS_MEM_LIMIT:-12g}
+    cpus: ${LSS_TTS_CPUS:-4}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8093/health', timeout=10)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+
   # GPU broker: the only source of truth for who holds how much VRAM (docs/gpu-broker.md). Services call
   # http://gpu-broker:8098; host tools use gpu-broker-port's loopback port. It only reads nvidia-smi ("utility"), no compute.
   gpu-broker:

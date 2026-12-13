@@ -1,0 +1,5 @@
+# From https://download.pytorch.org/whl/cu126 (sm_60/61 = Pascal; see requirements.txt).
+torch==2.10.0+cu126
+torchaudio==2.10.0+cu126
+torchcodec==0.10.0+cu126
+torchao==0.16.0+cu126

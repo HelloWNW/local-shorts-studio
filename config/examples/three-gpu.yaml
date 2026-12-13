@@ -8,6 +8,7 @@ placement:
   vlm: [gpu1, gpu2, gpu0]
   asr: [gpu2, gpu0, gpu1, cpu]
   reframe: [gpu2, gpu0, gpu1, cpu]   # shares gpu2 with asr
+  tts: [gpu2, gpu1, gpu0, cpu]
 models:
   text_llm: {file: text-llm/model.gguf}
   vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}

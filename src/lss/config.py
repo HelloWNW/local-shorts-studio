@@ -10,8 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lss.gpus import DetectedGpu
 
-TASKS = ("text_llm", "vlm", "asr", "reframe")
-CPU_TASKS = ("asr", "reframe")  # tasks whose placement list may contain "cpu"
+TASKS = ("text_llm", "vlm", "asr", "reframe", "tts")
+CPU_TASKS = ("asr", "reframe", "tts")  # tasks whose placement list may contain "cpu"
+TTS_BASE_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small"  # fp32; what tts runs on CPU
+# int8 weights (bf16 compute, also on Pascal): same ASR error rate as fp32, 5.6 GB peak VRAM instead of 8.9
+DEFAULT_TTS_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only"
 MAX_SLOTS = 3
 STRATA_SLOT = "llm-a"  # the slot compose/strata-text.yaml replaces
 
@@ -26,17 +29,20 @@ class GpuEntry(_Strict):
 
 
 class Placement(_Strict):
-    """Per-task GPU priority lists: first entry is tried first. Only `asr` and `reframe` may fall back to `cpu`."""
+    """Per-task GPU priority lists, first entry tried first. Only `asr`, `reframe` and `tts` may fall back to `cpu`."""
 
     text_llm: list[str] = Field(min_length=1)
     vlm: list[str] = Field(min_length=1)
     asr: list[str] = Field(min_length=1)
     reframe: list[str] = Field(default_factory=list)  # empty: same list as asr (they may share a GPU)
 
+    tts: list[str] = Field(default_factory=list)  # empty: same list as asr
+
     @model_validator(mode="after")
-    def _reframe_follows_asr(self) -> Placement:
+    def _follow_asr(self) -> Placement:
         if not self.reframe:
             self.reframe = list(self.asr)
+        self.tts = self.tts or list(self.asr)
         return self
 
 
@@ -50,6 +56,7 @@ class Models(_Strict):
     vlm: ModelFile | None = None
     asr: str = "large-v3-turbo"  # GPU model (docs/decisions/subtitle-approach.md)
     asr_cpu: str = "small"  # model when ASR falls back to CPU; turbo is 2-5x slower than real time there
+    tts: str = DEFAULT_TTS_CHECKPOINT  # Hugging Face repo[/subfolder]
     combined: bool = False  # one multimodal model serves both text_llm and vlm
 
     @model_validator(mode="after")
@@ -108,6 +115,45 @@ class SlotSettings(_Strict):
     strata_model: str = "qwen4-35b-a3b-compact"  # the one model the Strata server offers, by its own name
 
 
+class TtsVoice(_Strict):
+    """A voice described in words (no reference audio, so no cloning of real people)."""
+
+    voice_caption: str = Field(min_length=1)  # who speaks
+    style_caption: str | None = None  # how it is spoken
+    tag: str | None = None  # delivery tag put before every line, e.g. "[calm, measured narration]"
+    seed: int = Field(default=20251213, ge=0)  # fixed: the same voice and audio on every run
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
+def _default_voices() -> dict[str, TtsVoice]:
+    return {
+        "ja": TtsVoice(
+            voice_caption="落ち着いた、温かみのある大人の男性ナレーターの声。",
+            style_caption="落ち着いた聞き取りやすいナレーション。自然な抑揚で、はっきりと話す。",
+            tag="[calm, engaging narration]",
+        ),
+        "en": TtsVoice(
+            voice_caption="A calm, warm adult male narrator with a clear voice, a native English speaker.",
+            style_caption="Calm, clear narration in English with natural intonation and crisp articulation.",
+            tag="[calm, engaging narration]",
+        ),
+    }
+
+
+class TtsSettings(_Strict):
+    """Narration voice-over (README §7.8). `voices` entries are added to, or replace, the built-in ja and en."""
+
+    url: str = "http://tts:8093"  # env LSS_TTS_URL overrides
+    voices: dict[str, TtsVoice] = Field(default_factory=_default_voices)
+    min_free_vram_mb: int = Field(default=6000, ge=0)  # skip a GPU with less free VRAM (fp32: use 9000)
+    idle_unload_sec: int = Field(default=300, ge=0)  # free the VRAM after this idle time; 0 = keep loaded
+
+    @model_validator(mode="after")
+    def _merge_voices(self) -> TtsSettings:
+        self.voices = _default_voices() | self.voices
+        return self
+
+
 class InputSettings(_Strict):
     cookies_file: str | None = None  # Netscape cookies file for sites that need login (README §7.1)
 
@@ -147,6 +193,7 @@ class Config(_Strict):
     narration: Narration = Narration()
     slots: SlotSettings = SlotSettings()
     broker: BrokerSettings = BrokerSettings()
+    tts: TtsSettings = Field(default_factory=TtsSettings)
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:
@@ -214,6 +261,7 @@ def default_config_for(gpus: list[DetectedGpu]) -> dict:
             "vlm": _rotate(by_mem, 1),
             "asr": _rotate(by_mem, 2) + ["cpu"],
             "reframe": _rotate(by_mem, 2) + ["cpu"],
+            "tts": _rotate(by_mem, 2) + ["cpu"],
         },
         "models": {
             # Pick these from your bench/llm results (see bench/README.md).
