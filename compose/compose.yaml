@@ -37,6 +37,7 @@ services:
       LSS_CONFIG: /config/config.yaml
       HOME: /tmp
       LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}  # empty = take no GPU leases
+      LSS_LLM_TRACE_DIR: ${LSS_LLM_TRACE_DIR:-}  # debugging: e.g. /data/trace records one script's prompts and replies
       LSS_STRATA_API_KEY: ${LSS_STRATA_API_KEY:-}  # only for slots.text_backend: strata
     volumes:
       - ${LSS_DATA_DIR:-../data}:/data
