@@ -24,6 +24,38 @@ services:
           devices:
             - { driver: nvidia, device_ids: ["${GPU_SLOT_A_UUID}"], capabilities: [gpu] }
 
+  # orchestrator service: job queue and stage runner (README §4-§6). URL in, <job>/out/final.mp4 out.
+  # Only on lss-internal: it calls the other services by name and the LLM slots through lss.slots. No GPU, no internet.
+  # Run a job:  docker compose exec orchestrator lss run <url> --lang ja|en
+  # or over HTTP: POST http://orchestrator:8095/jobs {"url", "target_lang"}, then GET /jobs/<id>.
+  # Queue state is SQLite in the jobs folder, so a restart resumes an interrupted job after its last finished stage.
+  orchestrator:
+    build: { context: .., dockerfile: services/orchestrator/Dockerfile }
+    image: lss-orchestrator:local
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      LSS_CONFIG: /config/config.yaml
+      HOME: /tmp
+    volumes:
+      - ${LSS_DATA_DIR:-../data}:/data
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_ORCHESTRATOR_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_ORCHESTRATOR_PIDS_LIMIT:-256}
+    mem_limit: ${LSS_ORCHESTRATOR_MEM_LIMIT:-2g}
+    cpus: ${LSS_ORCHESTRATOR_CPUS:-2}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request as u; assert json.load(u.urlopen('http://localhost:8095/health', timeout=4))['status'] == 'ok'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # Fetch service (issue #21): URL -> ingest bundle in /data/jobs/<job_id>/src/. On lss-internal for the
   # orchestrator (http://fetch:8090) and on lss-egress for the internet. No published ports.
   # yt-dlp is pinned in docker/fetch/requirements.txt; bump it there and `docker compose build fetch`.
