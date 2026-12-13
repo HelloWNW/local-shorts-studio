@@ -43,6 +43,13 @@ def test_ja_breaks_after_punctuation_and_particles():
     assert split_text("ねえ君たち、もう一人座れる場所ある？", RULES["ja"]) == ["ねえ君たち、\nもう一人座れる場所ある？"]
 
 
+def test_ja_no_short_clause_dangles_at_a_line_end():
+    cues = split_text("ねえみんな、もう一人座れる？ここちょうどいいね で、どこ出身？", RULES["ja"])
+    lines = [x for c in cues for x in c.split("\n")]
+    assert "".join(lines).replace(" ", "") == "ねえみんな、もう一人座れる？ここちょうどいいねで、どこ出身？"
+    assert not any(x.endswith("で、") for x in lines)
+
+
 def test_ja_keeps_latin_words_whole():
     text = " ".join(split_text("昨日の夜にMicrosoftの人たちと会った話をします", RULES["ja"])).replace("\n", " ")
     assert "Microsoft" in text

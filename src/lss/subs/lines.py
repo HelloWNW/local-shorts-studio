@@ -55,7 +55,8 @@ def ja_penalty(text: str, i: int) -> float:
     if a in FINAL:
         return 0.0
     if a in CLAUSE:
-        return 0.5
+        start = max((text.rfind(c, 0, i - 1) for c in (FINAL | CLAUSE | {" "})), default=-1) + 1
+        return 12.0 if i - 1 - start <= 2 else 0.5  # "で、" belongs to what follows
     if b in NO_LINE_END:
         return 2.0
     ka, kb = _kind(a), _kind(b)
