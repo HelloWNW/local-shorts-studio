@@ -8,6 +8,7 @@ last one writes one line per free slot, the captions, sound effects, titles and 
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,7 +27,7 @@ from lss.brain.job import (
     top_comments,
     write_json,
 )
-from lss.brain.lang import budget, language, narration_captions, rate, units, wrong_language
+from lss.brain.lang import budget, foreign_bits, language, narration_captions, rate, units, wrong_language
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings
 from lss.config import Narration
 from lss.slots.client import user_message
@@ -198,7 +199,7 @@ def _write_prompt(material: str, plan: dict, slots: list[Span], clip: float, cod
         voice = f"""- lines: what our voice says, one line per slot.
 {rows}
   {amount}
-  Each line must match what is on screen at that time. Stay under the limit: longer lines get cut.
+  Each line must match what is on screen at that time. Use 60 to 100% of the limit; longer lines get cut.
   kind: intro (hook), comment (reaction), critique (opinion or verdict), outro (closing remark)."""
     else:
         voice = "- lines: empty list (this short has no voice-over)."
@@ -219,7 +220,8 @@ Return:
 {voice}
 - captions: {extra} short on-screen texts (no voice), at most {lang.caption} characters each, at the moment they fit.
   start and end are seconds between 0 and {clip:.1f}, 1 to 3 seconds long. They must not repeat the lines or the speech.
-  kind: inner_voice (what a person or animal thinks, or an action in asterisks like *calculating*; speaker = its label),
+  kind: inner_voice (what a person or animal thinks or does, like "calculating..."; speaker = its label, and the text
+  must not repeat the label or use quotation marks),
   emphasis (one or two words at the punch moment), reaction (a viewer-style remark; may paraphrase a comment).
   speaker: one of {", ".join(plan["characters"]) or "none"}; empty string for emphasis and reaction.
 - sfx: 2 to {MAX_SFX} sound effects at the exact moment something happens (time_sec between 0 and {clip:.1f}).
@@ -248,6 +250,13 @@ def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str]) 
 # ---------- post-processing ----------
 
 
+def _bare(text: str, speaker: str) -> str:
+    """The thought alone: without a leading speaker name, quotation marks or asterisks."""
+    if speaker:
+        text = re.sub(rf"^{re.escape(speaker)}\s*[:：]?\s*(?=[「『\"“*])|^{re.escape(speaker)}\s*[:：]\s*", "", text)
+    return text.strip(' 「」『』"“”*＊')
+
+
 def tidy_captions(raw: list[dict], clip: float) -> list[dict]:
     """Captions inside the clip, long enough to read, one at a time."""
     out: list[dict] = []
@@ -260,6 +269,11 @@ def tidy_captions(raw: list[dict], clip: float) -> list[dict]:
         if not text or end - start < MIN_CAPTION_SEC * 0.6:
             continue
         speaker = clean(c["speaker"], 20) if c["kind"] == "inner_voice" else ""
+        if c["kind"] in ("inner_voice", "emphasis"):  # the style shows these as *...*
+            text = _bare(text, speaker)
+            if not text:
+                continue
+            text = f"*{text}*"
         out.append({"start": round(start, 3), "end": round(end, 3), "text": text, "kind": c["kind"],
                     "speaker": speaker or None})  # fmt: skip
     return out
@@ -454,7 +468,12 @@ def write_script(
 
     def advise(d: dict) -> list[str]:
         long = [d[k] for k in ("hook_title_1", "hook_title_2") if len(d[k]) > info.title_line * 1.25]
-        return [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
+        problems = [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
+        texts = [x["text"] for x in d["lines"] + d["captions"]]
+        texts += [d["hook_title_1"], d["hook_title_2"], d["title"], d["description"]]
+        if bits := foreign_bits(texts, lang):
+            problems.append(f"not natural {info.name}, rewrite without: {', '.join(bits[:8])}")
+        return problems
 
     prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level)
     reply = ask(

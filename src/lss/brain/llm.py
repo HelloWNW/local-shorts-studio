@@ -94,7 +94,7 @@ def ask(
     advise: Check | None = None,
     max_tokens: int = 1024,
     temperature: float = 0.3,
-    retry_wait: float = 2.0,
+    retry_wait: float = 10.0,
 ) -> Reply:
     """Ask the slot serving `task` for JSON matching `schema`.
 

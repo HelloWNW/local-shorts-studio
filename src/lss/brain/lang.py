@@ -25,7 +25,9 @@ class Language:
 LANGUAGES: dict[str, Language] = {
     "ja": Language(
         "Japanese", "Jpan", "chars", 7.5, 13, 16, 8,
-        "casual spoken Japanese of a popular Shorts narrator (short sentences, plain form or light です/ます)",
+        "casual spoken Japanese of a popular Shorts narrator (short sentences, plain form or light です/ます). "
+        "Write only Japanese kana and Japanese kanji: never simplified Chinese characters or English words "
+        "(開封, not 开箱)",
     ),
     "en": Language(
         "English", "Latn", "words", 2.5, 24, 30, 4,
@@ -66,6 +68,16 @@ def wrong_language(texts: Sequence[str], code: str) -> bool:
     want = language(code).script
     # Kanji-only text is valid Japanese; detect_script calls it Hani.
     return found is not None and found != want and not (want == "Jpan" and found == "Hani")
+
+
+def foreign_bits(texts: Sequence[str], code: str) -> list[str]:
+    """Things a native reader would stumble over in Japanese: characters outside the Japanese character set (such as
+    simplified Chinese) and English words. Capitalised names and abbreviations are left alone."""
+    if code != "ja":
+        return []
+    joined = " ".join(texts)
+    bad = [ch for ch in joined if "一" <= ch <= "鿿" and not ch.encode("cp932", "ignore")]
+    return [*dict.fromkeys(bad), *dict.fromkeys(re.findall(r"(?<![A-Za-z])[a-z]{4,}(?![A-Za-z])", joined))]
 
 
 def _phrases(text: str) -> list[str]:
