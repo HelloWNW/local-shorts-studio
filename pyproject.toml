@@ -25,6 +25,11 @@ asr = [
   "faster-whisper>=1.1",
   "av<19",  # PyAV 19 dropped an argument faster-whisper 1.2 passes when decoding
 ]
+reframe = [
+  "mediapipe==0.10.21",        # last line with mp.solutions, which OpenShorts uses
+  "scenedetect>=0.7,<0.8",
+  "transnetv2-pytorch>=1.0.5",  # weights are inside the package; pulls in torch
+]
 sessions = [
   "cryptography>=43",  # session store encryption (X25519 sealed box)
   "aiohttp>=3.11",     # session-login controller

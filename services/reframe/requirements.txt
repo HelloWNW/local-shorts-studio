@@ -1,0 +1,38 @@
+# reframe image lock (issue #7), installed with --no-deps. torch and numpy are installed first by the Dockerfile.
+# Left out on purpose: jax, jaxlib, scipy, opt-einsum, ml-dtypes, sentencepiece (mediapipe lists them, but only its
+# LLM/model-conversion tools import them) and opencv-contrib-python / opencv-python (headless build instead).
+mediapipe==0.10.21
+transnetv2-pytorch==1.0.5
+scenedetect==0.7
+opencv-python-headless==4.11.0.86
+# mediapipe
+absl-py==2.5.1
+attrs==26.1.0
+cffi==2.1.1
+flatbuffers==26.12.11
+matplotlib==3.11.2
+contourpy==1.3.3
+cycler==0.12.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+packaging==26.4
+pillow==13.0.0
+protobuf==4.25.9
+pycparser==3.12
+pyparsing==3.3.3
+python-dateutil==4.0.0
+tzdata==2026.6
+sounddevice==0.5.6
+# scenedetect, transnetv2-pytorch
+click==8.5.1
+ffmpeg-python==0.2.0
+future==1.0.0
+pandas==3.0.6
+platformdirs==4.14.10
+tqdm==4.70.1
+# lss
+annotated-types==0.8.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+pyyaml==6.0.4
+typing-inspection==0.4.5

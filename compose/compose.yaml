@@ -108,6 +108,49 @@ services:
       retries: 3
       start_period: 20s
 
+  # reframe service (issue #7): <job>/src/video.* + a time range -> <job>/reframe/{clip.mp4, reframe.json}, 9:16.
+  # Only on lss-internal (no internet): the orchestrator calls http://reframe:8092. GPU handling is the same as asr:
+  # every GPU is visible, each attempt is pinned to one by UUID, walking placement.reframe, then CPU; it may share a
+  # card with asr. Without an NVIDIA GPU add compose/reframe-cpu.yaml. Details: services/reframe/README.md.
+  reframe:
+    build:
+      context: ..
+      dockerfile: services/reframe/Dockerfile
+      args:
+        TORCH_VARIANT: ${LSS_REFRAME_TORCH:-cu126}  # cu126 (GPU, Pascal included) | cpu
+        WITH_YOLO: ${LSS_REFRAME_WITH_YOLO:-0}      # 1 adds ultralytics (AGPL-3.0); also needs reframe.yolo: true
+    image: lss-reframe:local
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      LSS_CONFIG: /config/config.yaml
+      HOME: /tmp
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video  # video = NVDEC/NVENC
+    volumes:
+      - ${LSS_DATA_DIR:-../data}:/data  # job bundles: reads <job>/src, writes <job>/reframe
+      - ${LSS_MODELS_DIR:-../models}:/models:ro  # only for the optional YOLO weights
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_REFRAME_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_REFRAME_PIDS_LIMIT:-512}
+    mem_limit: ${LSS_REFRAME_MEM_LIMIT:-6g}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu, video] }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8092/health', timeout=25)"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+
 networks:
   lss-internal:
     internal: true

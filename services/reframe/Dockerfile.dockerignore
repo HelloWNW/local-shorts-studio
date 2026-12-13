@@ -1,0 +1,9 @@
+# Build context for services/reframe/Dockerfile is the repo root; send only what the image needs.
+*
+!pyproject.toml
+!README.md
+!src/
+!third_party/openshorts/
+!services/reframe/requirements.txt
+!services/reframe/requirements-yolo.txt
+**/__pycache__
