@@ -1,0 +1,65 @@
+name: session-login
+
+# Builds the session-login images, proves the isolation controls on Docker, and scans the images.
+# docs/security/session-login.md section 4.2.
+on:
+  pull_request:
+    paths:
+      - "services/session-login/**"
+      - "compose/session-login.yaml"
+      - "src/lss/sessions/**"
+      - "tests/test_session_login_isolation.py"
+      - "tests/fixtures/session-login-isolation.yaml"
+      - ".github/workflows/session-login.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/session-login/**"
+      - "compose/session-login.yaml"
+      - "src/lss/sessions/**"
+  schedule:
+    - cron: "17 4 * * 1"  # weekly rescan: Chromium gets security fixes often
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install package
+        run: pip install -e '.[dev]'
+
+      # Ubuntu 23.10+ restricts unprivileged user namespaces through AppArmor; Chromium's sandbox needs them
+      # (docs/security/session-login.md section 3.1).
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Build images
+        run: docker compose -f compose/session-login.yaml build
+
+      - name: Isolation checks
+        run: LSS_DOCKER_TESTS=1 pytest -m integration tests/test_session_login_isolation.py -v -rA
+
+      - name: Scan session-login image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: lss/session-login:local
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Scan egress-proxy image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: lss/session-egress:local
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

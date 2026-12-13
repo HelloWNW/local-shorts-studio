@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Session login</title>
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="row">
+    <button id="start" class="primary">Start browser</button>
+    <button id="stop" class="danger" disabled>Stop and wipe</button>
+    <span id="timer" class="muted"></span>
+  </div>
+  <div class="row" id="platforms"></div>
+  <p id="msg" role="status" aria-live="polite"></p>
+</header>
+<main>
+  <iframe id="screen" title="Remote browser" hidden></iframe>
+  <section id="idle" class="card">
+    <p>The browser is stopped. Tap <b>Start browser</b>, then <b>Open … login</b>, log in normally, and tap <b>Save … session</b>.</p>
+    <p class="muted">Only that platform's cookies are saved, encrypted. The browser profile is wiped on stop, after 10 minutes without touches, and after 30 minutes.</p>
+    <details>
+      <summary>From a computer: upload cookies.txt</summary>
+      <p class="muted">Netscape format, up to 256 KiB. Only the chosen platform's cookies are kept.</p>
+      <div class="row">
+        <select id="up-platform"></select>
+        <input id="up-file" type="file" accept=".txt,text/plain">
+        <button id="up-send">Upload</button>
+      </div>
+    </details>
+  </section>
+</main>
+</body>
+</html>

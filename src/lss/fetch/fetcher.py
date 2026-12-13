@@ -131,7 +131,12 @@ def _default_factory() -> YdlFactory:
     return yt_dlp.YoutubeDL
 
 
-def _base_params(limits: FetchLimits, cookies_file: str | Path | None, logger: _Logger) -> dict:
+def _base_params(
+    limits: FetchLimits,
+    cookies_file: str | Path | None,
+    logger: _Logger,
+    allowed_extractors: list[str] | None = None,
+) -> dict:
     fmt, sort = format_selector(limits.max_short_side)
     params: dict[str, Any] = {
         "quiet": True,
@@ -144,6 +149,8 @@ def _base_params(limits: FetchLimits, cookies_file: str | Path | None, logger: _
         "retries": 3,
         "logger": logger,
     }
+    if allowed_extractors:
+        params["allowed_extractors"] = list(allowed_extractors)
     if cookies_file is not None:
         p = Path(cookies_file)
         if not p.is_file():
@@ -215,11 +222,12 @@ def probe(
     cookies_file: str | Path | None = None,
     ydl_factory: YdlFactory | None = None,
     warnings: list[str] | None = None,
+    allowed_extractors: list[str] | None = None,
 ) -> Metadata:
     """Metadata only (no download). The capped format is resolved too, so filesize reflects what would download."""
     limits = limits or FetchLimits()
     logger = _Logger()
-    params = {**_base_params(limits, cookies_file, logger), "skip_download": True}
+    params = {**_base_params(limits, cookies_file, logger, allowed_extractors), "skip_download": True}
     factory = ydl_factory or _default_factory()
     try:
         with factory(params) as ydl:
@@ -287,8 +295,11 @@ def _size_guard(cap: int) -> Callable[[dict], None]:
     return hook
 
 
+VIDEO_STEM = "video"  # <job>/src/video.<ext> (issue #21 bundle layout)
+
+
 def _cleanup(src: Path) -> None:
-    for p in src.glob("source.*"):
+    for p in src.glob(f"{VIDEO_STEM}.*"):
         p.unlink(missing_ok=True)
 
 
@@ -299,20 +310,28 @@ def download(
     limits: FetchLimits | None = None,
     cookies_file: str | Path | None = None,
     ydl_factory: YdlFactory | None = None,
+    allowed_extractors: list[str] | None = None,
 ) -> FetchResult:
-    """Probe, preflight, then download the capped format to <job_dir>/src/source.<ext>."""
+    """Probe, preflight, then download the capped format to <job_dir>/src/video.<ext>."""
     limits = limits or FetchLimits()
     factory = ydl_factory or _default_factory()
     warnings: list[str] = []
-    meta = probe(url, limits=limits, cookies_file=cookies_file, ydl_factory=factory, warnings=warnings)
+    meta = probe(
+        url,
+        limits=limits,
+        cookies_file=cookies_file,
+        ydl_factory=factory,
+        warnings=warnings,
+        allowed_extractors=allowed_extractors,
+    )
     warnings += preflight(meta, limits, job_dir)
 
     src = Path(job_dir) / "src"
     src.mkdir(parents=True, exist_ok=True)
     logger = _Logger()
     params = {
-        **_base_params(limits, cookies_file, logger),
-        "outtmpl": {"default": str(src / "source.%(ext)s")},
+        **_base_params(limits, cookies_file, logger, allowed_extractors),
+        "outtmpl": {"default": str(src / f"{VIDEO_STEM}.%(ext)s")},
         "max_filesize": limits.max_filesize_bytes,
         "merge_output_format": "mp4",
         "progress_hooks": [_size_guard(limits.max_filesize_bytes)],
@@ -330,7 +349,7 @@ def download(
         if d.get("filepath") and Path(d["filepath"]).is_file():
             path = Path(d["filepath"])
     if path is None:
-        found = sorted(p for p in src.glob("source.*") if not p.name.endswith((".part", ".ytdl")))
+        found = sorted(p for p in src.glob(f"{VIDEO_STEM}.*") if not p.name.endswith((".part", ".ytdl")))
         path = found[0] if found else None
     if path is None:
         # yt-dlp skips (without raising) a format whose announced size exceeds max_filesize.

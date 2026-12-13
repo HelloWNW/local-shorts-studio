@@ -40,11 +40,16 @@ def decode_audio(path: str) -> Any:
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
-def _vad(audio: Any) -> list[tuple[float, float]]:
+def _vad(audio: Any, **options: Any) -> list[tuple[float, float]]:
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-    chunks = get_speech_timestamps(audio, VadOptions())
+    chunks = get_speech_timestamps(audio, VadOptions(**options))
     return [(c["start"] / SAMPLE_RATE, c["end"] / SAMPLE_RATE) for c in chunks]
+
+
+def _pauses(audio: Any) -> list[tuple[float, float]]:
+    """Fine VAD that keeps short silences (the default merges pauses under 2 s and pads speech by 0.4 s)."""
+    return _vad(audio, min_silence_duration_ms=150, speech_pad_ms=30)
 
 
 def _loader(model: str, device: str, compute_types: list[str], used: dict) -> Any:
@@ -79,8 +84,12 @@ def run_request(req: dict) -> dict:
         audio,
         load_model=_loader(req["model"], req["device"], list(req["compute_types"]), used),
         vad=_vad,
+        pauses=_pauses,
         language=req.get("language"),
         min_speech_ratio=req.get("min_speech_ratio", DEFAULT_MIN_SPEECH_RATIO),
+        hints=req.get("hints"),
+        twin_default=req.get("twin_default"),
+        platform_tracks=req.get("platform_tracks"),
     )
     out["compute_type"] = used["compute_type"]
     out["timings"] = {"decode_sec": decode_sec, **out["timings"]}

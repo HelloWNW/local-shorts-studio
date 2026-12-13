@@ -1,0 +1,6 @@
+# Build context is the repo root; send only what the image needs.
+*
+!src/lss/__init__.py
+!src/lss/sessions/
+!services/session-login/
+**/__pycache__

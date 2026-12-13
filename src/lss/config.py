@@ -39,7 +39,8 @@ class ModelFile(_Strict):
 class Models(_Strict):
     text_llm: ModelFile
     vlm: ModelFile | None = None
-    asr: str = "large-v3-turbo"
+    asr: str = "large-v3-turbo"  # GPU model (docs/decisions/subtitle-approach.md)
+    asr_cpu: str = "small"  # model when ASR falls back to CPU; turbo is 2-5x slower than real time there
     combined: bool = False  # one multimodal model serves both text_llm and vlm
 
     @model_validator(mode="after")
@@ -67,8 +68,28 @@ class Limits(_Strict):
     disk_reserve_mb: int = Field(default=2048, ge=0)
 
 
+class AsrSettings(_Strict):
+    """asr service policy (docs/decisions/subtitle-approach.md)."""
+
+    platform_subtitles: Literal["prefer_manual", "never"] = "prefer_manual"
+    hi_ur_default: Literal["hi", "ur"] | None = "ur"  # Hindi/Urdu tie-breaker when no title/track hint exists
+
+
 class InputSettings(_Strict):
     cookies_file: str | None = None  # Netscape cookies file for sites that need login (README §7.1)
+
+
+class FetchComments(_Strict):
+    """Comment tree kept in the ingest bundle: `top` top-level comments, replies `depth` levels deep."""
+
+    top: int = Field(default=20, ge=0)  # 0 = no comments
+    depth: int = Field(default=2, ge=0)  # 0 = top-level only, 1 = plus direct replies, ...
+    max_replies: int | None = Field(default=10, ge=0)  # per comment; None = no cap
+
+
+class FetchSettings(_Strict):
+    comments: FetchComments = FetchComments()
+    subtitle_langs: list[str] = Field(default_factory=lambda: ["ja", "en"])  # besides the source language
 
 
 class Config(_Strict):
@@ -79,6 +100,8 @@ class Config(_Strict):
     max_concurrent_jobs: int = Field(default=1, ge=1)
     limits: Limits = Limits()
     input: InputSettings = InputSettings()
+    fetch: FetchSettings = FetchSettings()
+    asr: AsrSettings = AsrSettings()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:
@@ -135,6 +158,7 @@ def default_config_for(gpus: list[DetectedGpu]) -> dict:
             "text_llm": {"file": "text-llm/model.gguf"},
             "vlm": {"file": "vlm/model.gguf", "mmproj": "vlm/mmproj.gguf"},
             "asr": "large-v3-turbo",
+            "asr_cpu": "small",
         },
         "translate": {"backend": "deepl"},
         "max_concurrent_jobs": 1,

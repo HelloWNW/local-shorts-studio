@@ -1,0 +1,9 @@
+# asr service image pins (issue #23). faster-whisper on CTranslate2; CUDA 12 + cuDNN 9 come from the base image.
+# These versions ran int8 on a GTX 1080 Ti (Pascal) in the step-1 GPU trial.
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+# PyAV 19 removed an argument faster_whisper.decode_audio passes; the worker decodes itself, but keep PyAV < 19.
+av==18.1.1
+huggingface-hub==2.7.0
+tokenizers==0.23.3
+onnxruntime==1.23.2

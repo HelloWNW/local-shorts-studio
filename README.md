@@ -17,6 +17,90 @@ An MCP server that takes a video URL and produces a short-form vertical video wi
 
 ---
 
+## Containers at a glance
+
+With three GPUs (the default placement from `lss init`; GPU 1 = the card with the most VRAM). With one GPU, every GPU task shares GPU 1 in turn. Solid boxes are in the repo; dashed boxes are planned.
+
+```mermaid
+flowchart LR
+  client(["AI client"])
+  phone(["Owner's phone"])
+  sites(["Video sites<br/>YouTube, TikTok, Instagram, X"])
+  deepl(["DeepL API"])
+  youtube(["YouTube<br/>private upload"])
+
+  subgraph g1["GPU 1"]
+    llma["llm-a<br/>text LLM"]
+  end
+  subgraph g2["GPU 2"]
+    llmb["llm-b<br/>vision LLM"]
+  end
+  subgraph g3["GPU 3"]
+    llmc["llm-c<br/>optional extra LLM slot"]
+    asr["asr<br/>speech to text"]
+  end
+  subgraph nogpu["No GPU (CPU)"]
+    cloudflared["cloudflared<br/>MCP tunnel"]
+    gateway["mcp-gateway<br/>MCP endpoint"]
+    orchestrator["orchestrator<br/>job queue, render"]
+    fetch["fetch<br/>download bundle"]
+    reframe["reframe<br/>face tracking, 9:16"]
+    translate["translate<br/>DeepL client"]
+    tts["tts<br/>VOICEVOX"]
+    uploader["uploader<br/>YouTube"]
+    cflogin["cloudflared-login<br/>login tunnel"]
+    sessionlogin["session-login<br/>remote browser login"]
+    egressproxy["egress-proxy<br/>allowlist proxy"]
+    sessioncheck["session-check<br/>session health"]
+    store[("encrypted<br/>session store")]
+  end
+
+  client -- "MCP call: URL + options" --> cloudflared
+  cloudflared -- "forwards request" --> gateway
+  gateway -- "starts job, returns link" --> orchestrator
+  orchestrator -- "get video, subtitles, comments" --> fetch
+  fetch -- "download" --> sites
+  orchestrator -- "transcribe audio" --> asr
+  orchestrator -- "highlight, translate, narration script" --> llma
+  orchestrator -- "describe frames" --> llmb
+  orchestrator -. "extra capacity" .-> llmc
+  orchestrator -- "cut + reframe to 9:16" --> reframe
+  orchestrator -- "translate to Japanese" --> translate
+  translate -- "API call" --> deepl
+  orchestrator -- "narration audio" --> tts
+  orchestrator -- "upload finished short" --> uploader
+  uploader -- "private video" --> youtube
+
+  phone -- "owner logs in to X / TikTok / Instagram" --> cflogin
+  cflogin -- "forwards" --> sessionlogin
+  sessionlogin -- "browser traffic" --> egressproxy
+  egressproxy -- "allowlisted login sites only" --> sites
+  sessionlogin -- "saves cookies, encrypted" --> store
+  store -. "read-only, for comments" .-> fetch
+  sessioncheck -- "checks sessions still valid" --> store
+
+  classDef planned stroke-dasharray: 5 5
+  class cloudflared,gateway,orchestrator,reframe,translate,tts,uploader planned
+```
+
+| Container | GPU | Status |
+|---|---|---|
+| `llm-a` | GPU 1 | in repo |
+| `llm-b` | GPU 2 | in repo |
+| `llm-c` | GPU 3 (optional extra slot) | in repo |
+| `asr` | GPU 3, else the next free GPU, else CPU | in repo |
+| `fetch` | none | in repo |
+| `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
+| `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
+
+`translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
+
+Full network map: [§4.1 Container service map](#container-service-map).
+
+GPU scheduling for 1, 2 or 3 GPUs (Gantt charts for a 3-video queue, idle time, where the voice-over runs): [docs/pipeline/](docs/pipeline/README.md).
+
+---
+
 ## Table of contents
 
 1. [Goals and constraints](#1-goals-and-constraints)
@@ -254,7 +338,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,fetch,translate,uploader,gateway,orch,reframe,asr,tts planned
+  class cloudflared,translate,uploader,gateway,orch,reframe,asr,tts planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -262,8 +346,9 @@ flowchart LR
 | `llm-a` | `compose/compose.yaml` | `lss-internal` | `GPU_SLOT_A_UUID` | in repo |
 | `llm-b` | `compose/gpu2.yaml` | `lss-internal` | `GPU_SLOT_B_UUID` | in repo |
 | `llm-c` | `compose/gpu3.yaml` | `lss-internal` | `GPU_SLOT_C_UUID` | in repo |
-| `asr` | — | `lss-internal` | first free GPU in `placement.asr`, else CPU | code in `src/lss/asr/` (runs as a CLI for now), container planned |
-| `fetch` | — | egress | — | in progress (#4) |
+| `asr` | `compose/compose.yaml` | `lss-internal` | first free GPU in `placement.asr`, else CPU | in repo (`services/asr/`, `compose/compose.yaml`) |
+| `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
+| `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
 | `mcp-gateway`, `orchestrator`, `reframe`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
@@ -478,6 +563,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 
 - Cookies (when needed) come from a file mounted read-only into `fetch`. Use a throwaway account where possible.
 - Unsupported or failing URLs fail in **preflight** with a clear `non_retryable_input` reason.
+- **Ingest bundle:** `lss fetch <url>` / `POST /fetch` writes `src/video.<ext>`, `src/subtitles/`, `src/meta.json` and `src/comments.json` (top-X comments, replies Y levels deep). Missing parts are reported with a reason in `meta.json` and the job still succeeds.
 - **Phase 2 results (2026-12-11):** all five platforms work for public posts without cookies; Instagram gives no duration or size up front. Per-URL table and findings: [`docs/fetch-platforms.md`](docs/fetch-platforms.md).
 - **Comments on X and TikTok (#22):** yt-dlp extracts none for either. Decided: TikTok via Evil0ctal/Douyin_TikTok_Download_API (self-hosted sidecar, imported cookies; fallback TikTok-Api), X via twscrape with a logged-in account's cookies. Details and owner decisions: [`docs/research/comments-x-tiktok.md`](docs/research/comments-x-tiktok.md).
 
@@ -490,7 +576,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 ### 7.3 Download
 
 - Capped format, e.g. `-f "bv*[height<=1080]+ba/b[height<=1080]"`, plus `--max-filesize`.
-- `fetch` image rebuilt frequently (or `pip install -U yt-dlp` at container start).
+- `fetch` image rebuilt frequently: yt-dlp is pinned in `docker/fetch/requirements.txt`; bump it and `docker compose build fetch`.
 
 ### 7.4 ASR: any language
 
@@ -500,6 +586,7 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 - Output: SRT, word timestamps, detected language + confidence. A low-confidence result adds a warning.
 - **No-speech detection:** if speech coverage < `min_speech_ratio` (e.g. 10%), mark the job `speechless` (§7.5).
 - CLI: `lss asr <audio-or-video> [--device cpu|gpuN] [--model …] [--language …]` writes `<name>.srt` and `<name>.asr.json` (device, compute type, language + confidence, speech ratio, per-step timings, attempts). Each device runs in its own worker process with `CUDA_VISIBLE_DEVICES=<UUID>`; on failure the next entry in `placement.asr` is tried, then CPU. Needs the `asr` extra.
+- Service: the `asr` container (`services/asr/`, `http://asr:8091` on `lss-internal`): `POST /transcribe {job_id}` writes `<job>/asr/source.srt`, `source.vtt` and `transcript.json` (words, sentences for translation, cues). Uploaded platform subtitles in the spoken language are used when they pass quality checks; mixed-language audio is split per language. Decision and trial numbers: [docs/decisions/subtitle-approach.md](docs/decisions/subtitle-approach.md).
 
 ### 7.5 Highlight selection
 
@@ -682,6 +769,9 @@ defaults:
   captions: { style: standard, position: auto, max_chars_per_line: 16, max_lines: 2 }
   narration: { enabled: true, voice: "<speaker>", speed: 1.1, scene_description: true }
   sfx: { enabled: true, max: 4, min_gap_sec: 3 }
+fetch:
+  comments: { top: 20, depth: 2, max_replies: 10 }   # per request: --comments-top / --comments-depth
+  subtitle_langs: [ja, en]   # besides the source language
 translate:
   backend: deepl       # deepl (API key via secret DEEPL_API_KEY) | local_llm
   pivot: none          # local_llm only: none | en

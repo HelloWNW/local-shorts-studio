@@ -344,7 +344,7 @@ def test_download_aborts_when_stream_exceeds_cap(tmp_path):
     with pytest.raises(FetchError) as e:
         download("https://u", tmp_path / "job", limits=limits, ydl_factory=factory(info=info, payload=b"x" * (2 * MB)))
     assert e.value.code == "too_large"
-    assert not any((tmp_path / "job" / "src").glob("source.*"))
+    assert not any((tmp_path / "job" / "src").glob("video.*"))
 
 
 def test_download_missing_output_is_error(tmp_path):
@@ -377,7 +377,9 @@ def test_cli_meta_only_prints_json(fake_cli_ydl, capsys):
 def test_cli_download(fake_cli_ydl, tmp_path, capsys):
     assert main(["fetch", "https://u", "--job-dir", str(tmp_path / "j")]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["path"].endswith("source.mp4")
+    assert out["job_id"] == "j"
+    assert out["manifest"]["video"] == "video.mp4"
+    assert (tmp_path / "j" / "src" / "meta.json").exists()
 
 
 def test_cli_error_exit_codes(fake_cli_ydl, capsys):

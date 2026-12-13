@@ -61,11 +61,12 @@ def test_engine_speechless_skips_model_load():
 
 def test_engine_detects_language_on_speech_only_windows():
     model = FakeModel()
-    # 100 s of audio, 70 s of speech -> 3 windows cut from speech-only audio (2 full + 10 s tail)
+    # 100 s of audio, 70 s of speech -> language ID on chunks of up to 10 s of speech-only audio, in time order:
+    # 0-10, 10-20, 20-30, 30-40 | 60-70, 70-80, 80-90 (the silence 40-60 is never sent)
     out = transcribe_audio(
         audio_of(100), load_model=lambda: model, vad=lambda a: [(0, 40), (60, 90)], min_speech_ratio=0.10
     )
-    assert model.detect_calls == [30 * SR, 30 * SR, 10 * SR]
+    assert model.detect_calls == [10 * SR] * 7
     assert out["language"] == "en" and out["language_confidence"] == pytest.approx(0.9)
     assert out["speechless"] is False and out["speech_ratio"] == pytest.approx(0.7)
     assert model.transcribe_calls[0]["language"] == "en"

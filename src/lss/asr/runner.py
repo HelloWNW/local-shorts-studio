@@ -45,6 +45,14 @@ class AsrResult:
     warnings: list[str]
     timings: dict[str, float]
     attempts: list[dict] = field(default_factory=list)
+    # Fields added for the asr service (docs/decisions/subtitle-approach.md, "Output formats").
+    language_windows: list[dict] = field(default_factory=list)
+    language_runs: list[dict] = field(default_factory=list)
+    source: str = "asr"  # asr | platform_manual | platform_auto
+    platform_track: str | None = None
+    words: list[dict] | None = field(default_factory=list)  # None for platform tracks (cue timing only)
+    sentences: list[dict] = field(default_factory=list)
+    cues: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -81,6 +89,10 @@ def run_asr(
     model: str,
     language: str | None = None,
     min_speech_ratio: float = DEFAULT_MIN_SPEECH_RATIO,
+    cpu_model: str | None = None,
+    hints: dict | None = None,
+    twin_default: str | None = None,
+    platform_tracks: list[dict] | None = None,
     work_dir: str | Path | None = None,
     spawn: Spawn = spawn_worker,
     env: Mapping[str, str] | None = None,
@@ -92,13 +104,17 @@ def run_asr(
     attempts: list[dict] = []
     t_all = time.monotonic()
     for cand in candidates:
+        used_model = cpu_model if cand.kind == "cpu" and cpu_model else model  # CPU gets a smaller model
         request = {
             "input": str(input_path),
-            "model": model,
+            "model": used_model,
             "device": cand.kind,
             "compute_types": list(cand.compute_types),
             "language": language,
             "min_speech_ratio": min_speech_ratio,
+            "hints": hints,
+            "twin_default": twin_default,
+            "platform_tracks": platform_tracks,
         }
         t = time.monotonic()
         try:
@@ -111,7 +127,7 @@ def run_asr(
         timings["total_sec"] = _since(t_all)
         return AsrResult(
             input=str(input_path),
-            model=model,
+            model=used_model,
             device=cand.name,
             device_uuid=cand.uuid,
             timings=timings,

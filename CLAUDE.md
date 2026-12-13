@@ -20,8 +20,13 @@ docker compose up -d                       # Start one llama.cpp slot (llm-a, ll
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
+docker compose up -d asr                   # ASR service on lss-internal (:8091); models in ./models/hf, see services/asr/README.md
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
-.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits; drop --meta-only to download to <job-dir>/src/
+.venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
+.venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
+docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
+docker compose -f compose/session-login.yaml --profile local up -d --build   # session-login on 127.0.0.1:8090 (LSS_LOGIN_AUTH=token)
+LSS_DOCKER_TESTS=1 .venv/bin/pytest -m integration                         # Docker isolation checks for session-login
 ```
 
 On macOS, if `lss` can't be imported from the venv, run `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`.
@@ -62,11 +67,22 @@ src/lss/
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
-compose/                   compose.yaml (llm-a) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays
+compose/                   compose.yaml (llm-a, asr) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
+                           asr-cpu.yaml (asr without a GPU)
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
-                           (VAD -> language -> transcript), worker.py (child process), runner.py (fallback)
-  fetch/                   yt-dlp probe, preflight limits + disk guard, capped download, error codes
+                           (VAD -> language runs -> transcript), worker.py (child process), runner.py (fallback),
+                           segment.py (sentences + cues), subs.py (VTT, SRT/VTT parsing), platform.py (uploaded
+                           subtitle checks), service.py (HTTP API: POST /transcribe, GET /health)
+  fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
+                           bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
+                           comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
+                           sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
+  sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
+                           cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
+services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
+services/asr/              asr image (CUDA 12 + cuDNN 9, Python 3.12), pinned requirements, README
 config/                    example configs (single GPU, three GPUs)
 tests/                     pytest suite
 bench/
@@ -87,6 +103,7 @@ The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp co
 - `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
 - `docs/fetch-platforms.md`: Phase 2 per-platform fetch results (works / needs cookies / fails)
 - `docs/research/comments-x-tiktok.md`: how to get X and TikTok comments with reply trees (#22)
+- `docs/security/session-login.md`: remote-browser login (#26): threat model, isolation controls, checks, Cloudflare Access setup
 - `bench/README.md`: how to run both benchmarks, env vars, metric meanings
 - `bench/llm/bench.py`: task benchmark and checks
 - `bench/gpu/gpu_stress.py`: single-GPU stability test
@@ -113,7 +130,9 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `YOUTUBE_CLIENT_SECRET` | when built | Google OAuth client secret |
 | `YOUTUBE_REFRESH_TOKEN` | when built | OAuth refresh token, encrypted at rest |
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
-| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` |
+| `SESSION_PUBLIC_KEY` / `SESSION_ENCRYPTION_KEY` | for session-login | Sealed-box key pair from `lss sessions keygen`; session-login gets only the public key |
+| `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | for session-login | Separate tunnel + Cloudflare Access app for the login host |
+| `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 
 ## Contributing
 

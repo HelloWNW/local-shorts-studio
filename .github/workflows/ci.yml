@@ -52,7 +52,8 @@ jobs:
           git diff --exit-code -- bench/llm/testdata/transcript.json
 
       - name: No machine-specific values committed
+        # squid.conf lists the RFC 1918 ranges the egress proxy must refuse; they are not machine values.
         run: |
-          if git grep -nIE '(^|[^0-9])(192\.168|10\.[0-9]+\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|GPU-[0-9a-f]{8}-[0-9a-f]{4}-' -- . ':(exclude).github/workflows/ci.yml' | grep -v 'GPU-00000000-0000'; then
+          if git grep -nIE '(^|[^0-9])(192\.168|10\.[0-9]+\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|GPU-[0-9a-f]{8}-[0-9a-f]{4}-' -- . ':(exclude).github/workflows/ci.yml' ':(exclude)services/session-login/egress/squid.conf' | grep -v 'GPU-00000000-0000'; then
             echo "::error::Private IP or real GPU UUID found"; exit 1
           fi

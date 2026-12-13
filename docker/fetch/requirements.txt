@@ -1,0 +1,4 @@
+# yt-dlp for the fetch image, pinned so it can be bumped alone (README §4.2, §7.3).
+# Update: change the version, `docker compose build fetch`, then re-run the docs/fetch-platforms.md samples.
+# curl-cffi lets the TikTok extractor impersonate a browser; default brings yt-dlp-ejs for YouTube.
+yt-dlp[default,curl-cffi]==2026.12.6
