@@ -6,7 +6,7 @@ import pytest
 from lss.slots.client import SlotError
 from lss.subs.cues import Unit
 from lss.subs.lines import RULES
-from lss.subs.translate import DeeplTranslator, LocalLlmTranslator, TranslateError, env_chat, load_glossary
+from lss.subs.translate import DeeplTranslator, LocalLlmTranslator, TranslateError, env_chat, left_over, load_glossary
 
 JA = RULES["ja"]
 
@@ -42,6 +42,29 @@ def test_llm_batches_with_neighbour_context():
     assert schema["minItems"] == schema["maxItems"] == 3
     assert chat.calls[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
     assert "Japanese" in chat.calls[0][3]
+
+
+def test_llm_prompt_asks_for_complete_natural_lines():
+    chat = FakeChat()
+    LocalLlmTranslator(chat).translate(units(1), "ja", JA)
+    system = chat.calls[0][3]
+    assert "no word left in the source language" in system and "fillers" in system
+    assert "no spaces between phrases" in system
+
+
+def test_llm_retries_once_for_untranslated_words():
+    replies = [["ねえ guys、元気？"], ["ねえみんな、元気？"]]
+    systems = []
+
+    def chat(messages, **kw):
+        systems.append(messages[0]["content"])
+        return SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": replies[len(systems) - 1][0]}]})
+
+    unit = [Unit(0, 1, "hey guys, how are you on YouTube", "en")]
+    assert LocalLlmTranslator(chat).translate(unit, "ja", JA) == ["ねえみんな、元気？"]
+    assert len(systems) == 2 and "guys" in systems[1]
+    assert left_over("see it on YouTube", "YouTubeで見て", "ja") == []
+    assert left_over("hey guys", "hey guys", "en") == []
 
 
 def test_llm_wrong_ids_retry_then_line_by_line():

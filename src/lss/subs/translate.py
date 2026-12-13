@@ -19,11 +19,15 @@ from lss.subs.lines import LineRules, clean_text
 
 LANG_NAMES = {"ja": "Japanese", "en": "English"}
 STYLE_HINTS = {
-    "ja": "Natural spoken Japanese, casual, with 、 ？ ！ where a speaker pauses or asks. Do not end lines with 。.",
+    "ja": (
+        "Natural spoken Japanese, casual, with 、 ？ ！ where a speaker pauses "
+        "or asks, and no spaces between phrases. Do not end lines with 。."
+    ),
     "en": "Natural spoken English, casual register, contractions are fine.",
 }
 BATCH, CONTEXT = 12, 3  # lines per request, neighbour lines shown on each side
 
+UNSPACED = {"ja"}  # targets where a lowercase Latin word in the output is an untranslated word
 Chat = Callable[..., Any]  # (messages, json_schema=, max_tokens=, temperature=, **extra) -> result with .json()
 
 
@@ -64,6 +68,14 @@ def glossary_in(glossary: dict[str, str], text: str) -> dict[str, str]:
     }
 
 
+def left_over(source: str, text: str, target: str) -> list[str]:
+    """Lowercase source words that came through untranslated. Capitalised words are taken for names and brands."""
+    if target not in UNSPACED:
+        return []
+    words = set(re.findall(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])", source))
+    return sorted(words & set(re.findall(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])", text)))
+
+
 class LocalLlmTranslator:
     name = "local_llm"
 
@@ -82,13 +94,38 @@ class LocalLlmTranslator:
         for _ in range(2):  # the grammar fixes the shape, not the ids: retry once, then go line by line
             got = self._ask(units, i, j, target, rules)
             if got is not None:
-                return got
+                return self._fix_left_over(units, i, j, target, rules, got)
         if j - i == 1:
             raise TranslateError(f"the model returned no usable translation for line {i}")
         return [t for k in range(i, j) for t in self._batch(units, k, k + 1, target, rules)]
 
-    def _ask(self, units: Sequence[Unit], i: int, j: int, target: str, rules: LineRules) -> list[str] | None:
+    def _fix_left_over(
+        self, units: Sequence[Unit], i: int, j: int, target: str, rules: LineRules, got: list[str]
+    ) -> list[str]:
+        """One more try when source words survived; a line is replaced only if the new one has fewer of them."""
+        bad = [left_over(u.text, t, target) for u, t in zip(units[i:j], got, strict=True)]
+        words = sorted({w for b in bad for w in b})
+        if not words:
+            return got
+        new = self._ask(units, i, j, target, rules, untranslated=words) or got
+        return [
+            n if len(left_over(u.text, n, target)) < len(b) else t
+            for u, t, n, b in zip(units[i:j], got, new, bad, strict=True)
+        ]
+
+    def _ask(
+        self,
+        units: Sequence[Unit],
+        i: int,
+        j: int,
+        target: str,
+        rules: LineRules,
+        untranslated: Sequence[str] = (),
+    ) -> list[str] | None:
         messages, schema = self.request(units, i, j, target, rules)
+        if untranslated:
+            note = f" Your last answer left these words untranslated, translate them too: {', '.join(untranslated)}."
+            messages[0]["content"] += note
         try:
             res = self.chat(
                 messages,
@@ -113,6 +150,8 @@ class LocalLlmTranslator:
             f"You translate subtitles of a short video into {name}. {STYLE_HINTS.get(target, '')}\n"
             "Rules: one translation per input line, same id. Localize instead of translating word by word: punchy, "
             "natural, same meaning and tone, jokes must work in the target language. "
+            "Translate every word: no word left in the source language except names and brands. Drop fillers and "
+            "hesitations (oh, um, like). Use the meaning a word has in this situation, not its first dictionary sense. "
             "Keep it short enough to read: about max_chars characters, never much longer. The source is "
             "automatic speech recognition: fix obvious mishearings from context. No notes, no emoji, no line breaks. "
             "context_before and context_after are only for understanding; do not translate them. "
