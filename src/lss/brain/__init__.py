@@ -1,0 +1,24 @@
+"""LLM stages of the pipeline (README §7.5, §7.8): highlight selection, scene description, narration script.
+
+Each stage reads a job folder, talks to the inference slots through `lss.slots`, and writes one JSON file:
+
+    select_highlight -> highlight/segments.json    describe_scene -> scene/scene.json
+    write_script     -> narration/script.json      shorten        -> shorter text for the TTS fit loop
+"""
+
+from lss.brain.highlight import HighlightRequest, select_highlight
+from lss.brain.lang import narration_captions
+from lss.brain.llm import BrainError, open_slots
+from lss.brain.scene import describe_scene
+from lss.brain.script import shorten, write_script
+
+__all__ = [
+    "BrainError",
+    "HighlightRequest",
+    "describe_scene",
+    "narration_captions",
+    "open_slots",
+    "select_highlight",
+    "shorten",
+    "write_script",
+]

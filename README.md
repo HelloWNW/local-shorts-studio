@@ -606,7 +606,8 @@ The AI client can't open a private YouTube video. It gets the **subtitle and nar
 ```
 
 - Post-processing: snap to sentence/word boundaries, enforce duration bounds, merge overlaps (keep highest score), take top `clip_count`.
-- **Speechless videos:** sample frames every N seconds → vision model scores them → pick segments by visual activity + metadata. Alternatively, use the whole clip if it's already short.
+- **Whole video, no LLM call:** sources that fit in one clip (≤ `clip_duration_sec.max`, 60 s by default) and speechless videos use `mode: whole`; the title comes from the metadata. A speechless video longer than the limit adds a warning. Picking moments by visual activity is not built yet.
+- **Built in `lss.brain`** (`src/lss/brain/highlight.py`): 20-minute windows with 60 s overlap (shorter if the text would not fit a 16k context), timestamps in plain seconds, top viewer comments as a signal. Output: `highlight/segments.json`. CLI: `lss highlight <job_dir> [--focus …] [--min-sec …] [--max-sec …]`.
 - Model ⚠️: a multilingual 7–8B+ instruct model (Q4). MoE models (30–35B-A3B) with expert weights in system RAM give larger-model quality on an 8–12 GB GPU; see §2.3 and `bench/llm`. Choose empirically for JSON reliability **and** translation quality across several languages.
 
 ### 7.6 Cut and reframe
@@ -633,11 +634,16 @@ Built as the `reframe` service ([services/reframe/README.md](services/reframe/RE
 
 ### 7.8 Narration
 
-1. Sample **3–6 low-res frames** across the segment.
-2. Vision model → scene description JSON (setting, people, action, notable objects). It may be written **in English** if Japanese output from the vision model is weak.
-3. Text LLM writes the **Japanese** script from subtitles + metadata + scene description.
-   - **Fit to length:** budget characters by available time. Calibrate VOICEVOX's speaking rate ⚠️. Prefer gaps between speech.
-   - Loop: synthesize → measure → shorten via LLM (max 2 rounds) → else time-stretch within ±10%.
+The voice is a **commentator** (reaction, opinion, the twist viewers point out in the comments), not a neutral description. Original speech is never dubbed, only subtitled. The code is in `src/lss/brain/`; the output language is `target_lang` (`ja` or `en` now; one entry in `lang.py` per language).
+
+1. Sample **3–6 low-res frames** across the clip.
+2. Vision model → `scene/scene.json`, in English: what happens in each frame, setting, people, action, objects, and **burned-in text** (position of every text block, plus the main `region`: `top`, `middle` or `bottom`). CLI: `lss scene <job_dir>`.
+3. Text LLM → `narration/script.json` in the target language, from subtitles + metadata + comments + scene description. CLI: `lss script <job_dir> --lang ja|en`. Two calls:
+   - **Plan:** the angle (setup, twist, punchline) and whether the speech or the event carries the video.
+   - **Write:** voice lines, on-screen captions (inner voice, emphasis, reaction), sound effect times, the two-line hook title, and the upload title and description. Commenter names are never sent to the model.
+   - **How much voice** (`narration.voiceover`: `auto`, `none`, `minimal`, `full`): `auto` gives talking videos at most two short remarks, and tells the whole story for videos without meaningful speech and for clips cut from a much longer source.
+   - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 7.5 characters/s for `ja`, 2.5 words/s for `en`, to be calibrated from TTS durations ⚠️). A closing remark may hold the last frame for up to 3 s.
+   - Loop: synthesize → measure → shorten via LLM (`lss.brain.shorten`, max 2 rounds) → else time-stretch within ±10%.
 4. VOICEVOX → ffmpeg mix with **ducking** (original audio lowered under narration).
 
 **Vision model candidates** (llama.cpp with `--mmproj`, or Ollama; image input = sampled frames)
@@ -782,6 +788,9 @@ fetch:
   subtitle_langs: [ja, en]   # besides the source language
 reframe:
   yolo: false          # person fallback; ultralytics is AGPL-3.0 (§7.6)
+narration:
+  voiceover: auto      # auto | none | minimal | full (§7.8)
+  units_per_sec: { ja: 7.5, en: 2.5 }   # speaking rate: characters/s (ja), words/s (en)
 translate:
   backend: deepl       # deepl (API key via secret DEEPL_API_KEY) | local_llm
   pivot: none          # local_llm only: none | en

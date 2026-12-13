@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -107,6 +107,14 @@ class FetchSettings(_Strict):
     subtitle_langs: list[str] = Field(default_factory=lambda: ["ja", "en"])  # besides the source language
 
 
+class Narration(_Strict):
+    """Commentary script (README §7.8). `auto` decides the amount of voice-over from what carries the story."""
+
+    voiceover: Literal["auto", "none", "minimal", "full"] = "auto"
+    # Speaking rate per target language, overriding lss.brain.lang: characters/s (ja) or words/s (en).
+    units_per_sec: dict[str, Annotated[float, Field(gt=0)]] = Field(default_factory=dict)
+
+
 class Config(_Strict):
     gpus: dict[str, GpuEntry] = Field(min_length=1)
     placement: Placement
@@ -118,6 +126,7 @@ class Config(_Strict):
     fetch: FetchSettings = FetchSettings()
     asr: AsrSettings = AsrSettings()
     reframe: ReframeSettings = ReframeSettings()
+    narration: Narration = Narration()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:

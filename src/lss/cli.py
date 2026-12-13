@@ -423,8 +423,10 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("job_dir")
     n.set_defaults(func=cmd_render)
 
+    from lss.brain.cli import register as register_brain
     from lss.sessions.cli import register as register_sessions
 
+    register_brain(sub)
     register_sessions(sub)
 
     r = sub.add_parser("run", help="process one video URL (not implemented yet)")
