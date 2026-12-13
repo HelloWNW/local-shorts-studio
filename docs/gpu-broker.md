@@ -47,6 +47,9 @@ lss gpu acquire --gpu gpu1 --vram 11000 --purpose qwen4 --owner llm-a --ttl 0 \
   --unload-url http://llm-a:8080/models/unload --unload-body '{"model": "<model id>"}'
 ```
 
+- A model that is **already loaded** is registered with `--adopt` (`"adopt": true`): its memory is in use, so it is
+  only checked against other leases.
+- `lss gpu busy <id>` / `busy <id> --off` sets and clears the busy flag by hand.
 - The unload URL must be on a host in `broker.unload_hosts`.
 - Heartbeat with `{"busy": true}` while serving so the model is not unloaded under a request, and
   `{"busy": false}` afterwards (this also marks it recently used).
