@@ -107,6 +107,7 @@ class Broker:
         self._scheduling = threading.Lock()  # one scheduler pass at a time; held across unload calls
         self._db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self._db.execute(f"CREATE TABLE IF NOT EXISTS leases ({', '.join(COLUMNS)}, PRIMARY KEY (id))")
+        self._reconcile = True  # residents from a previous run are checked at the first good reading
         self.sample()
 
     # --- GPUs -----------------------------------------------------------------------------------
@@ -120,6 +121,27 @@ class Broker:
             self.smi_error = f"{type(e).__name__}: {e}"
             return
         self.samples, self.sampled_at, self.smi_error = samples, self.clock(), None
+        if self._reconcile:
+            self._reconcile = False
+            self._drop_lost_residents()
+
+    def _drop_lost_residents(self) -> None:
+        """Drop stored resident leases whose model is evidently not loaded any more (the machine restarted).
+
+        Per GPU, most recently used first, a resident is kept while at least half of its size is in use.
+        """
+        rows = self._rows("WHERE state = 'active' AND unload_url IS NOT NULL ORDER BY last_used DESC")
+        for gpu in self.cfg.gpus:
+            sample = self._sample_of(gpu)
+            if not sample:
+                continue
+            remaining = sample.used_mb
+            for row in (r for r in rows if r["gpu"] == gpu):
+                if remaining >= row["vram_mb"] / 2:
+                    remaining -= row["vram_mb"]
+                else:
+                    self._delete(row["id"])
+                    print(f"gpu-broker: dropped resident {row['owner']} on {gpu}: not loaded", flush=True)
 
     def _sample_of(self, gpu: str) -> Sample | None:
         return self.samples.get(self.cfg.gpus[gpu].uuid.lower())
