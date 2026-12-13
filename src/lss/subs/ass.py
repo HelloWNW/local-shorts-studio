@@ -74,7 +74,8 @@ class Layout:
 
 Zone = tuple[float, float]
 REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
-BLOCK_HALF = 0.045  # a burned-in block is given by its centre; assume up to two lines
+# A burned-in block is given by its approximate centre (seen up to 0.12 too high), so the zone reaches further down.
+BLOCK_ABOVE, BLOCK_BELOW = 0.055, 0.12
 
 
 def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[Zone]:
@@ -83,7 +84,7 @@ def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[Zone]:
     if not info.get("present"):
         return []
     blocks = [float(b["y"]) for b in info.get("blocks") or [] if b.get("y") is not None]
-    zones = [(y - BLOCK_HALF, y + BLOCK_HALF) for y in blocks]
+    zones = [(y - BLOCK_ABOVE, y + BLOCK_BELOW) for y in blocks]
     if not zones and info.get("region") in REGION_ZONES:
         zones = [REGION_ZONES[info["region"]]]
     return [(layout.y(a), layout.y(b)) for a, b in zones]
@@ -130,14 +131,23 @@ def choose_y(want: float, height: float, burned: Sequence[Zone], taken: Sequence
     return round(min(steps, key=cost))
 
 
+def color_words(text: str, words: Sequence[str], colour: str) -> str:
+    """Escaped `text` with every occurrence of `words` in `colour` (Latin words match whole words, any case)."""
+    found = [rf"\b{re.escape(w)}\b" if w.isascii() else re.escape(w) for w in sorted(words, key=len, reverse=True) if w]
+    if not found:
+        return ass_escape(text)
+    parts = re.split(f"({'|'.join(found)})", text, flags=re.I)  # odd items are the matches
+    return "".join(f"{{\\c{colour}}}{ass_escape(p)}{{\\c}}" if i % 2 else ass_escape(p) for i, p in enumerate(parts))
+
+
 def highlight(text: str, n: int) -> str:
-    """Colour the most prominent word of a narration chunk (longest kanji/katakana run, or longest Latin word)."""
+    """Without keywords from the script: colour the most prominent word of a narration chunk (longest kanji/katakana
+    run, or longest Latin word)."""
     runs = list(re.finditer(r"[一-鿿々]{2,}|[゠-ヿ]{2,}|[^\W\d_ぁ-鿿]{5,}", text))
     if not runs:
         return ass_escape(text)
-    m = max(runs, key=lambda m: len(m.group()))
-    colour = KEYWORD_COLOURS[n % len(KEYWORD_COLOURS)]
-    return f"{ass_escape(text[: m.start()])}{{\\c{colour}}}{ass_escape(m.group())}{{\\c}}{ass_escape(text[m.end() :])}"
+    word = max(runs, key=lambda m: len(m.group())).group()
+    return color_words(text, [word], KEYWORD_COLOURS[n % len(KEYWORD_COLOURS)])
 
 
 def _load_styles(style: str, font: Font) -> tuple[str, dict[str, float]]:
@@ -171,9 +181,13 @@ def build_ass(
     captions: Iterable[Mapping] = (),
     title: Sequence[str] = (),
     credit: str = "",
+    characters: Sequence[str] = (),
+    keywords: Sequence[str] = (),
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
-    lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`."""
+    lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
+    A `speaker` on a cue or caption becomes a coloured label above it; `characters` fixes the colour of each speaker.
+    `keywords` are coloured in the title and in the narration captions."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -193,7 +207,15 @@ def build_ass(
     for n, line in enumerate(title[:2]):
         y = layout.top * (n + 0.5) / len(title[:2]) + (8 if n == 0 else -8) * (len(title) > 1)
         name = f"Title{n + 1}"
-        events.append((0.0, duration, name, f"{{\\pos({WIDTH // 2},{y:.0f}){fit([line], name)[1]}}}{ass_escape(line)}"))
+        body = color_words(line, keywords, KEYWORD_COLOURS[0])
+        events.append(
+            (
+                0.0,
+                duration,
+                name,
+                f"{{\\pos({WIDTH // 2},{y:.0f}){fit([line], name)[1]}}}{body}",
+            )
+        )
     if credit:
         text = ass_escape(CREDIT[lang] + credit[:40])
         events.append((0.0, duration, "Credit", f"{{\\an1\\pos(40,{CREDIT_Y})}}{text}"))
@@ -201,7 +223,7 @@ def build_ass(
     texts = [{**c, "kind": "dialogue"} for c in cues]
     texts += [{**c, "kind": c.get("kind") if c.get("kind") in KINDS else "reaction"} for c in captions]
     order = list(KINDS)
-    colours: dict[str, str] = {}
+    colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
     placed: list[tuple[float, float, Zone]] = []
     narrated = 0
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
@@ -216,7 +238,8 @@ def build_ass(
         placed.append((c["start"], c["end"], (y - height / 2, y + height / 2)))
         tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
         if c["kind"] == "narration":
-            body = highlight(c["text"], narrated)
+            colour = KEYWORD_COLOURS[narrated % len(KEYWORD_COLOURS)]
+            body = color_words(c["text"], keywords, colour) if keywords else highlight(c["text"], narrated)
             narrated += 1
         else:
             body = ass_escape(c["text"])

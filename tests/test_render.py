@@ -19,8 +19,8 @@ from lss.render import RenderError, run_render, stretch
 from lss.render import ffmpeg as ff
 from lss.render.audio import Effect, Voice, duck_expression, fit_tempo, load_sfx, pick_sfx, schedule_voice
 from lss.render.service import RenderService, _ffmpeg_ok, make_handler
-from lss.render.stage import commentary_cues, sfx_dir
-from lss.subs.ass import Layout
+from lss.render.stage import sfx_dir, split_texts
+from lss.subs.ass import Layout, build_ass
 
 
 def line(i, start, duration):
@@ -50,7 +50,7 @@ def test_stretch_in_place(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["a.wav"]
 
 
-def test_commentary_cues():
+def test_split_texts():
     script = {
         "captions": [
             {"start": 1, "end": 2, "text": "*yes*", "kind": "inner_voice", "speaker": "cat"},
@@ -58,7 +58,7 @@ def test_commentary_cues():
             {"start": 9, "end": 12, "text": "late"},
         ]
     }
-    got = commentary_cues(script, "en", 8)
+    got = split_texts(script["captions"], "en", 8)
     assert got[0] == {"start": 1, "end": 2, "text": "*yes*", "kind": "inner_voice", "speaker": "cat"}
     long = got[1:]
     assert len(long) > 1 and long[0]["start"] == 0 and long[-1]["end"] == 4
@@ -289,3 +289,26 @@ def test_real_render_silent_clip_without_subtitles(tmp_path, monkeypatch):
     res = run_render(make_job(tmp_path, audio=False))
     assert res["loudness"]["lufs"] is None
     assert res["duration_sec"] == pytest.approx(3, abs=0.15)
+
+
+@needs_ffmpeg
+def test_render_prefers_the_script_dialogue(tmp_path, monkeypatch):
+    monkeypatch.setattr("lss.render.stage.PRESET", "ultrafast")
+    seen = {}
+
+    def spy(cues, *args, **kw):
+        seen.update(cues=[dict(c) for c in cues], **kw)
+        return build_ass(cues, *args, **kw)
+
+    monkeypatch.setattr("lss.render.stage.build_ass", spy)
+    d = make_job(tmp_path)
+    script = {
+        "lang": "en",
+        "dialogue": [{"start": 0.5, "end": 2, "text": "Localized line", "speaker": "man"}],
+        "characters": ["cat", "man"],
+        "keywords": ["line"],
+    }
+    (d / "narration/script.json").write_text(json.dumps(script))
+    run_render(d)
+    assert [(c["text"], c["speaker"]) for c in seen["cues"]] == [("Localized line", "man")]
+    assert seen["characters"] == ["cat", "man"] and seen["keywords"] == ["line"]

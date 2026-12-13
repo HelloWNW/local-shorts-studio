@@ -8,7 +8,7 @@ import pytest
 
 from lss import cli
 from lss.subs import SubsError, make_subs, run_subs
-from lss.subs.ass import Layout, ass_escape, ass_time, build_ass, burned_in_zones, choose_y, highlight
+from lss.subs.ass import Layout, ass_escape, ass_time, build_ass, burned_in_zones, choose_y, color_words, highlight
 
 CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
 
@@ -49,7 +49,7 @@ def test_burned_in_zones():
     (a, b) = burned_in_zones(scene(region="bottom"), Layout())[0]
     assert a > 1152 and b < 1920
     zones = burned_in_zones(scene(region="top", blocks=[{"y": 0.27}, {"y": 0.67}]), Layout())
-    assert [round((a + b) / 2) for a, b in zones] == [518, 1286]
+    assert [round(a) for a, b in zones] == [round(y * 1920 - 0.055 * 1920) for y in (0.27, 0.67)]
 
 
 def test_choose_y():
@@ -106,6 +106,22 @@ def test_long_line_gets_a_smaller_font():
     long, short = ([{"start": 0, "end": 1, "text": t, "kind": "emphasis"}] for t in ("あ" * 16, "成功"))
     assert "\\fs" in events(build_ass([], "ja", 5, captions=long), "Emphasis")[0][1].split("\\fscx")[0]
     assert "\\fs" not in events(build_ass([], "ja", 5, captions=short), "Emphasis")[0][1].split("\\fscx")[0]
+
+
+def test_cue_speaker_becomes_a_label_coloured_by_character():
+    cues = [{**CUES[0], "speaker": "妻"}]
+    ass = build_ass(cues, "ja", 5, characters=["夫", "妻"])
+    text = events(ass, "Dialogue")[0][1]
+    assert "{\\c&HFFC850&}妻:{\\c}\\N一行目" in text  # second character, second colour
+    assert ":{" not in events(build_ass(CUES, "ja", 5), "Dialogue")[0][1]
+
+
+def test_keywords():
+    assert color_words("the cat sat on catnip", ["Cat"], "&H1&") == "the {\\c&H1&}cat{\\c} sat on catnip"
+    assert color_words("飼い主だった", ["だった"], "&H1&") == "飼い主{\\c&H1&}だった{\\c}"
+    assert color_words("a{b}", [], "&H1&") == "a｛b｝"
+    ass = build_ass([], "ja", 5, title=["飼い主だった"], keywords=["だった"])
+    assert "飼い主{\\c&H4040FF&}だった" in events(ass.replace("Title1", "T"), "T")[0][1]
 
 
 def test_highlight():

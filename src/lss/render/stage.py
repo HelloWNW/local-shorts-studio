@@ -45,11 +45,11 @@ def _narration_wav(job_dir: Path, name: str) -> Path:
     return _inside(job_dir, name if "/" in name else f"narration/{name}")
 
 
-def commentary_cues(script: dict, lang: str, total: float) -> list[dict]:
-    """On-screen commentary from the script. A text too long for two lines becomes several captions in a row."""
+def split_texts(items: list[dict], lang: str, total: float) -> list[dict]:
+    """Script captions or dialogue laid out by the line rules. Long texts become several in a row."""
     rules = rules_for(lang)
     out = []
-    for c in script.get("captions") or []:
+    for c in items:
         start, end = max(0.0, float(c["start"])), min(float(c["end"]), total)
         pieces = split_text(str(c["text"]), rules)
         if end <= start or not pieces:
@@ -65,10 +65,9 @@ def commentary_cues(script: dict, lang: str, total: float) -> list[dict]:
 def run_render(job_dir: str | Path) -> dict:
     """Render the job and return the content of render.json.
 
-    Required: reframe/clip.mp4 and subs/cues.json. Optional: narration/narration.json + wavs, narration/script.json
-    (hook_title, captions, sfx, end_hold_sec), scene/scene.json, src/meta.json (credit), job.json (request options).
-    The ASS is built again here from cues.json, because the scene
-    (burned-in text) and the commentary captions are only known after the subs stage.
+    Required: reframe/clip.mp4 and subs/cues.json. Optional: narration/ (narration.json, wavs, script.json),
+    scene/scene.json, src/meta.json (credit), job.json (request options). The ASS is built again here, because
+    burned-in text and the commentary are only known after the subs stage.
     """
     job_dir = Path(job_dir).resolve()
     try:
@@ -114,17 +113,22 @@ def _render(job_dir: Path) -> dict:
         max_count=int(sfx_options.get("max", 5)),
     )
     warnings += sfx_warnings
+    caption_lang = script.get("lang") or lang
+    # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one.
+    speech = split_texts(script.get("dialogue") or [], caption_lang, total) or subs.get("cues") or []
     ass = build_ass(
-        (subs.get("cues") or []) if options.get("enabled", True) else [],
+        speech if options.get("enabled", True) else [],
         lang,
         total,
         style=options.get("style") or subs.get("style", "standard"),
         position=options.get("position") or subs.get("position", "auto"),
         layout=layout,
         zones=burned_in_zones(scene, layout),
-        captions=commentary_cues(script, lang, total),
+        captions=split_texts(script.get("captions") or [], caption_lang, total),
         title=title,
         credit=uploader,
+        characters=script.get("characters") or [],
+        keywords=[w for w in map(clean_text, script.get("keywords") or []) if w],
     )
 
     out = job_dir / "out"

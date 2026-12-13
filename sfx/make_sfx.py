@@ -79,6 +79,29 @@ def record_scratch():
     return [a + b for a, b in zip(noise, tone, strict=True)]
 
 
+def laugh_short():
+    """Four falling "ha" syllables: a buzzy voice source through two vowel formants."""
+    out = [0.0] * int(0.75 * RATE)
+    for k in range(4):
+        pitch, phase = 330 - 25 * k, 0.0
+        low, band = [0.0, 0.0], [0.0, 0.0]
+        rng = random.Random(10 + k)
+        for n in range(int(0.13 * RATE)):
+            t = n / RATE
+            phase = (phase + pitch * (1 - 0.6 * t) / RATE) % 1.0
+            source = 2 * phase - 1 + 0.25 * rng.uniform(-1, 1)
+            value = 0.0
+            for j, (centre, gain) in enumerate(((800, 1.0), (1250, 0.7))):
+                f = 2 * math.sin(math.pi * centre / RATE)
+                high = source - low[j] - 0.15 * band[j]
+                band[j] += f * high
+                low[j] += f * band[j]
+                value += gain * band[j]
+            envelope = math.sin(math.pi * t / 0.13) ** 0.6
+            out[int((0.02 + 0.17 * k) * RATE) + n] += value * envelope * (1 - 0.15 * k)
+    return out
+
+
 def save(tag, samples):
     fade = int(0.01 * RATE)
     for n in range(fade):
@@ -96,5 +119,5 @@ def save(tag, samples):
 
 
 if __name__ == "__main__":
-    for tag, make in {"pop": pop, "ding": ding, "whoosh": whoosh, "boing": boing, "record-scratch": record_scratch}.items():
+    for tag, make in {"pop": pop, "ding": ding, "whoosh": whoosh, "boing": boing, "record-scratch": record_scratch, "laugh-short": laugh_short}.items():
         save(tag, make())

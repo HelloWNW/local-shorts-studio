@@ -39,11 +39,12 @@ flowchart LR
     llmc["llm-c<br/>optional extra LLM slot"]
     asr["asr<br/>speech to text"]
     reframe["reframe<br/>face tracking, 9:16"]
+    render["render<br/>subtitles, audio mix"]
   end
   subgraph nogpu["No GPU (CPU)"]
     cloudflared["cloudflared<br/>MCP tunnel"]
     gateway["mcp-gateway<br/>MCP endpoint"]
-    orchestrator["orchestrator<br/>job queue, render"]
+    orchestrator["orchestrator<br/>job queue"]
     fetch["fetch<br/>download bundle"]
     translate["translate<br/>DeepL client"]
     tts["tts<br/>VOICEVOX"]
@@ -65,6 +66,7 @@ flowchart LR
   orchestrator -- "describe frames" --> llmb
   orchestrator -. "extra capacity" .-> llmc
   orchestrator -- "cut + reframe to 9:16" --> reframe
+  orchestrator -- "captions, mix, encode" --> render
   orchestrator -- "translate to Japanese" --> translate
   translate -- "API call" --> deepl
   orchestrator -- "narration audio" --> tts
@@ -92,6 +94,7 @@ flowchart LR
 | `reframe` | GPU 3 (shared with `asr`), else the next GPU, else CPU | in repo |
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
+| `render` | none | in repo |
 | `mcp-gateway`, `orchestrator`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
