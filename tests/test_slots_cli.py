@@ -151,7 +151,7 @@ def test_compose_files_reference_existing_overlays():
 def test_compose_slot_services():
     common = _load("llm-common.yaml")["services"]["llm"]
     assert common["image"].endswith("ghcr.io/ggml-org/llama.cpp:full-cuda-v1.1.1}")
-    for flag in ("--jinja", "--fit on", "--load-mode none", "--models-dir /models"):
+    for flag in ("--jinja", "--fit on", "--load-mode none", "--cache-ram 1024", "--models-dir /models"):
         assert flag in common["command"]
     assert common["networks"] == ["lss-internal"]
     assert any(v.endswith(":/models:ro") for v in common["volumes"])

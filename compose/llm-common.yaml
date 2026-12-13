@@ -4,6 +4,10 @@
 # The server runs in router mode: it serves every model under /models and loads on request
 # (POST /models/load, or a chat request naming the model). `--models-max` caps how many stay
 # resident; the slot manager (src/lss/slots) unloads the other model first on a shared GPU.
+#
+# `--cache-ram` caps the saved-prompt cache in system RAM (MiB; llama.cpp defaults to 8192). Every
+# video has a different prompt, so a large cache only costs RAM (docs/benchmarks.md). Override it
+# with LSS_LLM_ARGS, which comes last.
 services:
   llm:
     image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:full-cuda-v1.1.1}
@@ -11,7 +15,7 @@ services:
     command: >-
       --host 0.0.0.0 --port 8080
       --models-dir /models --models-max ${LSS_MODELS_MAX:-1}
-      --jinja --fit on --load-mode none
+      --jinja --fit on --load-mode none --cache-ram 1024
       -c ${LSS_CTX:-16384} -np 1
       ${LSS_LLM_ARGS:-}
     volumes:
