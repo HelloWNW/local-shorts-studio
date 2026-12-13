@@ -29,7 +29,8 @@ YOLO detectors, `analyze_scenes_strategy`, `detect_scenes`, `get_video_resolutio
    first use and only with `LSS_REFRAME_YOLO=1`. Otherwise the person detector returns "nobody".
 
 `lss.reframe.engine` also replaces one function at run time without editing the file: `gpu_decode._free_mb`, which
-upstream reads from the first card `nvidia-smi` lists instead of the one the process is pinned to.
+upstream reads with `nvidia-smi` from the first card listed. We ask torch for the pinned card: the container may have no
+`nvidia-smi` at all, which would silently turn on-card decoding off.
 
 ## Updating
 
