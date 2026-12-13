@@ -45,7 +45,7 @@ flowchart LR
   subgraph nogpu["No GPU (CPU)"]
     cloudflared["cloudflared<br/>MCP tunnel"]
     gateway["mcp-gateway<br/>MCP endpoint"]
-    orchestrator["orchestrator<br/>job queue"]
+    orchestrator["orchestrator<br/>job queue, stage runner"]
     fetch["fetch<br/>download bundle"]
     translate["translate<br/>DeepL client"]
         uploader["uploader<br/>YouTube"]
@@ -82,7 +82,7 @@ flowchart LR
   sessioncheck -- "checks sessions still valid" --> store
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,gateway,orchestrator,translate,uploader planned
+  class cloudflared,gateway,translate,uploader planned
 ```
 
 | Container | GPU | Status |
@@ -96,7 +96,8 @@ flowchart LR
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
 | `render` | GPU 2 (NVENC, about 0.6 GB) | in repo |
 | `tts` | GPU 3, else the next GPU with enough free VRAM, else CPU | in repo |
-| `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | none | planned |
+| `orchestrator` | none | in repo |
+| `mcp-gateway`, `translate`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
 
@@ -343,7 +344,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,translate,uploader,gateway,orch planned
+  class cloudflared,translate,uploader,gateway planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -355,10 +356,21 @@ flowchart LR
 | `reframe` | `compose/compose.yaml` | `lss-internal` | first working GPU in `placement.reframe`, else CPU | in repo (`services/reframe/`): `POST /reframe` → vertical clip, port 8092 (not published) |
 | `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
-| `tts` | `compose/compose.yaml` | `lss-internal` | first GPU in `placement.tts` with enough free VRAM, else CPU | in repo: OpenAI-compatible `POST /v1/audio/speech` on port 8093 (not published); see [services/tts](services/tts/README.md) |
-| `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
+| `orchestrator` | `compose/compose.yaml` | `lss-internal` | — | in repo (`services/orchestrator/`): `POST /jobs`, `GET /jobs/<id>` on port 8095 (not published) |
+| `mcp-gateway`, `translate`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
+
+#### Running a job
+
+```bash
+docker compose up -d                                                # all services of the chain
+docker compose exec orchestrator lss run <url> --lang ja            # one job, waits for the result
+```
+
+The finished video is `data/jobs/<job_id>/out/final.mp4`; `result.json` next to it has the texts, credits and warnings. The same over HTTP, from another container on `lss-internal`: `POST http://orchestrator:8095/jobs {"url": "…", "target_lang": "ja"}` → `job_id`, poll `GET /jobs/<job_id>`, then `GET /jobs/<job_id>/result`; `POST /jobs/<job_id>/cancel` stops a job and deletes its files.
+
+Built so far (prototype): one job at a time, first in first out; retries, `deferred_gpu_busy`, cancel and resume after a restart (§5.4); the LLM is unloaded from a GPU before `asr`, `reframe` or `tts` uses it. Scene description and subtitles overlap when they run on two different slots. Not built yet: batching by stage, the outside-workload policy and VRAM check of §5.2 (each GPU service checks or falls back by itself), the CPU-spill check (§5.3), the janitor (§9), MCP gateway and upload. The chain ends at `out/final.mp4`.
 
 ### 4.2 When to split a service
 
@@ -512,9 +524,10 @@ Jobs take minutes, so the client submits and then polls. (The MCP spec now has e
   "clip_duration_sec": { "min": 20, "max": 60 },
   "focus": "punchline",                       // free-text hint
   "source_lang": "auto",                      // or an ISO code to force
-  "target_lang": "ja",                        // fixed to ja in v1; kept for future
+  "target_lang": "ja",                        // ja | en (prototype)
   "captions": { "enabled": true, "style": "standard", "position": "auto" },
-  "narration": { "enabled": true, "voice": "<speaker>", "speed": 1.1, "scene_description": true },
+  "narration": { "enabled": true, "voice": "<voice description>", "voiceover": "auto", "scene_description": true },
+                                              // voiceover: auto | none | minimal | full
   "sfx": { "enabled": true, "max": 4 },
   "priority": "fast"                          // fast | batch
 }
