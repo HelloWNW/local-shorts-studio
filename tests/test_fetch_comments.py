@@ -27,7 +27,7 @@ def test_build_tree_nests_and_keeps_fields():
     tree = build_tree(FLAT)
     assert ids(tree) == ["a", "b", "c"]
     assert ids(tree[0]["replies"]) == ["a1", "a2"]
-    assert set(tree[0]) == {"id", "author", "text", "likes", "timestamp", "replies"}
+    assert set(tree[0]) == {"id", "author", "text", "likes", "reply_count", "timestamp", "replies"}
     assert max_depth(tree) == 3
     assert count(tree) == len(FLAT)
 
@@ -102,3 +102,67 @@ def test_to_tree_accepts_flat_and_nested():
 def test_comment_options_validation():
     with pytest.raises(ValueError):
         CommentOptions(depth=-1)
+
+
+def test_score_is_likes_plus_replies():
+    from lss.fetch.comments import score
+
+    assert score({"likes": 3, "reply_count": 4, "replies": []}) == 7  # platform count wins
+    assert score({"likes": 3, "reply_count": None, "replies": [{}, {}]}) == 5  # else replies received
+    assert score({"likes": None, "replies": []}) == 0
+
+
+def test_platform_reply_count_beats_received():
+    tree = to_tree([{"id": 1, "likes": 1, "child_comment_count": 9, "replies": [{"id": 2}]}])
+    assert tree[0]["reply_count"] == 9 and tree[0]["replies"][0]["reply_count"] == 0
+    flat = to_tree([{"id": "a", "parent": "root"}, {"id": "b", "parent": "a"}, {"id": "c", "parent": "a"}])
+    assert flat[0]["reply_count"] == 2
+
+
+def test_ranking_by_score_replies_count_and_ties_older_first():
+    raw = [
+        {"id": "liked", "likes": 5, "timestamp": 30, "replies": []},
+        {"id": "talked", "likes": 1, "timestamp": 40, "reply_count": 6, "replies": []},  # score 7
+        {"id": "tie_new", "likes": 2, "timestamp": 20, "replies": []},
+        {"id": "tie_old", "likes": 2, "timestamp": 10, "replies": []},
+        {"id": "tie_nots", "likes": 2, "replies": []},  # no timestamp: after dated ties
+    ]
+    assert [n["id"] for n in trim(to_tree(raw), top=5, depth=0)] == [
+        "talked",
+        "liked",
+        "tie_old",
+        "tie_new",
+        "tie_nots",
+    ]
+
+
+def test_replies_ranked_by_same_score():
+    raw = [
+        {
+            "id": "p",
+            "replies": [
+                {"id": "r_likes", "likes": 3, "timestamp": 1},
+                {
+                    "id": "r_thread",
+                    "likes": 0,
+                    "timestamp": 2,
+                    "replies": [{"id": "x"}, {"id": "y"}, {"id": "z"}, {"id": "w"}],
+                },
+                {"id": "r_old", "likes": 3, "timestamp": 0},
+            ],
+        }
+    ]
+    tree = trim(to_tree(raw), top=1, depth=1, platform_sorted=True)
+    assert [r["id"] for r in tree[0]["replies"]] == ["r_thread", "r_old", "r_likes"]
+
+
+def test_pool_sizes():
+    assert CommentOptions(top=5).pool == 25
+    assert CommentOptions(top=5, pool_factor=2).pool == 10
+    assert CommentOptions(top=200, max_pool=500).pool == 500  # capped
+    assert CommentOptions(top=800, max_pool=500).pool == 800  # never below top
+    assert CommentOptions(top=0).pool == 0
+    assert CommentOptions(max_replies=3).reply_pool() == 15
+    assert CommentOptions(max_replies=None).reply_pool() is None
+    with pytest.raises(ValueError):
+        CommentOptions(pool_factor=0)

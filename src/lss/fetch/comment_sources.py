@@ -2,6 +2,15 @@
 
 Pipeline:  source.fetch() -> raw comments -> comments.to_tree() -> comments.trim(top, depth) -> comments.json
 
+Popular order (what the app shows):
+- A source that can get the platform's own ranking requests it and sets platform_sorted = True:
+  YouTube "top" (here); for #22, TikTok's default order and X's "most relevant" (Relevancy).
+- Otherwise comments.trim ranks by likes + reply count. The source should then fetch CommentOptions.pool
+  top-level candidates (and reply_pool() per thread), not just `top`, so there is something to rank.
+- popular_needs_login (optional, default False): the platform only returns its popular comments to a
+  logged-in session (Instagram). Without cookies the bundle records comments_summary.order =
+  "not popular: no login" instead of pretending.
+
 A source returns raw comments in either form, or None when it has none for this post:
 - flat, yt-dlp style: [{id, parent: "root" | <id>, author, text, like_count | likes, timestamp}]
 - nested:             [{id, author, text, like_count | likes, timestamp, replies: [...]}]
@@ -31,6 +40,7 @@ class CommentSource(Protocol):
     name: str  # recorded in meta.json comments_summary.source
     platform_sorted: bool  # True if top-level comments already come in the platform's "top" order
     max_depth: int | None  # deepest reply level the source can return (0 = top-level only); None = unknown
+    # Optional attribute (read with getattr, default False): popular_needs_login, see the module docstring.
 
     def ydl_params(self, platform: str, opts: CommentOptions) -> dict:
         """Extra yt-dlp params for the bundle's metadata pass ({} if the source doesn't use yt-dlp)."""
@@ -44,9 +54,11 @@ class CommentSource(Protocol):
 def youtube_comment_args(opts: CommentOptions) -> list[str]:
     """yt-dlp youtube:max_comments = total, parents, replies, replies-per-thread, depth (top-level = depth 1).
 
-    Fetches somewhat more than needed; the exact top-X / depth-Y cut is done by comments.trim.
+    Top-level comments come in YouTube's own "top" order, so `top` parents are enough. Replies are ranked by
+    score, so each thread fetches a reply pool. The exact top-X / depth-Y cut is done by comments.trim.
     """
-    per_thread = 0 if opts.depth == 0 else (opts.max_replies if opts.max_replies is not None else _REPLY_FALLBACK)
+    pool = opts.reply_pool()
+    per_thread = 0 if opts.depth == 0 else (pool if pool is not None else _REPLY_FALLBACK)
     per_thread *= max(1, opts.depth)  # nested replies count against the same thread
     replies = min(opts.top * per_thread, MAX_COMMENTS_REQUESTED)
     total = min(opts.top + replies, MAX_COMMENTS_REQUESTED)
@@ -58,9 +70,12 @@ class YtDlpComments:
 
     name = "yt-dlp"
 
-    def __init__(self, *, platform_sorted: bool = False, max_depth: int | None = None):
+    def __init__(
+        self, *, platform_sorted: bool = False, max_depth: int | None = None, popular_needs_login: bool = False
+    ):
         self.platform_sorted = platform_sorted
         self.max_depth = max_depth
+        self.popular_needs_login = popular_needs_login
 
     def ydl_params(self, platform: str, opts: CommentOptions) -> dict:
         params: dict = {"getcomments": True}
@@ -78,9 +93,10 @@ _YOUTUBE = (YtDlpComments(platform_sorted=True),)  # we ask for comment_sort=top
 DEFAULT_SOURCES: dict[str, tuple[CommentSource, ...]] = {
     "youtube": _YOUTUBE,
     "youtube_shorts": _YOUTUBE,
-    "instagram": (YtDlpComments(max_depth=0),),  # top-level only through yt-dlp
-    "tiktok": (),  # #22: Evil0ctal/Douyin_TikTok_Download_API sidecar
-    "x": (),  # #22: twscrape
+    # yt-dlp: one page of top-level comments, no replies or reply counts; popular ones need a login
+    "instagram": (YtDlpComments(max_depth=0, popular_needs_login=True),),
+    "tiktok": (),  # #22: Evil0ctal/Douyin_TikTok_Download_API sidecar (default order = popular; platform_sorted)
+    "x": (),  # #22: twscrape (sort "Relevancy" = most relevant; platform_sorted)
 }
 
 

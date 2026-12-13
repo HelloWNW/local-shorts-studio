@@ -150,7 +150,8 @@ def test_bundle_layout_youtube(tmp_path):
     assert [r["id"] for r in tree[1]["replies"]] == ["a1"]
     assert tree[1]["replies"][0]["replies"] == []  # depth 1
     s = meta["comments_summary"]
-    assert (s["top_level"], s["total"], s["max_depth"], s["sort"]) == (2, 3, 1, "top")
+    assert (s["top_level"], s["total"], s["max_depth"], s["ranked_by"], s["order"]) == (2, 3, 1, "platform", "popular")
+    assert s["pool"] == {"requested": 2, "received": 3}  # platform-ranked: top parents asked for
     assert s["returned_by_platform"] == len(YT_COMMENTS)
 
     m = b.manifest()
@@ -201,7 +202,9 @@ def test_instagram_top_level_only_is_reported(tmp_path):
     sc = Scenario(info, comments=[com("x", likes=1), com("y", likes=9)])
     b = fetch_bundle("https://www.instagram.com/reel/abc/", tmp_path / "job", ydl_factory=sc.factory)
     assert [c["id"] for c in json.loads((tmp_path / "job" / "src" / "comments.json").read_text())] == ["y", "x"]
-    assert b.meta["comments_summary"]["sort"] == "likes"
+    assert b.meta["comments_summary"]["ranked_by"] == "score"
+    assert b.meta["comments_summary"]["order"] == "not popular: no login"
+    assert "logged-in session" in b.meta["missing"]["comment_order"]
     assert "level(s) deep only" in b.meta["missing"]["comment_depth"]
     assert b.meta["missing"]["description"]
 
@@ -313,7 +316,7 @@ def test_select_subtitles_prefers_vtt_then_srt_and_reports_unusable():
 def test_youtube_comment_args():
     assert youtube_comment_args(CommentOptions(top=5, depth=0)) == ["5", "5", "0", "0", "1"]
     total, parents, replies, per_thread, depth = youtube_comment_args(CommentOptions(top=5, depth=2, max_replies=3))
-    assert (parents, per_thread, depth) == ("5", "6", "3")
+    assert (parents, per_thread, depth) == ("5", "30", "3")  # reply pool 3 * 5, x depth
     assert int(total) == 5 + int(replies)
     assert int(youtube_comment_args(CommentOptions(top=10_000, depth=3, max_replies=None))[0]) <= 5000
 
@@ -382,10 +385,10 @@ def test_registered_source_fills_x_comments(tmp_path):
     assert src.calls == [("https://x.com/a/status/1", 1, "vid1")]  # gets yt-dlp's info too
     assert not any(p.get("getcomments") for p in sc.calls)  # a non-yt-dlp source adds no yt-dlp params
     s = b.meta["comments_summary"]
-    assert (s["source"], s["sort"], s["top_level"], s["total"], s["max_depth"]) == ("twscrape", "likes", 1, 2, 1)
+    assert (s["source"], s["ranked_by"], s["top_level"], s["total"], s["max_depth"]) == ("twscrape", "score", 1, 2, 1)
     tree = json.loads((tmp_path / "job" / "src" / "comments.json").read_text())
     assert tree[0]["id"] == "r2" and tree[0]["replies"][0]["id"] == "r2a"
-    assert set(tree[0]) == {"id", "author", "text", "likes", "timestamp", "replies"}
+    assert set(tree[0]) == {"id", "author", "text", "likes", "reply_count", "timestamp", "replies"}
     assert "comments" not in b.meta["missing"]
 
 
@@ -429,3 +432,50 @@ def test_ytdlp_source_can_be_registered_for_tiktok(tmp_path):
     assert any(p.get("getcomments") for p in sc.calls)
     s = b.meta["comments_summary"]
     assert (s["source"], s["top_level"], s["max_depth"]) == ("yt-dlp", 2, 1)
+
+
+def ig_info():
+    return yt_info(extractor_key="Instagram", subtitles={}, automatic_captions={})
+
+
+def test_instagram_with_cookies_is_popular(tmp_path):
+    cookies = tmp_path / "c.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n")
+    sc = Scenario(ig_info(), comments=[com("x", likes=1), com("y", likes=9)])
+    b = fetch_bundle(
+        "https://www.instagram.com/reel/abc/", tmp_path / "job", ydl_factory=sc.factory, cookies_file=cookies
+    )
+    s = b.meta["comments_summary"]
+    assert (s["order"], s["ranked_by"]) == ("popular", "score")
+    assert "comment_order" not in b.meta["missing"]
+
+
+def test_pool_and_order_recorded_for_score_ranking(tmp_path):
+    src = FakeSource("twscrape", result=NESTED)
+    b = fetch_bundle(
+        "https://x.com/a/status/1",
+        tmp_path / "job",
+        ydl_factory=Scenario(x_info()).factory,
+        comments=CommentOptions(top=3, pool_factor=4),
+        comment_sources={"x": (src,)},
+    )
+    s = b.meta["comments_summary"]
+    assert s["pool"] == {"requested": 12, "received": 2}
+    assert (s["order"], s["ranked_by"]) == ("popular", "score")
+
+
+def test_no_source_order_reason(tmp_path):
+    b = fetch_bundle("https://x.com/a/status/1", tmp_path / "job", ydl_factory=Scenario(x_info()).factory)
+    s = b.meta["comments_summary"]
+    assert s["order"] == "not popular: not supported by yt-dlp; see #22"
+    assert s["ranked_by"] is None and s["pool"] is None
+
+
+def test_comments_not_requested_has_no_order(tmp_path):
+    b = fetch_bundle(
+        "https://www.youtube.com/watch?v=x",
+        tmp_path / "job",
+        ydl_factory=Scenario(yt_info()).factory,
+        comments=CommentOptions(top=0),
+    )
+    assert b.meta["comments_summary"]["order"] is None

@@ -39,10 +39,18 @@ Details:
 - **Subtitles.** Every uploaded track is kept (preferred languages first). Auto-generated tracks are kept in the source language and in `fetch.subtitle_langs` (default `ja`, `en`). `.vtt` is preferred, then `.srt`. Each entry in `meta.json` → `subtitles[]` records `lang`, `kind` (`manual` or `auto`), `source_language` and `file`; a failed track gets a `reason` instead. `subtitle_languages_available` lists every track the platform offered.
 - **Comments.**
   - Comments come from pluggable **comment sources** (`lss.fetch.comment_sources`). The pipeline is source → raw comments (flat with `parent` ids, or nested with `replies`) → `to_tree` → top-X / depth-Y trim → `comments.json`.
-  - Default sources: yt-dlp for YouTube, Shorts and Instagram. For YouTube we ask for "top" order with a capped count (`max_comments` derived from top / depth / max_replies); other sources are ranked by likes.
+  - Default sources: yt-dlp for YouTube, Shorts and Instagram.
+- **Comment order: popular, like the app shows.**
+  - **Platform ranking first.** When a source can get the platform's own ranking, top-level comments keep it (`ranked_by: platform`). YouTube: "top" (`comment_sort=top`). For the #22 sources: TikTok's default order and X's "most relevant".
+  - **Otherwise a score** (`ranked_by: score`): likes + reply count. The reply count is the platform's own (`reply_count` / `child_comment_count`) when the source gives one, else the replies received. Ties: older first. Replies are always ranked by the same score, on every platform.
+  - **Candidate pool.** Before ranking, a source fetches `top × pool_factor` top-level candidates (default 5×, capped by `max_pool`, default 500) and `max_replies × pool_factor` replies per thread. YouTube's top-level comments are already ranked, so it asks for `top` of them plus the reply pool.
+  - **Never pretends.** `comments_summary.order` is `popular`, or `not popular: <reason>`:
+    - Instagram returns its popular comments (and replies) only to a logged-in session. Without cookies: `not popular: no login`, plus `missing.comment_order`.
+    - X and TikTok today: `not popular: not supported by yt-dlp; see #22`.
+  - yt-dlp passes no reply counts for YouTube or Instagram, so their score uses the replies received. Instagram via yt-dlp returns no replies at all, so its score is likes only.
   - yt-dlp returns no comments for X or TikTok (only `comment_count`), so they have no default source: comments stay empty with the reason `not supported by yt-dlp; see #22`.
   - The cut to top-X / depth-Y and the per-comment reply cap (`max_replies`) happen in our own code (`lss.fetch.comments`), whatever the platform returned.
-  - `comments_summary` records the request, `source`, `sort`, how many the platform returned, and what was kept.
+  - `comments_summary` records the request, `source`, `order`, `ranked_by`, `pool` (`requested` / `received` top-level candidates), how many the platform returned, and what was kept. Each comment in `comments.json` has `reply_count`.
   - A follow-up adds sources by implementing `CommentSource` (`name`, `platform_sorted`, `max_depth`, `ydl_params()`, `fetch()`) and registering them per platform, e.g. twscrape for X and a client for the Evil0ctal TikTok sidecar (research: #22). Sources are tried in order; a failing source is recorded in `missing.comments` and the job still succeeds.
 - **Supported sites only.** yt-dlp runs with only the YouTube, TikTok, Instagram and X extractors enabled. Any other URL, including internal hosts like `http://llm-a:8080/`, is refused as `unsupported` before any request is made. Playlists and channel pages are refused too. `lss fetch --any-site` lifts this for local experiments.
 
