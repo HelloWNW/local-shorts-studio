@@ -15,6 +15,7 @@ name: lss
 services:
   llm-a:
     extends: { file: llm-common.yaml, service: llm }
+    cpus: ${LSS_LLM_A_CPUS:-4}  # MoE expert layers run on the CPU
     environment:
       CUDA_VISIBLE_DEVICES: "${GPU_SLOT_A_UUID:?set GPU_SLOT_A_UUID in .env}"
     deploy:

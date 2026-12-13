@@ -22,6 +22,8 @@ services:
       - ${LSS_MODELS_DIR:-../models}:/models:ro
     networks: [lss-internal]
     restart: unless-stopped
+    # CPU cap, so a slot can't starve other services. The text slot sets its own, higher one.
+    cpus: ${LSS_LLM_CPUS:-2}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
       interval: 15s
