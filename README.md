@@ -638,8 +638,9 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 
 1. Sample **3–6 low-res frames** across the clip.
 2. Vision model → `scene/scene.json`, in English: what happens in each frame, setting, people, action, objects, and **burned-in text** (position of every text block, plus the main `region`: `top`, `middle` or `bottom`). CLI: `lss scene <job_dir>`.
-3. Text LLM → `narration/script.json` in the target language, from subtitles + metadata + comments + scene description. CLI: `lss script <job_dir> --lang ja|en`. Two calls:
+3. Text LLM → `narration/script.json` in the target language, from subtitles + metadata + comments + scene description. CLI: `lss script <job_dir> --lang ja|en`. Two calls, three if somebody speaks:
    - **Plan:** the angle (setup, twist, punchline) and whether the speech or the event carries the video.
+   - **Dialogue:** who says each line, and a localized version of it for the on-screen dialogue. If this fails, the plain translation from §7.7 is used.
    - **Write:** voice lines, on-screen captions (inner voice, emphasis, reaction), sound effect times, the two-line hook title, and the upload title and description. Commenter names are never sent to the model.
    - **How much voice** (`narration.voiceover`: `auto`, `none`, `minimal`, `full`): `auto` gives talking videos at most two short remarks, and tells the whole story for videos without meaningful speech and for clips cut from a much longer source.
    - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 7.5 characters/s for `ja`, 2.5 words/s for `en`, to be calibrated from TTS durations ⚠️). A closing remark may hold the last frame for up to 3 s.

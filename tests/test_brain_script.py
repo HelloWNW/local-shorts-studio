@@ -25,6 +25,9 @@ PLAN = {
 }
 
 
+DIALOGUE = {"lines": [{"id": 1, "speaker": "猫", "text": "どうも、相席いいですか"}]}
+
+
 def _line(slot, text, kind="comment"):
     return {"slot": slot, "text": text, "kind": kind}
 
@@ -173,8 +176,11 @@ def test_talking_clip_gets_minimal_voice_and_a_hold(tmp_path):
     job = make_job(tmp_path, transcript([sentence(0, 17, "hey guys")], duration=17.5, words=words), scene__scene=SCENE)
     out = _written([_line(1, "Honestly, they picked him.", "outro")], hook_title_1="They chose him", hook_title_2="",
                    captions=[], title="New bench", description="Cats.")  # fmt: skip
-    with fake_slots([{**PLAN, "content_type": "talking", "characters": []}, out]) as (slots, fake):
+    said = {"lines": [{"id": 1, "speaker": "", "text": "Hi folks"}]}
+    with fake_slots([{**PLAN, "content_type": "talking", "characters": []}, said, out]) as (slots, fake):
         r = write_script(job, slots, "en")
+    # Same language: the words stay as spoken, whatever the model sends back.
+    assert [(x["text"], x["speaker"]) for x in r["dialogue"]] == [("hey guys", None)]
     assert r["voiceover"] == "minimal" and r["hook_title"] == ["They chose him"]
     (line,) = r["lines"]
     assert line["start"] == 17.2 and 0 < r["end_hold_sec"] <= 3
@@ -197,8 +203,9 @@ def test_voiceover_none_still_has_captions(tmp_path):
 def test_clip_times_are_relative_to_the_chosen_segment(tmp_path):
     asr = transcript([sentence(0, 90, "before"), sentence(101, 110, "inside")], duration=600)
     job = make_job(tmp_path, asr, scene__scene=SCENE, highlight__segments={"segments": [{"start": 100, "end": 130}]})
-    with fake_slots([PLAN, _written([_line(i, "すごいぞ") for i in range(1, 6)])]) as (slots, fake):
+    with fake_slots([PLAN, DIALOGUE, _written([_line(i, "すごいぞ") for i in range(1, 6)])]) as (slots, fake):
         r = write_script(job, slots, "ja")
+    assert (r["dialogue"][0]["start"], r["dialogue"][0]["end"]) == (1.0, 10.0)
     assert "[1.0-10.0] inside" in fake.prompts()[0] and "before" not in fake.prompts()[0]
     assert all(x["start"] >= 10.2 and x["end"] <= 30 for x in r["lines"])
 
@@ -206,9 +213,20 @@ def test_clip_times_are_relative_to_the_chosen_segment(tmp_path):
 def test_translated_cues_are_preferred(tmp_path):
     cues = {"lang": "ja", "cues": [{"start": 1, "end": 2, "text": "どうも", "source_text": "hey"}]}
     job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE, subs__cues=cues)
-    with fake_slots([PLAN, _written(FULL_JA[:2])]) as (slots, fake):
-        write_script(job, slots, "ja")
+    with fake_slots([PLAN, DIALOGUE, _written(FULL_JA[:2])]) as (slots, fake):
+        r = write_script(job, slots, "ja")
+    assert r["dialogue"] == [
+        {"start": 1, "end": 2, "text": "どうも、相席いいですか", "speaker": "猫", "source_text": "hey"}
+    ]
+    assert "1. [1.0-2.0 s] hey" in fake.prompts()[1] and r["characters"] == ["猫"]
     assert "[1.0-2.0] どうも (original: hey)" in fake.prompts()[0]
+
+
+def test_failed_dialogue_is_a_warning_not_a_failed_job(tmp_path):
+    job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE)
+    with fake_slots([PLAN, {"lines": []}, "{oops", _written(FULL_JA[:2])]) as (slots, _):
+        r = write_script(job, slots, "ja")
+    assert r["dialogue"] == [] and "dialogue" in r["warnings"][0] and r["lines"]
 
 
 def test_wrong_language_is_repaired(tmp_path):

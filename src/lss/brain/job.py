@@ -47,6 +47,7 @@ class Transcript:
     duration: float | None
     sentences: list[dict]  # {start, end, text}
     words: list[dict] = field(default_factory=list)  # {start, end, word}
+    cues: list[dict] = field(default_factory=list)  # like sentences, but short enough to display
 
 
 def load_transcript(job_dir: Path) -> Transcript:
@@ -58,17 +59,23 @@ def load_transcript(job_dir: Path) -> Transcript:
             raise BrainError("asr/transcript.json not found; run the asr stage first")
         rec = read_json(found[0])
     sentences = rec.get("sentences") or rec.get("segments") or rec.get("cues") or []
+    cues = rec.get("cues") or sentences
+
+    def texts(items: list[dict]) -> list[dict]:
+        return [
+            {"start": float(s["start"]), "end": float(s["end"]), "text": clean(s["text"])}
+            for s in items
+            if clean(s.get("text"))
+        ]
+
     words = rec.get("words") or [w for s in rec.get("segments") or [] for w in s.get("words") or []]
     return Transcript(
         language=rec.get("language"),
         speechless=bool(rec.get("speechless")) or not sentences,
         speech_ratio=float(rec.get("speech_ratio") or 0.0),
         duration=rec.get("duration_sec"),
-        sentences=[
-            {"start": float(s["start"]), "end": float(s["end"]), "text": clean(s["text"])}
-            for s in sentences
-            if clean(s.get("text"))
-        ],
+        sentences=texts(sentences),
+        cues=texts(cues),
         words=[w for w in words if isinstance(w, dict) and w.get("start") is not None and w.get("end") is not None],
     )
 

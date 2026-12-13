@@ -1,8 +1,9 @@
 """Commentary script (README §7.8): what our voice says, when, and the on-screen commentary -> narration/script.json.
 
-Two text-model calls. The first reads everything and picks the angle (often the twist viewers point out in the
-comments) and whether speech or the event carries the video. From that the code decides how much voice-over there is
-and where it fits; the second call writes one line per free slot, the captions, sound effects, titles and description.
+Two text-model calls, three if somebody speaks. The first reads everything and picks the angle (often the twist
+viewers point out in the comments) and whether speech or the event carries the video. From that the code decides how
+much voice-over there is and where it fits. The next call labels the speakers and localizes what they say, and the
+last one writes one line per free slot, the captions, sound effects, titles and description.
 """
 
 from __future__ import annotations
@@ -154,6 +155,33 @@ Return:
 - characters: short labels in {lang_name} for who appears (like "man", "cat"), used above captions."""
 
 
+def _dialogue_prompt(material: str, plan: dict, cues: list[dict], code: str, translate: bool) -> str:
+    lang = language(code)
+    rows = "\n".join(f"{i}. [{c['start']:.1f}-{c['end']:.1f} s] {c['source_text']}" for i, c in enumerate(cues, 1))
+    task = (
+        f"""- text: the line in {lang.name}, as a native {lang.name} speaker would say it in this situation.
+  Localize, don't translate word for word: short, punchy, the joke must work in {lang.name}. Keep who says what to
+  whom, and keep the meaning: never invent a new statement. The source is speech recognition: fix obvious mishearings
+  from context.
+  At most {lang.caption * 2} characters."""
+        if translate
+        else "- text: the line unchanged."
+    )
+    return f"""Prepare the on-screen dialogue of this short.
+
+{material}
+
+Angle: {plan["angle"]}
+
+Lines, in order:
+{rows}
+
+For every line return:
+- id: its number.
+- speaker: who says it, one of {", ".join(plan["characters"]) or "(no labels)"}; empty string if you can't tell.
+{task}"""
+
+
 def _write_prompt(material: str, plan: dict, slots: list[Span], clip: float, code: str, per_sec: float, level: str):
     lang = language(code)
     if slots:
@@ -200,10 +228,11 @@ Return:
 - description: one or two sentences for the upload description, no hashtags, no links."""
 
 
-def _write_schema(n_slots: int, tags: Sequence[str]) -> dict:
+def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str]) -> dict:
     line = obj(slot={"type": "integer", "enum": list(range(1, n_slots + 1)) or [1]}, text=STR,
                kind=enum("intro", "comment", "critique", "outro"))  # fmt: skip
-    caption = obj(start=NUM, end=NUM, text=STR, kind=enum("inner_voice", "emphasis", "reaction"), speaker=STR)
+    caption = obj(start=NUM, end=NUM, text=STR, kind=enum("inner_voice", "emphasis", "reaction"),
+                  speaker=enum(*characters, ""))  # fmt: skip
     return obj(
         hook_title_1=STR,
         hook_title_2=STR,
@@ -294,6 +323,54 @@ def shorten(
 # ---------- stage ----------
 
 
+def _source_cues(job_dir: Path, t: Transcript, start: float, end: float) -> list[dict]:
+    """What is said, as display units in clip time: subs/cues.json if it exists, else the transcript's cues."""
+    cues = (read_json(job_dir / "subs" / "cues.json", {}) or {}).get("cues") or []
+    if cues:
+        found = [(c["start"], c["end"], clean(c.get("source_text") or c["text"])) for c in cues]
+    elif t.speechless:
+        found = []
+    else:
+        found = [
+            (max(0.0, c["start"] - start), min(end, c["end"]) - start, c["text"])
+            for c in t.cues
+            if c["end"] > start and c["start"] < end
+        ]
+    return [{"start": round(s, 3), "end": round(e, 3), "source_text": text} for s, e, text in found if text]
+
+
+def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], lang: str, translate: bool):
+    """(dialogue captions with speaker labels, timing records). Text that needs no translation is kept as it is."""
+    ids = list(range(1, len(cues) + 1))
+    item = obj(id={"type": "integer", "enum": ids}, speaker=enum(*plan["characters"], ""), text=STR)
+
+    def check(d: dict) -> list[str]:
+        problems = []
+        if sorted(x["id"] for x in d["lines"]) != ids or any(not clean(x["text"]) for x in d["lines"]):
+            problems.append(f"return every line from 1 to {len(ids)} exactly once, none empty")
+        if translate and wrong_language([x["text"] for x in d["lines"]], lang):
+            problems.append(f"write text in {language(lang).name}")
+        return problems
+
+    reply = ask(
+        slots, "text_llm", [system, user_message(_dialogue_prompt(material, plan, cues, lang, translate))],
+        obj(lines=arr(item, min_items=len(ids), max_items=len(ids))), step="dialogue", check=check,
+        max_tokens=200 + 90 * len(ids),
+    )  # fmt: skip
+    by_id = {x["id"]: x for x in reply.data["lines"]}
+    out = [
+        {
+            "start": c["start"],
+            "end": c["end"],
+            "text": clean(by_id[i]["text"]) if translate else c["source_text"],
+            "speaker": by_id[i]["speaker"] or None,
+            "source_text": c["source_text"],
+        }
+        for i, c in enumerate(cues, 1)
+    ]
+    return out, reply.calls
+
+
 def _speech_lines(job_dir: Path, t: Transcript, start: float, end: float) -> list[str]:
     """What is said, in clip time: the translated cues if they exist, else the source transcript."""
     cues = (read_json(job_dir / "subs" / "cues.json", {}) or {}).get("cues") or []
@@ -347,12 +424,19 @@ def write_script(
         max_tokens=600,
     )  # fmt: skip
     plan, calls = planned.data, planned.calls
-    plan["characters"] = [c for c in (clean(c, 20) for c in plan["characters"]) if c]
+    plan["characters"] = [c for c in dict.fromkeys(clean(c, 20) for c in plan["characters"]) if c]
     content_type = plan["content_type"] if speech else "situation"
     level = voice_level(
         voiceover or settings.voiceover, content_type, speechless=not speech, cut_ratio=clip / source if source else 1.0
     )
     places = voice_slots(speech, clip, level)
+    dialogue: list[dict] = []
+    if cues := _source_cues(job_dir, t, start, end):
+        try:
+            dialogue, used = _dialogue(slots, system, material, plan, cues, lang, translate=t.language != lang)
+            calls = calls + used
+        except BrainError as e:  # the plain translation in subs/cues.json still works
+            warnings.append(f"no speaker-labelled dialogue: {e}")
 
     def check(d: dict) -> list[str]:
         used = [x["slot"] for x in d["lines"]]
@@ -374,8 +458,9 @@ def write_script(
 
     prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level)
     reply = ask(
-        slots, "text_llm", [system, user_message(prompt)], _write_schema(len(places), sfx_tags), step="write",
-        check=check, advise=advise, max_tokens=1800, temperature=0.6,
+        slots, "text_llm", [system, user_message(prompt)],
+        _write_schema(len(places), sfx_tags, plan["characters"]),
+        step="write", check=check, advise=advise, max_tokens=1800, temperature=0.6,
     )  # fmt: skip
     d = reply.data
     calls = calls + reply.calls
@@ -406,6 +491,8 @@ def write_script(
         "angle": clean(plan["angle"]),
         "hook_title": hook_title,
         "keywords": [k for k in dict.fromkeys(clean(k) for k in d["keywords"]) if k and k in shown],
+        "characters": plan["characters"],
+        "dialogue": dialogue,
         "lines": lines,
         "captions": sorted(captions, key=lambda c: c["start"]),
         "sfx": tidy_sfx(d["sfx"], clip, speech, max_sfx),
