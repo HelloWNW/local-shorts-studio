@@ -1,0 +1,260 @@
+"""tts service: a small HTTP API on lss-internal in front of Irodori-TTS-Server (Irodori-TTS v5). Stdlib only.
+
+    POST /v1/audio/speech            OpenAI-compatible; returns audio. Header X-LSS-TTS-Device = device used.
+    POST /v1/audio/speech/duration   predicted length of the same request, without synthesizing
+    POST /unload                     stop the model and free its VRAM (it loads again on the next request)
+    GET  /health                     {"status", "busy", "loaded", "device", "devices", "checkpoint", "models", ...}
+
+    python -m lss.tts.service [--port 8093] [--config /config/config.yaml]
+    python -m lss.tts.service download               model download into $HF_HOME (needs network)
+
+Voices are described by captions only. Reference audio (voice cloning), voice uploads, continuation and LoRA paths of
+the upstream server are refused here: the project does not clone real people's voices.
+Devices follow placement.tts with fallback, then CPU (lss.tts.engine). If LSS_TTS_API_KEY is set, POST requests need
+`Authorization: Bearer <key>`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from lss.asr.devices import candidates_for
+from lss.config import DEFAULT_TTS_CHECKPOINT, TTS_BASE_CHECKPOINT, Config, TtsSettings, load_config
+from lss.tts.engine import Engine, EngineError
+
+MAX_BODY = 64 * 1024
+CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
+WATERMARK_REPO = "sony/silentcipher"
+# Reviewed revisions (some files are pickles, so a moving `main` is not acceptable): repo -> (commit, files).
+MODELS: dict[str, tuple[str, list[str] | None]] = {
+    "Aratako/Irodori-TTS-v5-Small": (
+        "4d96f8a7c51ae62c70b89ee34b735e521eb074c6",
+        ["model.safetensors", "tokenizer/*"],
+    ),
+    CODEC_REPO: ("47376ee24834d7a05a48ebabfe3cde29b3c5e214", ["weights.pth"]),
+    # Whole repo: its loader asks for all of it, and offline a partial snapshot fails (audio is then not watermarked).
+    WATERMARK_REPO: ("a1c4d021905e0dc5b24be5f68db5fc4dba410ee1", None),
+    "Aratako/Irodori-TTS-v5-Small-Quantized": (
+        "7d55569c9b1c54fc2713a4cf93e8d7d21187b3f1",
+        ["int8-weight-only/*", "tokenizer/*"],
+    ),
+}
+SPEECH_PATHS = ("/v1/audio/speech", "/v1/audio/speech/duration")
+TOP_FIELDS = {"model", "input", "voice", "response_format", "speed", "irodori"}
+IRODORI_FIELDS = {
+    "voice_caption",
+    "style_caption",
+    "seed",
+    "num_steps",
+    "seconds",
+    "min_seconds",
+    "max_seconds",
+    "duration_scale",
+    "cfg_scale_text",
+    "cfg_scale_voice",
+    "cfg_scale_style",
+    "cfg_scale_tag",
+    "cfg_guidance_mode",
+    "trim_tail",
+    "chunking_enabled",
+    "chunk_min_chars",
+}
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def _error(code: str, cls: str, message: str) -> dict:
+    return {"error": {"code": code, "class": cls, "message": message}}
+
+
+def clean_request(body) -> dict:
+    """Keep the request to text + captions + sampling options; anything else is an error, not silently dropped."""
+    if not isinstance(body, dict):
+        raise BadRequest("body must be a JSON object")
+    if unknown := set(body) - TOP_FIELDS:
+        raise BadRequest(f"unsupported field(s): {', '.join(sorted(unknown))}")
+    if not isinstance(body.get("input"), str) or not body["input"].strip():
+        raise BadRequest("input must be a non-empty string")
+    if body.get("voice") not in (None, "none"):
+        raise BadRequest('voice must be "none": voices are described with irodori.voice_caption')
+    opts = body.get("irodori") or {}
+    if not isinstance(opts, dict):
+        raise BadRequest("irodori must be a JSON object")
+    if unknown := set(opts) - IRODORI_FIELDS:
+        raise BadRequest(f"unsupported irodori option(s): {', '.join(sorted(unknown))}")
+    return {**body, "model": "irodori-tts", "voice": "none", "irodori": opts}
+
+
+class TtsService:
+    def __init__(self, engine: Engine, *, api_key: str | None = None, hf_home: str | None = None):
+        self.engine = engine
+        self.api_key = api_key or None
+        self.hf_home = Path(hf_home) if hf_home else None
+
+    def authorized(self, header: str | None) -> bool:
+        if self.api_key is None:
+            return True
+        return hmac.compare_digest((header or "").encode(), f"Bearer {self.api_key}".encode())
+
+    def speech(self, path: str, body) -> tuple[int, bytes, str, dict[str, str]]:
+        try:
+            req = clean_request(body)
+        except BadRequest as e:
+            return _json(400, _error("bad_request", "non_retryable_input", str(e)))
+        try:
+            r = self.engine.request(path, json.dumps(req, ensure_ascii=False).encode("utf-8"))
+        except EngineError as e:
+            return _json(503, {**_error("tts_failed", "retryable_device", str(e)), "attempts": e.attempts})
+        return r.status, r.body, r.content_type, {**r.headers, "X-LSS-TTS-Device": r.device}
+
+    def health(self) -> dict:
+        e = self.engine
+        present = self._models_present()
+        return {
+            "status": "ok" if all(present.values()) and e.candidates else "degraded",
+            "busy": e.busy,
+            "loaded": e.device is not None,
+            "device": e.device,
+            "devices": [c.name for c in e.candidates],
+            "checkpoint": e.checkpoint,
+            "load_sec": e.load_sec,
+            "attempts": e.attempts,
+            "models": present,
+        }
+
+    def _models_present(self) -> dict[str, bool]:
+        checkpoint = "/".join(self.engine.checkpoint.split("/")[:2])
+        repos = list(dict.fromkeys([checkpoint, TTS_BASE_CHECKPOINT, CODEC_REPO, WATERMARK_REPO]))  # base: CPU
+        if self.hf_home is None:
+            return {}
+        refs = {r: self.hf_home / "hub" / f"models--{r.replace('/', '--')}" / "refs" / "main" for r in repos}
+        return {r: p.is_file() for r, p in refs.items()}
+
+
+def _json(status: int, payload: dict) -> tuple[int, bytes, str, dict[str, str]]:
+    return status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", {}
+
+
+def make_handler(service: TtsService) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "lss-tts"
+
+        def _send(self, status: int, data: bytes, ctype: str, headers: dict[str, str]) -> None:
+            self.send_response(status)
+            for k, v in {"Content-Type": ctype, "Content-Length": str(len(data)), **headers}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/health":
+                self._send(*_json(200, service.health()))
+            else:
+                self._send(*_json(404, _error("not_found", "non_retryable_input", "unknown path")))
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not service.authorized(self.headers.get("Authorization")):
+                self._send(*_json(401, _error("unauthorized", "non_retryable_input", "missing or wrong bearer token")))
+                return
+            if self.path == "/unload":
+                self._send(*_json(200, {"unloaded": service.engine.unload()}))
+                return
+            if self.path not in SPEECH_PATHS:
+                self._send(*_json(404, _error("not_found", "non_retryable_input", "unknown path")))
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if not 0 <= length <= MAX_BODY:
+                msg = f"body must be <= {MAX_BODY} bytes"
+                self._send(*_json(413, _error("body_too_large", "non_retryable_input", msg)))
+                return
+            try:
+                body = json.loads(self.rfile.read(length) or b"null")
+            except ValueError:
+                self._send(*_json(400, _error("bad_json", "non_retryable_input", "body is not valid JSON")))
+                return
+            self._send(*service.speech(self.path, body))
+
+        def log_message(self, fmt: str, *args) -> None:
+            sys.stderr.write(f"tts: {self.address_string()} {fmt % args}\n")
+
+    return Handler
+
+
+def download(args: list[str]) -> int:
+    """Fetch the pinned model revisions into $HF_HOME. The service itself is offline and never downloads."""
+    if args:
+        print("usage: python -m lss.tts.service download", file=sys.stderr)
+        return 2
+    os.environ["HF_HUB_OFFLINE"] = "0"
+    from huggingface_hub import snapshot_download
+
+    for repo, (commit, files) in MODELS.items():
+        snapshot = Path(snapshot_download(repo, revision=commit, allow_patterns=files))
+        # The engine asks for `main`: point it at the reviewed commit, so offline lookups find it.
+        ref = snapshot.parents[1] / "refs" / "main"
+        ref.parent.mkdir(exist_ok=True)
+        ref.write_text(commit, encoding="utf-8")
+        print(f"{repo}@{commit[:12]}: {snapshot}", flush=True)
+    return 0
+
+
+def _idle_loop(engine: Engine, idle_sec: int) -> None:
+    while True:
+        time.sleep(min(idle_sec, 10))
+        if engine.unload_if_idle(idle_sec):
+            print(f"tts: model unloaded after {idle_sec} s idle", file=sys.stderr, flush=True)
+
+
+def _load_cfg(path: str | None) -> Config | None:
+    p = Path(path or os.environ.get("LSS_CONFIG", "/config/config.yaml"))
+    if p.is_file():
+        return load_config(p)
+    if path:
+        raise SystemExit(f"config not found: {p}")
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["download"]:
+        return download(argv[1:])
+    ap = argparse.ArgumentParser(prog="lss.tts.service")
+    ap.add_argument("--host", default=os.environ.get("LSS_TTS_HOST", "0.0.0.0"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("LSS_TTS_PORT", "8093")))
+    ap.add_argument("--config", help="config.yaml (default: $LSS_CONFIG or /config/config.yaml if present)")
+    args = ap.parse_args(argv)
+    cfg = _load_cfg(args.config)
+    settings = cfg.tts if cfg else TtsSettings()
+    engine = Engine(
+        candidates_for(cfg, task="tts"),
+        checkpoint=os.environ.get("LSS_TTS_MODEL") or (cfg.models.tts if cfg else DEFAULT_TTS_CHECKPOINT),
+        min_free_vram_mb=settings.min_free_vram_mb,
+    )
+    service = TtsService(engine, api_key=os.environ.get("LSS_TTS_API_KEY"), hf_home=os.environ.get("HF_HOME"))
+    if settings.idle_unload_sec:
+        threading.Thread(target=_idle_loop, args=(engine, settings.idle_unload_sec), daemon=True).start()
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(service))
+    devices = ", ".join(c.name for c in engine.candidates)
+    print(f"tts service on :{args.port}, devices {devices}", file=sys.stderr, flush=True)
+    try:
+        srv.serve_forever()
+    finally:
+        engine.unload()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

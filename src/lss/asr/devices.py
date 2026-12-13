@@ -1,4 +1,4 @@
-"""Which devices ASR may run on, in order, from config `placement.asr`."""
+"""Which devices ASR (and tts) may run on, in order, from config `placement.<task>`."""
 
 from __future__ import annotations
 
@@ -37,10 +37,10 @@ def _gpu(cfg: Config, name: str) -> Candidate:
     return Candidate(name, "cuda", cfg.gpus[name].uuid, CUDA_COMPUTE_TYPES)
 
 
-def candidates_for(cfg: Config | None, device: str | None = None) -> list[Candidate]:
+def candidates_for(cfg: Config | None, device: str | None = None, *, task: str = "asr") -> list[Candidate]:
     """Devices to try, in order.
 
-    device=None walks `placement.asr` (CPU is always the last resort); "cpu" forces CPU;
+    device=None walks `placement.<task>` (CPU is always the last resort); "cpu" forces CPU;
     a GPU name from `gpus` uses only that GPU.
     """
     if device == "cpu":
@@ -53,7 +53,7 @@ def candidates_for(cfg: Config | None, device: str | None = None) -> list[Candid
         if device not in cfg.gpus:
             raise ValueError(f"unknown device '{device}' (choose cpu or one of: {', '.join(cfg.gpus)})")
         return [_gpu(cfg, device)]
-    out = [CPU if name == "cpu" else _gpu(cfg, name) for name in cfg.placement.asr]
+    out = [CPU if name == "cpu" else _gpu(cfg, name) for name in getattr(cfg.placement, task)]
     if not any(c.kind == "cpu" for c in out):
         out.append(CPU)
     return out

@@ -40,6 +40,7 @@ flowchart LR
     asr["asr<br/>speech to text"]
     reframe["reframe<br/>face tracking, 9:16"]
     render["render<br/>subtitles, audio mix"]
+    tts["tts<br/>narration voice"]
   end
   subgraph nogpu["No GPU (CPU)"]
     cloudflared["cloudflared<br/>MCP tunnel"]
@@ -47,8 +48,7 @@ flowchart LR
     orchestrator["orchestrator<br/>job queue"]
     fetch["fetch<br/>download bundle"]
     translate["translate<br/>DeepL client"]
-    tts["tts<br/>VOICEVOX"]
-    uploader["uploader<br/>YouTube"]
+        uploader["uploader<br/>YouTube"]
     cflogin["cloudflared-login<br/>login tunnel"]
     sessionlogin["session-login<br/>remote browser login"]
     egressproxy["egress-proxy<br/>allowlist proxy"]
@@ -82,7 +82,7 @@ flowchart LR
   sessioncheck -- "checks sessions still valid" --> store
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,gateway,orchestrator,translate,tts,uploader planned
+  class cloudflared,gateway,orchestrator,translate,uploader planned
 ```
 
 | Container | GPU | Status |
@@ -95,7 +95,8 @@ flowchart LR
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
 | `render` | none | in repo |
-| `mcp-gateway`, `orchestrator`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
+| `tts` | GPU 3, else the next GPU with enough free VRAM, else CPU | in repo |
+| `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
 
@@ -235,7 +236,7 @@ Input: URL (YouTube, YouTube Shorts, TikTok, Instagram Reels, X) + options
   ├─ 7. translate     any language → Japanese, re-segmented                 local text LLM
   ├─ 8. describe      scene description from a few frames                   local vision model
   ├─ 9. script        narration script fitted to clip length                local text LLM
-  ├─ 10. tts          narration audio                                       VOICEVOX (CPU)
+  ├─ 10. tts          narration audio                                       Irodori-TTS v5
   ├─ 11. sfx          tagged SFX + timings (capped)                         LLM picks, ffmpeg mixes
   ├─ 12. render       burn ASS subtitles, duck original audio, loudness     ffmpeg (CPU)
   └─ 13. upload       YouTube private → verify → delete local → return link
@@ -277,7 +278,7 @@ When a video has little or no speech (music, ASMR, visual gags), 1 is empty. Hig
 | `asr` | faster-whisper | per `asr` priority list |
 | `llm-<slot>` | One inference server per GPU slot (llama.cpp server; Ollama also works for dense models). Loads whichever model the orchestrator asks for: text, vision, or a combined multimodal model. | 1 GPU (+ system RAM for MoE experts) |
 | `translate` | DeepL client (when `translate.backend: deepl`); otherwise translation runs on `text_llm` | — |
-| `tts` | VOICEVOX engine | — (CPU) |
+| `tts` | Irodori-TTS v5 (narration voice) | per `tts` priority list |
 | `uploader` | YouTube Data API upload + status polling | — |
 | `cloudflared` | Tunnel to Cloudflare (no open inbound ports) | — |
 
@@ -292,7 +293,7 @@ cloudflared ──► mcp-gateway ──► orchestrator ──┬─► fetch  
                                 quota, SQLite) ├─► asr
                                                ├─► llm-a…n    (text / vision, one per GPU)
                                                ├─► translate  (DeepL, optional)
-                                               ├─► tts        (VOICEVOX)
+                                               ├─► tts        (Irodori-TTS v5)
                                                └─► uploader ──► YouTube (private)
             shared volume: /data/jobs/<job_id>/{src,work,out}
 ```
@@ -321,7 +322,7 @@ flowchart LR
     orch["orchestrator<br/>queue, GPU admission,<br/>retries, SQLite"]
     reframe["reframe<br/>face tracking"]
     asr["asr<br/>faster-whisper"]
-    tts["tts<br/>VOICEVOX (CPU)"]
+    tts["tts<br/>Irodori-TTS v5"]
     subgraph slots["llm-&lt;slot&gt;: one llama.cpp server per GPU"]
       llma["llm-a<br/>GPU_SLOT_A_UUID"]
       llmb["llm-b<br/>GPU_SLOT_B_UUID<br/>(2+ GPUs)"]
@@ -342,7 +343,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,translate,uploader,gateway,orch,tts planned
+  class cloudflared,translate,uploader,gateway,orch planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -354,7 +355,8 @@ flowchart LR
 | `reframe` | `compose/compose.yaml` | `lss-internal` | first working GPU in `placement.reframe`, else CPU | in repo (`services/reframe/`): `POST /reframe` → vertical clip, port 8092 (not published) |
 | `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
-| `mcp-gateway`, `orchestrator`, `translate`, `tts`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
+| `tts` | `compose/compose.yaml` | `lss-internal` | first GPU in `placement.tts` with enough free VRAM, else CPU | in repo: OpenAI-compatible `POST /v1/audio/speech` on port 8093 (not published); see [services/tts](services/tts/README.md) |
+| `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
 
@@ -390,7 +392,8 @@ Each task has an ordered **GPU priority list** in config (`placement`, §10), se
 | `text_llm` (highlight, script, SFX; translation if local) | `[gpu0]` | `[gpu0, gpu1]` | Wait (bounded), then `deferred_gpu_busy` |
 | `asr` | `[gpu0, cpu]` | `[gpu2, gpu1, cpu]` | Run on CPU |
 | `reframe` (decode, encode, shot detection; face detection itself is CPU) | `[gpu0, cpu]` | `[gpu2, gpu1, cpu]` | Run on CPU |
-| Final render, TTS | CPU | CPU | — |
+| `tts` | `[gpu0, cpu]` | `[gpu2, gpu1, gpu0, cpu]` | Run on CPU |
+| Final render | CPU | CPU | — |
 
 - **Single GPU:** every list starts with the same GPU, so stages run strictly in sequence. The orchestrator holds that GPU's lock for one stage at a time and unloads the previous model before loading the next, unless `vram_budget_mb` shows both fit. `priority: batch` (§5.5) groups queued jobs by stage to cut the number of swaps. A `combined` model (one multimodal model for `text_llm` and `vlm`) avoids the swap entirely.
 - **Multi-GPU:** giving tasks different first choices lets a job's stages run back to back without swaps. If one GPU is unavailable, tasks take turns on the next GPU in their lists.
@@ -546,7 +549,7 @@ cancelled
       "highlight_reason": "…",
       "subtitles_ja": "1\n00:00:00,000 --> …",  // full SRT text
       "narration_script": "…",
-      "credits": ["VOICEVOX:<speaker>"]
+      "credits": ["Irodori-TTS (Aratako, MIT)"]
     }
   ],
   "notes": "…",
@@ -647,7 +650,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
    - **How much voice** (`narration.voiceover`: `auto`, `none`, `minimal`, `full`): `auto` gives talking videos at most two short remarks, and tells the whole story for videos without meaningful speech and for clips cut from a much longer source.
    - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 7.5 characters/s for `ja`, 2.5 words/s for `en`, to be calibrated from TTS durations ⚠️). A closing remark may hold the last frame for up to 3 s.
    - Loop: synthesize → measure → shorten via LLM (`lss.brain.shorten`, max 2 rounds) → else time-stretch within ±10%.
-4. VOICEVOX → ffmpeg mix with **ducking** (original audio lowered under narration).
+4. tts → ffmpeg mix with **ducking** (original audio lowered under narration).
 
 **Vision model candidates** (llama.cpp with `--mmproj`, or Ollama; image input = sampled frames)
 
@@ -658,7 +661,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 | Gemma 4 E4B | ~6–10 GB | Multimodal; check runtime support ⚠️ |
 | SmolVLM2 2.2B | ~5 GB | Small |
 
-**TTS:** VOICEVOX engine on CPU. Speaker and speed are parameters. Each character has its own terms of use, typically requiring a credit such as `VOICEVOX:<character>`. The credit is stored per speaker and returned in `credits`; the uploader also writes it into the YouTube description.
+**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is described by a caption per target language (`tts.voices.<lang>`), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM, else on the CPU. The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
 
 ### 7.9 Sound effects
 
@@ -694,7 +697,7 @@ render → videos.insert (privacyStatus=private, resumable upload)
 ```
 
 - Title: generated Japanese title, with a `[LSS]` prefix to make the clips easy to filter.
-- Description: source URL, source credit, VOICEVOX/SFX credits, job ID.
+- Description: source URL, source credit, narration and SFX credits, job ID.
 - Use a dedicated channel (or Brand Account) for experiments so these uploads stay separate from your main channel ❓.
 
 ### 8.3 Google OAuth setup ⚠️
@@ -827,7 +830,7 @@ delivery:
 
 - This is a **personal experiment** and outputs stay private. Even so, use only sources you have permission to use or that carry an explicit license. Downloading may itself break some platforms' terms.
 - `rights_confirmed: true` is required on every job and logged. It's a deliberate pause, not a technical check.
-- Asset terms (SFX, fonts, VOICEVOX characters) still apply to private videos. Credits are written into each upload's description.
+- Asset terms (SFX, fonts) still apply to private videos. Credits are written into each upload's description.
 - Code licenses: GPL/AGPL projects (pyvideotrans, Postiz) are kept out of the core. Private use is generally unaffected; distribution or hosting would be.
 - If the project ever goes public, revisit this section first: re-upload/derivative-work issues, YouTube's reused-content policy, and TikTok's API guidelines (which reject apps that re-post cross-platform content wholesale or post only to the developer's own accounts).
 
@@ -861,7 +864,7 @@ Not planned. If it's ever needed, options were: official platform APIs (all rest
 | **4. Highlight** | Prompt, schema, chunking, dedupe, speechless path, shape detection | Plausible segments on 5 videos (mixed languages, both shapes); JSON failure rate recorded |
 | **5. Cut/reframe** | openshorts extraction or in-house; vertical/square paths | Smooth face-following 9:16; vertical inputs untouched; square padded |
 | **6. Subtitles** | Translation (direct vs. EN pivot comparison), segmentation, 2 ASS styles, fonts, burned-in sub detection | 10 clips identically styled; limits respected; per-language quality notes |
-| **7. Narration** | Frames → description → length-fitted script → VOICEVOX → ducked mix | 30–60 s clip, narration never overruns; vision model comparison recorded |
+| **7. Narration** | Frames → description → length-fitted script → Irodori-TTS v5 → ducked mix | 30–60 s clip, narration never overruns; vision model comparison recorded |
 | **8. SFX** | Tagged library, placement, caps | Never exceeds `sfx.max`; spacing respected |
 | **9. Orchestrator** | Placement lists, admission (VRAM + locks + outside-workload policy), CPU-spill check, retries, `busy`, disk guard, janitor | Multi-GPU: with outside work on a task's first GPU, that task moves down its priority list; vision jobs get `busy` before starting only when no vision GPU passes. Single-GPU: stages run in sequence with one model resident at a time |
 | **10. MCP + Cloudflare** | 5 tools; Streamable HTTP; Cloudflare Tunnel + OAuth | From Claude (web or mobile): submit → status → result works; unauthenticated requests rejected |
@@ -879,7 +882,6 @@ Not planned. If it's ever needed, options were: official platform APIs (all rest
 - [ ] Whisper accuracy and language-ID reliability across languages; `large-v3-turbo` int8 fits in 4 GB
 - [ ] Text model: JSON reliability + multilingual → Japanese translation quality; direct vs. English pivot
 - [ ] Vision model Japanese quality; Gemma 4 frame handling in the chosen runtime
-- [ ] VOICEVOX speaking rate for script budgeting
 - [ ] YouTube: private-only rule for projects that haven't passed audit; current upload quota cost and daily limit; refresh-token expiry in "Testing" vs "In production"
 - [ ] Cloudflare: exact product/flow for OAuth in front of a remote MCP server
 - [ ] Meta Muse: support for custom/remote MCP connectors
@@ -895,7 +897,7 @@ Not planned. If it's ever needed, options were: official platform APIs (all rest
 | Q2 | AI clients | ✅ Generic remote MCP + Cloudflare OAuth; Muse compatibility ⚠️ |
 | Q3 | Source languages | ✅ Any; output Japanese |
 | Q4 | GPU assignment | ✅ Hardware-agnostic: 1+ GPUs, per-task priority lists in config (§2.2) |
-| Q5 | VOICEVOX speaker(s) and default speed | ❓ |
+| Q5 | Narration voice | ✅ Irodori-TTS v5, voice described by a caption per target language (§7.8); ja + en for the prototype |
 | Q6 | Delivery | ✅ YouTube private. ❓ Which channel: a dedicated channel / Brand Account, or your main one? |
 | Q7 | Disk | ✅ Enough; nothing kept long-term |
 | Q8 | Test videos with permission or license, ideally covering several languages, both shapes, and one speechless clip | ❓ |

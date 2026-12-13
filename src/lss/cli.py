@@ -1,4 +1,4 @@
-"""`lss` command line: doctor, init, config validate, slots, asr, reframe, fetch, subs, render, sessions, run."""
+"""`lss` command line: doctor, init, config validate, slots, asr, reframe, tts, fetch, subs, render, sessions, run."""
 
 from __future__ import annotations
 
@@ -328,6 +328,46 @@ def cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tts(args: argparse.Namespace) -> int:
+    from lss.config import TtsSettings
+    from lss.tts.client import TtsClient, TtsError, narrate, voice_for, wav_duration
+
+    say = args.target == "say"
+    if say and (not args.text or not args.lang):
+        print('usage: lss tts say "text" --lang ja|en [-o out.wav]', file=sys.stderr)
+        return 2
+    if not say and args.text:
+        print("lss tts <job_dir> takes no text (did you mean `lss tts say`?)", file=sys.stderr)
+        return 2
+    cfg_path = Path(args.config) if args.config else Path("config.yaml")
+    settings = TtsSettings()
+    if args.config or cfg_path.exists():
+        try:
+            settings = load_config(cfg_path).tts
+        except (OSError, yaml.YAMLError, ValidationError) as e:
+            print(f"invalid config {cfg_path}:\n{e}", file=sys.stderr)
+            return 2
+    client = TtsClient.from_settings(settings)
+    try:
+        if say:
+            data, device = client.speech(args.text, voice_for(settings, args.lang))
+            duration = wav_duration(data)
+            Path(args.output).write_bytes(data)
+            print(f"wrote {args.output}: {duration:.1f} s on {device or 'unknown device'}")
+            return 0
+        res = narrate(args.target, client, settings, lang=args.lang)
+    except TtsError as e:
+        print(f"lss tts: {e}", file=sys.stderr)
+        return EX_TEMPFAIL if e.retryable else 1
+    t = res["timings"]
+    print(f"{len(res['lines'])} line(s), {t['audio_sec']:.1f} s audio in {t['total_sec']:.1f} s on {res['device']}")
+    for line in res["lines"]:
+        slot = line["end"] - line["start"]
+        over = f"  OVER by {line['duration'] - slot:.1f} s" if line["duration"] > slot else ""
+        print(f"  {line['i']}: {line['duration']:.1f} s in a {slot:.1f} s slot{over}")
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     print("`lss run` is not implemented yet (README §14 phases 2-8)", file=sys.stderr)
     return 2
@@ -395,6 +435,13 @@ def build_parser() -> argparse.ArgumentParser:
     rf.add_argument("--yolo", action="store_true", help="YOLO person fallback (AGPL-3.0; needs ultralytics + weights)")
     rf.add_argument("--out-dir", help="where to write <name>.reframe.mp4 and .reframe.json (default: next to input)")
     rf.set_defaults(func=cmd_reframe)
+    t = sub.add_parser("tts", help="voice a job's narration script, or one sentence, with the tts service")
+    t.add_argument("target", metavar="job_dir | say", help='job folder with narration/script.json, or the word "say"')
+    t.add_argument("text", nargs="?", help="text to speak (only with `say`)")
+    t.add_argument("--lang", help="voice language, e.g. ja or en (default: the script's `lang`)")
+    t.add_argument("-o", "--output", default="out.wav", help="output file for `say` (default: out.wav)")
+    t.add_argument("--config", help="config.yaml (default: ./config.yaml if present)")
+    t.set_defaults(func=cmd_tts)
     f = sub.add_parser("fetch", help="fetch a video URL into an ingest bundle (needs lss[fetch])")
     f.add_argument("url")
     f.add_argument("--meta-only", action="store_true", help="print metadata and preflight result; no download")

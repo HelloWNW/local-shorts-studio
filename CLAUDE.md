@@ -27,6 +27,8 @@ uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
 .venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
 uv pip install -p .venv -e '.[reframe]'    # MediaPipe, TransNetV2, torch for `lss reframe`
 .venv/bin/lss reframe video.mp4 --start 30 --end 60   # Writes video.reframe.mp4 (9:16) + video.reframe.json
+docker compose up -d tts                   # Narration voice on lss-internal (:8093); model download: services/tts/README.md
+.venv/bin/lss tts <job_dir>                # narration/script.json -> narration/line_<i>.wav + narration.json (LSS_TTS_URL)
 docker compose up -d reframe               # Reframe service on lss-internal (:8092), see services/reframe/README.md
 docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
 .venv/bin/lss highlight <job_dir>          # LLM stages on a job folder: highlight/segments.json
@@ -69,7 +71,7 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 src/lss/
   gpus.py                  nvidia-smi parsing, per-GPU container isolation check
   config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
-  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | reframe | fetch | run`
+  cli.py                   `lss doctor | init | config validate | slots plan|check | asr | reframe | tts | fetch | run`
   slots/client.py          stdlib client for llama-server in router mode (models load/unload, chat, json_schema, images)
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
@@ -90,6 +92,8 @@ compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)
+  tts/                     narration voice: engine.py (Irodori-TTS-Server child, GPU by UUID, fallback),
+                           service.py (HTTP API, captions only, /unload, model download), client.py (script -> wavs)
 third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit; patches listed in its README)
   subs/                    translation (local_llm | deepl), per-language line rules, ASS layout and styles/ (root `styles` links here)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
@@ -100,6 +104,7 @@ docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
 services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
+services/tts/              tts image (Irodori-TTS v5, torch cu126 for Pascal), pinned requirements, README
 services/asr/              asr image (CUDA 12 + cuDNN 9, Python 3.12), pinned requirements, README
 services/reframe/          reframe image (torch cu126 on Debian 12, or CPU build), pinned requirements, README
 config/                    example configs (single GPU, three GPUs)
@@ -151,6 +156,7 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
 | `SESSION_PUBLIC_KEY` / `SESSION_ENCRYPTION_KEY` | for session-login | Sealed-box key pair from `lss sessions keygen`; session-login gets only the public key |
 | `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | for session-login | Separate tunnel + Cloudflare Access app for the login host |
+| `LSS_TTS_URL`, `LSS_TTS_API_KEY` | no | tts service address for `lss tts`; optional bearer token |
 | `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 
 ## Contributing
