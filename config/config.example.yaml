@@ -41,3 +41,6 @@ tts:
 # render:
 #   allow_cpu_fallback: false   # true: libx264 when no GPU lease is free or NVENC fails
 #   vram_mb: 700                # gpu-broker lease for NVDEC + NVENC (card list: placement.render, default placement.vlm)
+
+# ASR, reframe and TTS never fall back to the CPU unless this is true.
+allow_cpu_fallback: false

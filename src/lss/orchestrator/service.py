@@ -10,7 +10,8 @@
 
     python -m lss.orchestrator.service [--port 8095] [--jobs-dir /data/jobs] [--config /config/config.yaml]
 
-One job runs at a time; the others wait in the queue. The state is in SQLite on the jobs volume, so a restart
+Queued jobs are in flight together; their stages are batched per GPU and model (scheduler.py).
+The state is in SQLite on the jobs volume, so a restart
 resumes an interrupted job after its last finished stage.
 """
 
@@ -29,12 +30,15 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from lss.config import load_config
+from lss.gpu.client import URL_ENV, BrokerClient
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import BAD_INPUT, StageError
 from lss.orchestrator.http import error, make_server
+from lss.orchestrator.leases import BrokerLeases
 from lss.orchestrator.request import TARGET_LANGS, JobRequest, SubmitRequest
 from lss.orchestrator.result import read_json
 from lss.orchestrator.runner import JobRunner, log, progress_of, remove_outputs
+from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.store import JobStore
 
 DB_NAME = ".orchestrator.sqlite3"
@@ -59,6 +63,7 @@ class Orchestrator:
     def __init__(self, store: JobStore, runner: JobRunner, *, max_queue: int = MAX_QUEUE, idle_sec: float = 2.0):
         self.store, self.runner = store, runner
         self.max_queue, self.idle_sec = max_queue, idle_sec
+        self.scheduler = Scheduler(runner, max_in_flight=max_queue)
         self._wake, self._stop = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -78,15 +83,17 @@ class Orchestrator:
     def _loop(self) -> None:
         while not self._stop.is_set():
             self._wake.clear()
+            busy = False
             try:
                 with one_job_at_a_time(self.runner.jobs_dir):
                     job = self.store.claim_next()
                     if job:
-                        self.runner.run(job)
+                        busy = True
+                        self.scheduler.drain(self.store.claim_next, first=job, stop=self._stop)
             except Exception as e:  # noqa: BLE001  the queue must survive a bad job or a full disk
                 log("queue_error", error=f"{type(e).__name__}: {e}")
-                job = None
-            if not job:
+                busy = False
+            if not busy:
                 self._wake.wait(self.idle_sec)
 
     # ---------- API ----------
@@ -178,7 +185,20 @@ def build(jobs_dir: str | Path, config: str | Path | None) -> tuple[JobStore, Jo
     jobs_dir.mkdir(parents=True, exist_ok=True)
     cfg = load_config(config) if config else None
     store = JobStore(jobs_dir / DB_NAME)
-    return store, JobRunner(store, PipelineStages(cfg), jobs_dir)
+    stages = PipelineStages(cfg)
+    return store, JobRunner(store, stages, jobs_dir, leases=broker_leases(stages))
+
+
+def broker_leases(stages) -> BrokerLeases | None:
+    """GPU leases when LSS_GPU_BROKER_URL is set."""
+    url = os.environ.get(URL_ENV)
+    if not url:
+        return None
+
+    def unload_tts() -> None:
+        stages.call("POST", stages.urls["tts"] + "/unload", {}, timeout=60)
+
+    return BrokerLeases(BrokerClient(url), slots=lambda: stages.slots, unload_tts=unload_tts)
 
 
 def main(argv: list[str] | None = None) -> int:

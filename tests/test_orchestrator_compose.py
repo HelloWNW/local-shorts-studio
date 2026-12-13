@@ -20,3 +20,13 @@ def test_orchestrator_is_internal_and_hardened():
 def test_orchestrator_gets_the_key_it_needs_to_call_the_optional_text_backend():
     compose = yaml.safe_load((Path(__file__).resolve().parents[1] / "compose" / "compose.yaml").read_text())
     assert API_KEY_ENV in compose["services"]["orchestrator"]["environment"]
+
+
+def test_every_service_has_a_cpu_limit():
+    folder = Path(__file__).resolve().parents[1] / "compose"
+    for name in ("compose.yaml", "session-login.yaml"):
+        for service, spec in yaml.safe_load((folder / name).read_text())["services"].items():
+            if "extends" in spec:  # llm-a: the limit is in llm-common.yaml
+                spec = yaml.safe_load((folder / "llm-common.yaml").read_text())["services"]["llm"]
+            if service != "session-ui-local":
+                assert spec.get("cpus"), f"{name}: {service} has no cpus limit"

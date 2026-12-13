@@ -21,6 +21,10 @@ What decides it:
 3. **The text-LLM GPU is the critical path** once there are 2+ GPUs (highlight, translate, script). DeepL translation or a faster text model shortens it most.
 4. **The CPU becomes a bottleneck** when it renders and voices every video; moving TTS to a GPU frees it.
 
+## What the orchestrator does
+
+It keeps all queued jobs in flight and runs their stages as they become ready: one stage at a time per GPU, batched by model, different GPUs at once, and every video delivered as soon as it is done. `job.json` records `start`, `end` and the GPU (`lane`) of every stage, which gives the measured timeline of a batch. The charts and times below are the earlier estimates; measured numbers replace them after the first end-to-end batch.
+
 ## Stage order
 
 **Measured since** (the charts below still use the 2 GB estimate): the TTS model needs a 5.6 GB peak (int8; 2.2 GB idle), so it does not fit next to the 8B vision model on an 11 GB card. It runs on the ASR card by default ([services/tts](../../services/tts/README.md)).

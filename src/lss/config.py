@@ -195,6 +195,7 @@ class Config(_Strict):
     models: Models
     translate: Translate = Translate()
     max_concurrent_jobs: int = Field(default=1, ge=1)
+    allow_cpu_fallback: bool = False  # ASR, reframe and TTS wait for a GPU instead of running on the CPU
     limits: Limits = Limits()
     input: InputSettings = InputSettings()
     fetch: FetchSettings = FetchSettings()

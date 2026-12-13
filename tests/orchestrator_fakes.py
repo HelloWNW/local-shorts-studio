@@ -19,6 +19,7 @@ class FakeStages:
         self.calls: list[str] = []
         self.plan: dict[str, list] = defaultdict(list)
         self.is_parallel = parallel
+        self.lanes: dict[str, tuple[str, str]] = {}
         self.reason: str | None = None
 
     def run(self, name: str, ctx: JobContext) -> dict:
@@ -30,8 +31,12 @@ class FakeStages:
             raise step
         return step or {}
 
-    def parallel(self, names) -> bool:
-        return self.is_parallel
+    def lane(self, name: str) -> tuple[str, str]:
+        if self.lanes:
+            return self.lanes.get(name, ("main", name))
+        if self.is_parallel and name in ("scene", "subs"):
+            return name, name
+        return "main", name
 
     def admission(self, req) -> str | None:
         return self.reason

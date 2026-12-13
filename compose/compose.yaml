@@ -36,6 +36,7 @@ services:
       LSS_JOBS_DIR: /data/jobs
       LSS_CONFIG: /config/config.yaml
       HOME: /tmp
+      LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}  # empty = take no GPU leases
       LSS_STRATA_API_KEY: ${LSS_STRATA_API_KEY:-}  # only for slots.text_backend: strata
     volumes:
       - ${LSS_DATA_DIR:-../data}:/data
@@ -129,6 +130,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_ASR_PIDS_LIMIT:-256}
+    cpus: ${LSS_ASR_CPUS:-2}
     mem_limit: ${LSS_ASR_MEM_LIMIT:-8g}
     deploy:
       resources:
@@ -172,6 +174,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_REFRAME_PIDS_LIMIT:-512}
+    cpus: ${LSS_REFRAME_CPUS:-2}
     mem_limit: ${LSS_REFRAME_MEM_LIMIT:-6g}
     deploy:
       resources:
@@ -255,7 +258,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_TTS_PIDS_LIMIT:-512}
     mem_limit: ${LSS_TTS_MEM_LIMIT:-12g}
-    cpus: ${LSS_TTS_CPUS:-4}
+    cpus: ${LSS_TTS_CPUS:-2}
     deploy:
       resources:
         reservations:

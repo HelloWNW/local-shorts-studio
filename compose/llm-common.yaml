@@ -21,6 +21,7 @@ services:
     volumes:
       - ${LSS_MODELS_DIR:-../models}:/models:ro
     networks: [lss-internal]
+    cpus: ${LSS_LLM_CPUS:-4}  # the model is on the GPU; this caps tokenizing and any layers left on the CPU
     restart: unless-stopped
     # CPU cap, so a slot can't starve other services. The text slot sets its own, higher one.
     cpus: ${LSS_LLM_CPUS:-2}

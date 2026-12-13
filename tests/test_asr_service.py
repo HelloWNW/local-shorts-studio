@@ -149,6 +149,7 @@ def test_transcribe_by_path_and_overrides(jobs):
 def test_config_placement_models_and_policy_never(jobs):
     cfg = Config.model_validate(
         {
+            "allow_cpu_fallback": True,
             "gpus": {"gpu0": {"uuid": U1, "slot": "llm-a"}},
             "placement": {"text_llm": ["gpu0"], "vlm": ["gpu0"], "asr": ["gpu0", "cpu"]},
             "models": {"text_llm": {"file": "t.gguf", "mmproj": "m.gguf"}, "combined": True, "asr_cpu": "base"},

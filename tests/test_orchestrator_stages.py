@@ -296,13 +296,24 @@ def test_missing_library_is_reported_by_name():
         libs.use("subs")
 
 
-def test_overlap_needs_two_healthy_slots():
-    def allowed(slots):
-        return PipelineStages(None, urls={}, libs=FakeLibs(slots)).parallel(("scene", "subs"))
+def test_stages_are_put_on_the_gpu_their_task_prefers():
+    def lanes(cfg=None):
+        stages = PipelineStages(cfg, urls={}, libs=FakeLibs())
+        return {s: stages.lane(s) for s in ("fetch", "asr", "highlight", "scene", "tts", "fit", "render")}
 
-    assert allowed(Slots())
-    assert not allowed(Slots(vlm="llm-a"))  # one GPU: the two stages would swap models back and forth
-    assert not allowed(Slots(llm_b=Client(healthy=False)))
+    three = lanes()
+    assert three["highlight"] == ("gpu1", "text_llm") and three["scene"] == ("gpu2", "vlm")
+    assert three["asr"] == ("gpu3", "asr") and three["tts"] == three["fit"] == ("gpu3", "tts")
+    assert three["fetch"] == ("net", "net") and three["render"] == ("render", "render")
+    one = Config.model_validate(
+        {
+            "gpus": {"gpu0": {"uuid": "GPU-00000000-0000-0000-0000-000000000000", "slot": "llm-a"}},
+            "placement": {"text_llm": ["gpu0"], "vlm": ["gpu0"], "asr": ["gpu0"], "reframe": ["gpu0"], "tts": ["gpu0"]},
+            "models": {"text_llm": {"file": "t.gguf"}, "vlm": {"file": "v.gguf", "mmproj": "m.gguf"}},
+        }
+    )
+    used = lanes(one)
+    assert {used[s][0] for s in ("asr", "highlight", "scene", "tts")} == {"gpu0"}  # one GPU: one stage at a time
 
 
 def test_admission_needs_a_vision_slot_only_for_scene_description():
@@ -326,14 +337,6 @@ def test_llm_is_unloaded_from_the_gpu_a_service_is_about_to_use(tmp_path):
     stages = PipelineStages(cfg, urls={}, libs=FakeLibs(Slots(llm_a=a, llm_b=b)))
     stages._make_room("asr")
     assert a.models == ["text"] and b.models == []
-
-
-def test_unreachable_slot_does_not_block_the_services():
-    class Broken(Slots):
-        def client(self, slot):
-            raise SlotError("down")
-
-    assert PipelineStages(None, urls={}, libs=FakeLibs(Broken())).parallel(("scene", "subs")) is False
 
 
 def test_service_urls_can_be_overridden():

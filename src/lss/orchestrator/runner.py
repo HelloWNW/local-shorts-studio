@@ -1,4 +1,6 @@
-"""Stage runner: one job, the stage order of CONTRACTS, retries with back-off, cancel, checkpoints (README §5.4)."""
+"""Stage runner: one stage with retries, back-off, cancel and checkpoints, and how a job ends (README §5.4).
+
+Which stage of which job runs when is decided by `scheduler.py`."""
 
 from __future__ import annotations
 
@@ -8,7 +10,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -22,8 +23,10 @@ from lss.orchestrator.errors import (
     Cancelled,
     StageError,
 )
+from lss.orchestrator.leases import NoLeases
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.result import build_result
+from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.store import JobStore
 
 
@@ -47,7 +50,7 @@ STAGES: dict[str, StageSpec] = {
     "fit": StageSpec(1200, 10, "Fitting the narration to the clip", gpu=True),
     "render": StageSpec(1800, 40, "Rendering the video"),
 }
-# Stages in the same group run at the same time when the stage adapter allows it.
+# The plan and the order stages are listed in; what really runs side by side follows scheduler.NEEDS and the lanes.
 # The chain ends at out/final.mp4. Delivery (YouTube upload) is added here later as one more stage after render.
 PLAN: tuple[tuple[str, ...], ...] = (
     ("fetch",), ("asr",), ("highlight",), ("reframe",), ("scene", "subs"),
@@ -73,7 +76,7 @@ class JobContext:
 
 class Stages(Protocol):
     def run(self, name: str, ctx: JobContext) -> dict: ...
-    def parallel(self, names: tuple[str, ...]) -> bool: ...
+    def lane(self, name: str) -> tuple[str, str]: ...  # (GPU or queue it runs on, model it needs there)
 
 
 @dataclass(frozen=True)
@@ -106,44 +109,27 @@ class JobRunner:
         policy: RetryPolicy = RetryPolicy(),  # noqa: B008  frozen
         sleep: Callable[[float], None] | None = None,
         cancel_poll_sec: float = 0.5,
+        leases=None,
     ):
         self.store, self.stages, self.policy = store, stages, policy
         self.jobs_dir = Path(jobs_dir)
         self.cancel_poll_sec = cancel_poll_sec
         self._sleep = sleep
+        self.leases = leases or NoLeases()
 
     # ---------- one job ----------
     def run(self, job: dict) -> dict:
         """Run a claimed job to a final or parked state and return its row."""
-        job_id = job["job_id"]
-        ctx = JobContext(job_id, self.jobs_dir / job_id, JobRequest.model_validate(job["request"]))
-        ctx.dir.mkdir(parents=True, exist_ok=True)
-        stage = None
-        try:
-            for group in plan_for(ctx.request):
-                todo = tuple(s for s in group if s not in self.store.require(job_id)["done"])
-                if todo:
-                    stage = "+".join(todo)
-                    self._run_group(ctx, todo)
-            self._check_cancel(ctx)
-            row = {**self.store.require(job_id), "request": ctx.request.model_dump()}  # with every default filled in
-            write_json(ctx.dir / "result.json", build_result(ctx.dir, row))
-            self._set(ctx, status=st.SUCCEEDED, stage=None, message="Done", error=None, finished_at=self.store.clock())
-        except Cancelled:
-            self._set(ctx, status=st.CANCELLED, stage=None, message="Cancelled", finished_at=self.store.clock())
-            self._clean_up(ctx)
-        except StageError as e:
-            e.stage = e.stage or stage
-            self._stop(ctx, e)
-        except Exception as e:  # noqa: BLE001  a bug in one job must not stop the queue
-            err = StageError("internal", INTERNAL, f"{type(e).__name__}: {e}")
-            err.stage = stage
-            self._stop(ctx, err)
-        row = self.store.require(job_id)
-        log("job", job_id=job_id, status=row["status"], error=row["error"])
-        return row
+        Scheduler(self).drain(first=job)
+        return self.store.require(job["job_id"])
 
-    def _run_group(self, ctx: JobContext, names: tuple[str, ...]) -> None:
+    def context(self, job: dict) -> JobContext:
+        ctx = JobContext(job["job_id"], self.jobs_dir / job["job_id"], JobRequest.model_validate(job["request"]))
+        ctx.dir.mkdir(parents=True, exist_ok=True)
+        return ctx
+
+    def started(self, ctx: JobContext, running: set[str]) -> None:
+        names = sorted(running, key=list(STAGES).index)
         self._set(
             ctx,
             status=st.RUNNING,
@@ -151,15 +137,42 @@ class JobRunner:
             message=" / ".join(STAGES[n].says for n in names),
             stage_started_at=self.store.clock(),
         )
-        if len(names) > 1 and self.stages.parallel(names):
-            with ThreadPoolExecutor(len(names)) as pool:
-                errors = [f.exception() for f in [pool.submit(self._stage, ctx, n) for n in names]]
-            first = next((e for e in errors if e), None)
-            if first:
-                raise first
-        else:
-            for n in names:
-                self._stage(ctx, n)
+
+    def run_stage(self, ctx: JobContext, name: str, lane: str, model: str) -> None:
+        """One stage of one job, with the GPU lease of its lane."""
+        self._check_cancel(ctx)
+
+        def waiting() -> None:
+            self._check_cancel(ctx)
+            self._set(ctx, status=st.WAITING_GPU, message=f"Waiting for a free GPU ({name})")
+
+        self.leases.hold(lane, model, timeout=STAGES[name].timeout, waiting=waiting)
+        if self.store.require(ctx.job_id)["status"] == st.WAITING_GPU:
+            self._set(ctx, status=st.RUNNING, message=STAGES[name].says)
+        self._stage(ctx, name)
+
+    def finish(self, ctx: JobContext, error: BaseException | None) -> None:
+        try:
+            if error is None:
+                self._check_cancel(ctx)
+                row = {**self.store.require(ctx.job_id), "request": ctx.request.model_dump()}  # with every default
+                write_json(ctx.dir / "result.json", build_result(ctx.dir, row))
+                self._set(
+                    ctx, status=st.SUCCEEDED, stage=None, message="Done", error=None, finished_at=self.store.clock()
+                )
+            elif isinstance(error, StageError):
+                self._stop(ctx, error)
+            else:
+                raise error
+        except Cancelled:
+            self._set(ctx, status=st.CANCELLED, stage=None, message="Cancelled", finished_at=self.store.clock())
+            self._clean_up(ctx)
+        except Exception as e:  # noqa: BLE001
+            err = StageError("internal", INTERNAL, f"{type(e).__name__}: {e}")
+            err.stage = None
+            self._stop(ctx, err)
+        row = self.store.require(ctx.job_id)
+        log("job", job_id=ctx.job_id, status=row["status"], error=row["error"])
 
     # ---------- one stage ----------
     def _stage(self, ctx: JobContext, name: str) -> None:
@@ -196,7 +209,10 @@ class JobRunner:
                 self._wait(ctx, delay)
                 if spec.gpu:
                     self._set(ctx, status=st.RUNNING, message=spec.says)
+        # start/end (wall clock) make the timeline of a batch of videos.
         timing = {"seconds": round(time.monotonic() - start, 2), "attempts": attempt}
+        timing |= {"start": round(self.store.clock() - timing["seconds"], 2), "end": round(self.store.clock(), 2)}
+        timing["lane"] = self.stages.lane(name)[0]
         timing |= {k: out[k] for k in ("device", "model", "backend", "engine") if out.get(k)}
         self.store.finish_stage(ctx.job_id, name, timing, [str(w) for w in out.get("warnings") or []])
         self._write_job(ctx)

@@ -24,6 +24,10 @@ from lss.orchestrator.result import read_json
 from lss.orchestrator.runner import STAGES, JobContext, write_json
 from lss.slots.client import SlotError
 
+# fit records shortened lines with the tts model (and asks the text LLM, which stays resident).
+TASK_OF = {"asr": "asr", "highlight": "text_llm", "reframe": "reframe", "scene": "vlm", "subs": "text_llm",
+           "script": "text_llm", "tts": "tts", "fit": "tts"}  # fmt: skip
+DEFAULT_GPU = {"text_llm": "gpu1", "vlm": "gpu2", "asr": "gpu3", "reframe": "gpu3", "tts": "gpu3"}  # 3-GPU layout
 SHORT_SEC = 60.0  # a source this short is never cut, unless the request says mode "highlight"
 SERVICES = {"fetch": 8090, "asr": 8091, "reframe": 8092, "tts": 8093, "render": 8094}
 
@@ -122,13 +126,14 @@ class PipelineStages:
                 raise StageError(f"{name}_failed", RETRYABLE_GPU, str(e)) from e
             raise
 
-    def parallel(self, names: tuple[str, ...]) -> bool:
-        """Scene and subs may overlap only on two different, healthy slots; on one GPU they would swap models."""
-        try:
-            used = {self.slots.slot_for(task) for task in ("text_llm", "vlm")}
-            return len(used) == 2 and all(self.slots.client(s).health() for s in used)
-        except (SlotError, StageError):
-            return False
+    def lane(self, name: str) -> tuple[str, str]:
+        """Where a stage runs and which model it needs there: the first GPU of the task's placement list."""
+        task = TASK_OF.get(name)
+        if not task:
+            queue = "net" if name == "fetch" else name
+            return queue, queue
+        order = getattr(self.cfg.placement, task) if self.cfg else (DEFAULT_GPU[task],)
+        return order[0], task
 
     def admission(self, req: JobRequest) -> str | None:
         """Reason not to accept a job now (README §5.1): vision is needed and no vision slot answers."""

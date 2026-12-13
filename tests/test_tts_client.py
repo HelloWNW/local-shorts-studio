@@ -170,6 +170,7 @@ def config(**placement):
         f"gpu{i}": {"uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}", "slot": f"llm-{'abc'[i]}"} for i in (0, 1)
     }
     return {
+        "allow_cpu_fallback": True,
         "gpus": gpus,
         "placement": {"text_llm": ["gpu0"], "vlm": ["gpu1"], "asr": ["gpu1", "cpu"], **placement},
         "models": {"text_llm": {"file": "t.gguf"}, "vlm": {"file": "v.gguf", "mmproj": "m.gguf"}},

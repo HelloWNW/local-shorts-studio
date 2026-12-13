@@ -18,4 +18,5 @@ ENV PYTHONUNBUFFERED=1 \
     LSS_JOBS_DIR=/data/jobs \
     LSS_CONFIG=/config/config.yaml
 EXPOSE 8095
-CMD ["python", "-m", "lss.orchestrator.service"]
+# nice: its ffmpeg steps (probe, frames) give way to everything else on the host
+CMD ["nice", "-n", "10", "python", "-m", "lss.orchestrator.service"]
