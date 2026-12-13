@@ -337,3 +337,33 @@ def test_unreachable_slot_does_not_block_the_services():
 def test_service_urls_can_be_overridden():
     urls = service_urls({"LSS_TTS_URL": "http://127.0.0.1:18093/"})
     assert urls["tts"] == "http://127.0.0.1:18093" and urls["render"] == "http://render:8094"
+
+
+def test_reframe_stage_against_the_real_service(tmp_path):
+    """Our request and the service's answer fit together (only the video work itself is faked)."""
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from lss.reframe.service import ReframeService, make_handler
+
+    seen = {}
+
+    def run(media, clip, candidates, **options):
+        seen.update(options)
+        clip.write_bytes(b"clip")
+        return {"device": "cpu", "warnings": ["no face found"]}
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(ReframeService(tmp_path, run=run)))
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    job = tmp_path / "j1"
+    (job / "src").mkdir(parents=True)
+    (job / "src" / "video.mp4").write_bytes(b"v")
+    write_json(job / "highlight" / "segments.json", {"segments": [{"start": 0.0, "end": 12.4}]})
+    try:
+        urls = {"reframe": f"http://127.0.0.1:{server.server_address[1]}"}
+        out = PipelineStages(None, urls=urls, libs=FakeLibs()).run("reframe", JobContext("j1", job, JobRequest()))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (seen["start"], seen["end"]) == (0.0, 12.4) and (job / "reframe" / "clip.mp4").is_file()
+    assert out["device"] == "cpu" and out["warnings"] == ["no face found"]
