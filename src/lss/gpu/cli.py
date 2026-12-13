@@ -37,8 +37,13 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         if name == "acquire":
             a.add_argument("--unload-url", help="register a resident model the broker may unload")
             a.add_argument("--unload-body", help="JSON sent to --unload-url")
+            a.add_argument("--adopt", action="store_true", help="the memory is already in use (model loaded)")
         else:
             a.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- command")
+    b = gs.add_parser("busy", help="keep a resident from being unloaded (--off to allow it again)")
+    b.add_argument("id")
+    b.add_argument("--off", action="store_true")
+    b.set_defaults(func=cmd_busy)
     r = gs.add_parser("release", help="release a lease")
     r.add_argument("id")
     r.set_defaults(func=cmd_release)
@@ -101,6 +106,7 @@ def cmd_acquire(args: argparse.Namespace) -> int:
             ttl_sec=args.ttl,
             unload_url=args.unload_url,
             unload_body=json.loads(args.unload_body) if args.unload_body else None,
+            adopt=args.adopt or None,
         )
     except (BrokerError, ValueError) as e:
         return _fail(e)
@@ -108,16 +114,25 @@ def cmd_acquire(args: argparse.Namespace) -> int:
     return 0
 
 
+def _full_id(client: BrokerClient, short: str) -> str:
+    """status shows the first 8 characters of an id."""
+    found = [r["id"] for g in client.status()["gpus"].values() for r in g["leases"] if r["id"].startswith(short)]
+    return found[0] if len(found) == 1 else short
+
+
+def cmd_busy(args: argparse.Namespace) -> int:
+    try:
+        client = BrokerClient()
+        client.heartbeat(_full_id(client, args.id), busy=not args.off)
+    except BrokerError as e:
+        return _fail(e)
+    return 0
+
+
 def cmd_release(args: argparse.Namespace) -> int:
     try:
         client = BrokerClient()
-        full = [
-            r["id"]
-            for g in client.status()["gpus"].values()
-            for r in g["leases"]
-            if r["id"].startswith(args.id)  # status shows the first 8 characters
-        ]
-        client.release(full[0] if len(full) == 1 else args.id)
+        client.release(_full_id(client, args.id))
     except BrokerError as e:
         return _fail(e)
     return 0

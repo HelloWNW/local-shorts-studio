@@ -325,3 +325,23 @@ def test_forwarder_reaches_the_broker(served):
     assert "gpus" in BrokerClient(serve(forwarder)).status()
     forwarder.shutdown()
     forwarder.server_close()
+
+
+def test_adopt_registers_memory_already_in_use():
+    w = World()
+    w.used[A] = 10500
+    w.broker.sample()
+    got = w.ask(10500, adopt=True, unload_url="http://llm-a:8080/x", ttl_sec=0)
+    assert got["state"] == "active"
+    assert not w.broker.status()["gpus"]["gpu1"]["unknown_usage"]
+    with pytest.raises(LeaseError) as e:
+        w.ask(1000, adopt=True)
+    assert e.value.status == 409
+
+
+def test_cli_busy(served, capsys):
+    w, _ = served
+    got = w.resident("m", 100)
+    for extra, busy in (([], True), (["--off"], False)):
+        assert main(["gpu", "busy", got["id"][:8], *extra]) == 0
+        assert w.broker.get(got["id"])["busy"] is busy
