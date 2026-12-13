@@ -74,7 +74,7 @@ src/lss/
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
 compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
-                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU)
+                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU); strata-text*.yaml optional text backend (docs/strata-text.md)
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language runs -> transcript), worker.py (child process), runner.py (fallback),

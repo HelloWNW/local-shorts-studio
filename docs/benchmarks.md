@@ -75,9 +75,10 @@ Times are median wall times. The text rows rest on only 3–5 jobs each. No job 
 - **Load time varies.** Loads were measured with a cold or partly warm OS file cache. One repeat load of Qwen4-35B-A3B Q4_K_M took about 25 minutes, so treat load times as rough. A resident model (README §5.5) pays this cost only once.
 - **Qwen3.8-Flash-Next (75.8 GB at UD-IQ2_XS) barely fits.** It needs all 3 GPUs plus system RAM. With the default `--load-mode none` it failed twice with CUDA out of memory during load, also with `--fit-target 2048`. It loaded with `--load-mode mmap --fit-target 2048`, so its row uses those two extra flags. VRAM is the total over the 3 GPUs (about 9.7 + 8.1 + 8.0 GB). Generation ran at about 1.8 tok/s, so it was far slower than the 35B-A3B models.
 - **Strata.** [Strata](https://github.com/Niko1221/Strata) 0.2.29 ran the same tasks with its own Compact pack of Qwen4-35B-A3B (16K context, 1 request at a time, int8 KV cache). It was about 4x faster than llama.cpp on the 3060 and processed prompts at about 730–865 tok/s. `spec` is the depth of its built-in draft model (`DRAFTING=mtp`, `STRATA_SET=spec=N`); 2 and 5 performed alike. One narration with default settings had 109 characters, over the limit of 100.
+  - **Its Japanese is poor.** The checks behind the "all pass" above only measure length and format. The narrations often mix Chinese or English words, while llama.cpp's are fluent Japanese. See [strata-text.md](strata-text.md).
   - The `cuda13` image failed on the 3060 with `gdn_run(conv): no kernel image is available for execution on the device`; the `cuda12` image works.
   - Vision with the same pack on a 1080 Ti has no row: it loaded in 543 s, but the engine restarted during the test, two of three requests failed with HTTP 503, and the third took 795 s.
-  - One server serves one model, so swapping models on a shared GPU means a restart. This project's slots stay on llama.cpp.
+  - One server serves one model, so swapping models on a shared GPU means a restart. llama.cpp stays the default; [Strata can be switched on for the text slot](strata-text.md).
 - **Run-to-run variance.** Warm wall times sometimes differ by 1.5–2x between runs (for example Qwen4 Q5_K_M vision: 53 s and 18 s). Use the table for broad comparisons, not small differences.
 
 ## Reproduce
