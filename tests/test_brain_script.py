@@ -5,7 +5,7 @@ import pytest
 
 from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, narration_captions, shorten, write_script
-from lss.brain.lang import caption_chunks, units, wrong_language
+from lss.brain.lang import caption_chunks, foreign_bits, units, wrong_language
 from lss.brain.script import SFX_TAGS, gaps_between, tidy_captions, tidy_sfx, voice_level, voice_slots
 from lss.config import Narration
 from lss.render.stage import split_texts
@@ -142,9 +142,26 @@ def test_tidy_captions_clamps_and_separates():
         {"start": 11.9, "end": 14, "text": "late", "kind": "reaction", "speaker": ""},
     ]
     assert tidy_captions(raw, 12) == [
-        {"start": 2.0, "end": 3.0, "text": "a", "kind": "emphasis", "speaker": None},
-        {"start": 3.0, "end": 6.5, "text": "b", "kind": "inner_voice", "speaker": "cat"},
+        {"start": 2.0, "end": 3.0, "text": "*a*", "kind": "emphasis", "speaker": None},
+        {"start": 3.0, "end": 6.5, "text": "*b*", "kind": "inner_voice", "speaker": "cat"},
     ]
+
+
+@pytest.mark.parametrize("raw", ["猫「うまそう…」", "猫: うまそう…", "*うまそう…*", "うまそう…"])
+def test_inner_voice_is_bare_and_starred(raw):
+    (c,) = tidy_captions([{"start": 1, "end": 3, "text": raw, "kind": "inner_voice", "speaker": "猫"}], 12)
+    assert c["text"] == "*うまそう…*"
+
+
+def test_speaker_name_inside_a_thought_stays():
+    (c,) = tidy_captions([{"start": 1, "end": 3, "text": "猫じゃないもん", "kind": "inner_voice", "speaker": "猫"}], 12)
+    assert c["text"] == "*猫じゃないもん*"
+
+
+def test_foreign_bits():
+    assert foreign_bits(["反物質の开箱", "猫は interested だった"], "ja") == ["开", "interested"]
+    assert foreign_bits(["飼い主の POV、IQ200 の Kawasaki"], "ja") == []
+    assert foreign_bits(["开箱 interested"], "en") == []
 
 
 def test_tidy_sfx_spacing_limit_and_speech():
