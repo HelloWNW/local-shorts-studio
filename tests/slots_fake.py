@@ -128,3 +128,54 @@ class FakeLlama:
                     return self._send(404, {"error": {"message": "not found"}})
 
         return H
+
+
+STRATA_MODEL = "qwen4-35b-a3b-compact"
+
+
+class FakeStrata(FakeLlama):
+    """Strata's server: one model, /v1/load + /v1/unload, API key on everything but /health, and no grammar.
+
+    `replies` is a queue of replies for /v1/chat/completions: a string, or an (HTTP status, message) error.
+    """
+
+    def __init__(self, *, key: str = "k" * 24, loaded: bool = True):
+        super().__init__([STRATA_MODEL])
+        self.key = key
+        self.replies: list[str | tuple[int, str]] = []
+        if loaded:
+            self.models[STRATA_MODEL] = "loaded"
+
+    def _handler(self):
+        fake, base = self, super()._handler()
+
+        class H(base):
+            def _authorized(self) -> bool:
+                if self.headers.get("Authorization") == f"Bearer {fake.key}":
+                    return True
+                self._send(401, {"error": {"message": "missing or wrong API key"}})
+                return False
+
+            def do_GET(self):
+                if self.path == "/health" or self._authorized():
+                    super().do_GET()
+
+            def do_POST(self):
+                if not self._authorized():
+                    return None
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                fake.requests.append(("POST", self.path, body))
+                if body.get("model") not in (None, STRATA_MODEL):
+                    return self._send(404, {"error": {"message": "model not found"}})
+                if self.path in ("/v1/load", "/v1/unload"):
+                    fake.models[STRATA_MODEL] = "loaded" if self.path == "/v1/load" else "unloaded"
+                    return self._send(200, {"status": fake.models[STRATA_MODEL]})
+                if self.path != "/v1/chat/completions":
+                    return self._send(404, {"error": {"message": "not found"}})
+                reply = fake.replies.pop(0) if fake.replies else default_reply(body)
+                if isinstance(reply, tuple):
+                    return self._send(reply[0], {"error": {"message": reply[1]}})
+                choice = {"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}
+                return self._send(200, {"model": STRATA_MODEL, "choices": [choice], "timings": TIMINGS})
+
+        return H

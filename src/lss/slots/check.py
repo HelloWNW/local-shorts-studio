@@ -16,6 +16,7 @@ from typing import Any
 
 from lss.slots.client import SlotError, user_message
 from lss.slots.manager import SlotManager
+from lss.slots.schema import validate
 
 DEMO_SCHEMA: dict = {
     "type": "object",
@@ -34,44 +35,6 @@ JSON_PROMPT = (
 IMAGE_PROMPT = "What colour is the square in the middle of this image? Answer with one word."
 CUSTOM_IMAGE_PROMPT = "Describe this image in one sentence."
 EXPECTED_COLOUR = "red"
-
-_TYPES: dict[str, tuple[type, ...]] = {
-    "object": (dict,),
-    "array": (list,),
-    "string": (str,),
-    "integer": (int,),
-    "number": (int, float),
-    "boolean": (bool,),
-    "null": (type(None),),
-}
-
-
-def validate(instance: Any, schema: dict, path: str = "$") -> list[str]:
-    """Check `instance` against the JSON-schema subset we use (type, properties, required,
-    additionalProperties: false, items, enum). Returns error messages; empty means valid."""
-    errors: list[str] = []
-    t = schema.get("type")
-    if t:
-        ok_types = _TYPES[t]
-        is_bool = isinstance(instance, bool)
-        if not isinstance(instance, ok_types) or (is_bool and t in ("integer", "number")):
-            return [f"{path}: expected {t}, got {type(instance).__name__}"]
-    if "enum" in schema and instance not in schema["enum"]:
-        errors.append(f"{path}: {instance!r} not in {schema['enum']}")
-    if isinstance(instance, dict):
-        props = schema.get("properties", {})
-        for key in schema.get("required", []):
-            if key not in instance:
-                errors.append(f"{path}.{key}: missing")
-        for key, value in instance.items():
-            if key in props:
-                errors.extend(validate(value, props[key], f"{path}.{key}"))
-            elif schema.get("additionalProperties") is False:
-                errors.append(f"{path}.{key}: not allowed")
-    if isinstance(instance, list) and "items" in schema:
-        for i, item in enumerate(instance):
-            errors.extend(validate(item, schema["items"], f"{path}[{i}]"))
-    return errors
 
 
 def make_test_png(size: int = 64) -> bytes:
@@ -117,14 +80,14 @@ def _check_json(manager: SlotManager) -> CheckResult:
     try:
         r = lease.chat([user_message(JSON_PROMPT)], json_schema=DEMO_SCHEMA, max_tokens=256)
     except SlotError as e:
-        return CheckResult(task, lease.slot, model, False, str(e), time.monotonic() - start)
+        return CheckResult(task, lease.slot, lease.model, False, str(e), time.monotonic() - start)
     elapsed = time.monotonic() - start
     try:
         errors = validate(r.json(), DEMO_SCHEMA)
     except json.JSONDecodeError:
         errors = [f"not JSON: {r.content[:120]!r}"]
     detail = "; ".join(errors) if errors else r.content[:120]
-    return CheckResult(task, lease.slot, model, not errors, detail, elapsed, r.timings)
+    return CheckResult(task, lease.slot, lease.model, not errors, detail, elapsed, r.timings)
 
 
 def _check_image(manager: SlotManager, image: bytes | None) -> CheckResult:
@@ -138,7 +101,7 @@ def _check_image(manager: SlotManager, image: bytes | None) -> CheckResult:
     try:
         r = lease.chat([user_message(prompt, images=[image or make_test_png()])], max_tokens=128)
     except SlotError as e:
-        return CheckResult(task, lease.slot, model, False, str(e), time.monotonic() - start)
+        return CheckResult(task, lease.slot, lease.model, False, str(e), time.monotonic() - start)
     elapsed = time.monotonic() - start
     answer = r.content.strip()
     if image is None:
@@ -147,7 +110,7 @@ def _check_image(manager: SlotManager, image: bytes | None) -> CheckResult:
     else:
         ok = bool(answer)
         detail = answer[:120] or "empty description"
-    return CheckResult(task, lease.slot, model, ok, detail, elapsed, r.timings)
+    return CheckResult(task, lease.slot, lease.model, ok, detail, elapsed, r.timings)
 
 
 def run_check(manager: SlotManager, *, image: bytes | None = None) -> list[CheckResult]:

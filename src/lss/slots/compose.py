@@ -17,6 +17,8 @@ def compose_file_for(gpu_count: int) -> str:
     return PATH_SEPARATOR.join([BASE, *OVERLAYS[: n - 1]])
 
 
+STRATA_TEXT_OVERLAY = "compose/strata-text.yaml"  # last in COMPOSE_FILE; goes with slots.text_backend: strata
+
 HOST_PORT_BASE = 18080  # compose/host-ports*.yaml publish llm-a on 18080, llm-b on 18081, ...
 
 

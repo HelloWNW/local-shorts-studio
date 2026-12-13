@@ -11,6 +11,7 @@ it passes GPUs that failed admission as `skip`.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -18,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from lss.config import Config
+from lss.config import STRATA_SLOT, Config
 from lss.slots.client import ChatResult, LlamaClient, SlotError
+from lss.slots.strata import API_KEY_ENV, StrataClient
 
 LLM_TASKS = ("text_llm", "vlm")
 DEFAULT_KEEP_ALIVE_S = 120.0  # README §5.5: idle models unload after 2 min
@@ -73,7 +75,12 @@ class SlotManager:
         self.clock = clock
         self.load_timeout = load_timeout
         self.poll = poll
-        self._clients = {slot: LlamaClient(url, timeout=timeout) for slot, url in self.urls.items()}
+        self._clients = {
+            slot: StrataClient(url, timeout=timeout, load_timeout=load_timeout, api_key=os.environ.get(API_KEY_ENV))
+            if self.is_strata(slot)
+            else LlamaClient(url, timeout=timeout)
+            for slot, url in self.urls.items()
+        }
         self._gpu_of_slot = {g.slot: name for name, g in cfg.gpus.items()}
         self._locks = {slot: threading.Lock() for slot in set(self._gpu_of_slot) | set(self.urls)}
         self._last_used: dict[tuple[str, str], float] = {}
@@ -88,6 +95,14 @@ class SlotManager:
             return model_id(models.vlm.file)
         return model_id(models.text_llm.file)
 
+    def is_strata(self, slot: str) -> bool:
+        """True if this slot runs the Strata server (slots.text_backend), which serves text only."""
+        return slot == STRATA_SLOT and self.cfg.slots.text_backend == "strata"
+
+    def model_on(self, slot: str, task: str) -> str:
+        """Id of the task's model as that slot's server names it."""
+        return self.cfg.slots.strata_model if self.is_strata(slot) else self.model_for(task)
+
     def candidates(self, task: str, *, skip: Iterable[str] = ()) -> list[str]:
         """Slots for `task` in priority order. `skip` takes GPU names (gpu0) or slot names (llm-a)."""
         _check_task(task)
@@ -97,6 +112,8 @@ class SlotManager:
             if gpu == "cpu" or gpu in skip:
                 continue
             slot = self.cfg.gpus[gpu].slot
+            if task == "vlm" and self.is_strata(slot):
+                continue
             if slot not in skip and slot in self.urls:
                 out.append(slot)
         return out
@@ -110,7 +127,8 @@ class SlotManager:
 
     def plan(self) -> dict[str, tuple[str, str]]:
         """task -> (first-choice slot, model id), without touching the servers."""
-        return {t: (self.slot_for(t), self.model_for(t)) for t in LLM_TASKS}
+        slots = {t: self.slot_for(t) for t in LLM_TASKS}
+        return {t: (slot, self.model_on(slot, t)) for t, slot in slots.items()}
 
     def dedicated(self, slot: str) -> bool:
         """True if this slot's GPU is first choice for exactly one model and nothing else (not asr)."""
@@ -131,9 +149,9 @@ class SlotManager:
 
         Unreachable slots and failed loads move on to the next slot in the priority list.
         """
-        model = self.model_for(task)
         errors = []
         for slot in self.candidates(task, skip=skip):
+            model = self.model_on(slot, task)
             client = self._clients[slot]
             if not client.health():
                 errors.append(f"{slot}: not healthy")
@@ -147,7 +165,7 @@ class SlotManager:
                 continue
             return Lease(task, slot, model, client)
         detail = "; ".join(errors) or "no candidate slots"
-        raise SlotError(f"no healthy slot could serve {task} ({model}): {detail}")
+        raise SlotError(f"no healthy slot could serve {task} ({self.model_for(task)}): {detail}")
 
     def _make_resident(self, slot: str, client: LlamaClient, model: str) -> None:
         resident = client.loaded()

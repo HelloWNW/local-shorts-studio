@@ -1,0 +1,23 @@
+# Optional, after compose/strata-text.yaml: read the Strata pack from a Docker volume instead of the models folder.
+# Use it where the models folder is slow to read, such as a folder shared into a Docker VM: there the load can
+# pass Strata's 10-minute limit and fail. The volume has Strata's own layout (docs/strata-text.md).
+services:
+  llm-a:
+    environment:
+      MODEL_PATH: /strata-models
+    volumes: !override
+      - type: volume
+        source: strata-data
+        target: /strata-models
+        read_only: true
+        volume: { subpath: Strata-data/models/qwen4-35b-a3b }
+      - type: volume
+        source: strata-data
+        target: /data/Strata-data/packs/qwen4-35b-a3b-compact
+        read_only: true
+        volume: { subpath: Strata-data/packs/qwen4-35b-a3b-compact }
+
+volumes:
+  strata-data:
+    external: true
+    name: ${LSS_STRATA_VOLUME:-lss-strata-data}
