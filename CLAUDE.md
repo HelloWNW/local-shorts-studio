@@ -28,6 +28,9 @@ uv pip install -p .venv -e '.[reframe]'    # MediaPipe, TransNetV2, torch for `l
 .venv/bin/lss reframe video.mp4 --start 30 --end 60   # Writes video.reframe.mp4 (9:16) + video.reframe.json
 docker compose up -d reframe               # Reframe service on lss-internal (:8092), see services/reframe/README.md
 docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
+.venv/bin/lss highlight <job_dir>          # LLM stages on a job folder: highlight/segments.json
+.venv/bin/lss scene <job_dir>              # scene/scene.json (vision model, needs ffmpeg)
+.venv/bin/lss script <job_dir> --lang ja   # narration/script.json; LSS_LLM_TEXT_URL / LSS_LLM_VISION_URL override slot URLs
 docker compose -f compose/session-login.yaml --profile local up -d --build   # session-login on 127.0.0.1:8090 (LSS_LOGIN_AUTH=token)
 LSS_DOCKER_TESTS=1 .venv/bin/pytest -m integration                         # Docker isolation checks for session-login
 ```
@@ -88,6 +91,8 @@ third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit
   subs/                    translation (local_llm | deepl), per-language line rules, ASS layout and styles/ (root `styles` links here)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
 services/render/           render image (ffmpeg, libass, Noto fonts); sfx/ = CC0 sound effects + LICENSES.csv
+  brain/                   LLM stages: highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
+                           lang.py (per-language rates, limits, caption chunks), llm.py (schema calls, repair round), job.py
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
