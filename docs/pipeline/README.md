@@ -23,7 +23,32 @@ What decides it:
 
 ## What the orchestrator does
 
-It keeps all queued jobs in flight and runs their stages as they become ready: one stage at a time per GPU, batched by model, different GPUs at once, and every video delivered as soon as it is done. `job.json` records `start`, `end` and the GPU (`lane`) of every stage, which gives the measured timeline of a batch. The charts and times below are the earlier estimates; measured numbers replace them after the first end-to-end batch.
+It keeps all queued jobs in flight and runs their stages as they become ready: one stage at a time per GPU, batched by model, different GPUs at once, and every video delivered as soon as it is done. `job.json` records `start`, `end` and the GPU (`lane`) of every stage, which gives the measured timeline of a batch. The charts below and in the per-layout pages are the earlier estimates for a different workload; see *Measured* for the first real batch.
+
+## Measured: first end-to-end batch
+
+Four queued jobs on 3 GPUs (RTX 3060 12 GB: text LLM; GTX 1080 Ti: vision; GTX 1080 Ti: ASR, reframe, TTS): two short vertical sources (12 s and 18 s), each in Japanese and English. All four succeeded without a retry. These sources are far shorter than the 10-minute one assumed below, so the two sets of numbers are not comparable stage by stage.
+
+| Stage | Seconds (min–max over the jobs) | Note |
+|---|---|---|
+| fetch | 9–10 | |
+| ASR | 3–240 | 3 s when there is no speech |
+| highlight | under 1 | sources of 60 s or less are taken whole |
+| translate | 308 | one job; the others needed none |
+| reframe | 18–48 | |
+| describe frames | 29–52 | |
+| script | 1062–1186 | text LLM |
+| TTS | 77–371 | 3–4 short lines |
+| fit (shorten long lines) | 0 or 1124 | waits for the text LLM when a line is too long |
+| render | 40–62 | NVENC |
+
+| | |
+|---|---|
+| Whole batch | 93 min |
+| First video ready | 35 min |
+| Mean GPU utilisation: text LLM / vision / ASR+TTS card | 13 % / 1 % / 2 % |
+
+**The text LLM is the bottleneck by a wide margin**: the four script stages alone take about 75 of the 93 minutes. It generated about 1 token/s during this batch, far slower than the earlier benchmarks. The cause is not established (other disk and CPU work ran on the machine at the same time). Until it is, these times are an upper bound, not a capacity figure.
 
 ## Stage order
 
