@@ -2,6 +2,8 @@ from pathlib import Path
 
 import yaml
 
+from lss.slots.strata import API_KEY_ENV
+
 COMPOSE = Path(__file__).parent.parent / "compose" / "compose.yaml"
 
 
@@ -13,3 +15,8 @@ def test_orchestrator_is_internal_and_hardened():
     assert {"pids_limit", "mem_limit", "cpus"} <= set(svc)
     writable = [v for v in svc["volumes"] if not v.endswith(":ro")]
     assert writable == ["${LSS_DATA_DIR:-../data}:/data"]
+
+
+def test_orchestrator_gets_the_key_it_needs_to_call_the_optional_text_backend():
+    compose = yaml.safe_load((Path(__file__).resolve().parents[1] / "compose" / "compose.yaml").read_text())
+    assert API_KEY_ENV in compose["services"]["orchestrator"]["environment"]
