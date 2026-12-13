@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lss.gpus import DetectedGpu
 
-TASKS = ("text_llm", "vlm", "asr", "reframe", "tts")
+TASKS = ("text_llm", "vlm", "asr", "reframe", "tts", "render")
 CPU_TASKS = ("asr", "reframe", "tts")  # tasks whose placement list may contain "cpu"
 TTS_BASE_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small"  # fp32; what tts runs on CPU
 # int8 weights (bf16 compute, also on Pascal): same ASR error rate as fp32, 5.6 GB peak VRAM instead of 8.9
@@ -37,12 +37,14 @@ class Placement(_Strict):
     reframe: list[str] = Field(default_factory=list)  # empty: same list as asr (they may share a GPU)
 
     tts: list[str] = Field(default_factory=list)  # empty: same list as asr
+    render: list[str] = Field(default_factory=list)  # NVENC; empty: same list as vlm
 
     @model_validator(mode="after")
     def _follow_asr(self) -> Placement:
         if not self.reframe:
             self.reframe = list(self.asr)
         self.tts = self.tts or list(self.asr)
+        self.render = self.render or list(self.vlm)
         return self
 
 
@@ -96,6 +98,14 @@ class ReframeSettings(_Strict):
     """reframe service (README §7.6)."""
 
     yolo: bool = False  # person fallback when no face is visible; ultralytics + weights are AGPL-3.0, so opt-in
+
+
+class RenderSettings(_Strict):
+    """render service (README §7.10): NVENC on a gpu-broker lease."""
+
+    allow_cpu_fallback: bool = False  # true: encode with libx264 when no GPU lease is available or NVENC fails
+    vram_mb: int = Field(default=700, ge=1)  # lease size; NVDEC + NVENC peaked at 571 MB for 1080x1920
+    gpu_wait_sec: float = Field(default=600.0, ge=0)  # how long to queue for the lease
 
 
 class BrokerSettings(_Strict):
@@ -190,6 +200,7 @@ class Config(_Strict):
     fetch: FetchSettings = FetchSettings()
     asr: AsrSettings = AsrSettings()
     reframe: ReframeSettings = ReframeSettings()
+    render: RenderSettings = RenderSettings()
     narration: Narration = Narration()
     slots: SlotSettings = SlotSettings()
     broker: BrokerSettings = BrokerSettings()
@@ -262,6 +273,7 @@ def default_config_for(gpus: list[DetectedGpu]) -> dict:
             "asr": _rotate(by_mem, 2) + ["cpu"],
             "reframe": _rotate(by_mem, 2) + ["cpu"],
             "tts": _rotate(by_mem, 2) + ["cpu"],
+            "render": _rotate(by_mem, 1),
         },
         "models": {
             # Pick these from your bench/llm results (see bench/README.md).

@@ -151,17 +151,23 @@ services:
       retries: 3
       start_period: 60s
 
-  # render service (README §7.10): <job>/{reframe,subs,narration,scene} -> <job>/out/final.mp4. CPU only (ffmpeg, libass,
-  # libx264). Only on lss-internal: the orchestrator calls http://render:8094. See services/render/README.md.
+  # render service (README §7.10): <job>/{reframe,subs,narration,scene} -> <job>/out/final.mp4. NVDEC + NVENC on a
+  # gpu-broker lease (placement.render, default the vision card); libass and the audio mix stay on the CPU. libx264 only
+  # with render.allow_cpu_fallback (or compose/render-cpu.yaml). Only on lss-internal: the orchestrator calls http://render:8094. See services/render/README.md.
   render:
     build: { context: .., dockerfile: services/render/Dockerfile }
     image: lss-render:local
     environment:
       LSS_JOBS_DIR: /data/jobs
+      LSS_CONFIG: /config/config.yaml
+      LSS_GPU_BROKER_URL: http://gpu-broker:8098
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video  # video = NVDEC/NVENC
       HOME: /tmp
       XDG_CACHE_HOME: /tmp/cache  # fontconfig
     volumes:
       - ${LSS_DATA_DIR:-../data}:/data  # job bundles: reads the stage folders, writes <job>/out
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
     networks: [lss-internal]
     restart: unless-stopped
     read_only: true
@@ -171,7 +177,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_RENDER_PIDS_LIMIT:-256}
     mem_limit: ${LSS_RENDER_MEM_LIMIT:-4g}
-    cpus: ${LSS_RENDER_CPUS:-4}
+    cpus: ${LSS_RENDER_CPUS:-2}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu, video] }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8094/health', timeout=10)"]
       interval: 30s

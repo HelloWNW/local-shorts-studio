@@ -11,6 +11,7 @@ python -m lss.render.service [--port 8094] [--jobs-dir /data/jobs]
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from lss.config import load_config
 from lss.render.audio import load_sfx
 from lss.render.stage import RenderError, run_render, sfx_dir
 from lss.subs.ass import FONTS
@@ -31,6 +33,7 @@ STATUS = {
     "input_not_found": (404, "non_retryable_input"),
     "bad_input": (422, "non_retryable_input"),
     "ffmpeg_failed": (500, "non_retryable_internal"),
+    "gpu_unavailable": (503, "retryable_device"),
 }
 
 
@@ -142,7 +145,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=int(os.environ.get("LSS_RENDER_PORT", "8094")))
     ap.add_argument("--jobs-dir", default=os.environ.get("LSS_JOBS_DIR", "/data/jobs"))
     args = ap.parse_args(argv)
-    service = RenderService(args.jobs_dir)
+    path = Path(os.environ.get("LSS_CONFIG", "/config/config.yaml"))
+    cfg = load_config(path) if path.is_file() else None
+    service = RenderService(args.jobs_dir, render=functools.partial(run_render, cfg=cfg))
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(service))
     print(f"render service on :{args.port}, {service.health()}", file=sys.stderr, flush=True)
     srv.serve_forever()
