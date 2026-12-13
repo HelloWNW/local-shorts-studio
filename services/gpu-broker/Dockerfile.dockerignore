@@ -1,0 +1,7 @@
+# Build context for services/render/Dockerfile is the repo root; send only what the image needs.
+*
+!pyproject.toml
+!README.md
+!src/
+!sfx/
+**/__pycache__
