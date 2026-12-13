@@ -36,6 +36,7 @@ def _written(lines, **extra):
         "lines": lines,
         "captions": [{"start": 1, "end": 2.5, "text": "え…？", "kind": "inner_voice", "speaker": "猫"}],
         "sfx": [{"time_sec": 3, "tag": "boing"}],
+        "keywords": ["飼い主", "飼い主", "犬"],
         "title": "バカなのは飼い主でした",
         "description": "猫は悪くない。",
         **extra,
@@ -156,6 +157,7 @@ def test_speechless_clip_gets_a_full_story(tmp_path):
     assert (r["lang"], r["style"], r["voiceover"], r["content_type"]) == ("ja", "commentary", "full", "situation")
     assert [x["text"] for x in r["lines"]] == [x["text"] for x in FULL_JA]
     assert r["hook_title"] == ["実はバカだったのは", "飼い主だった"]
+    assert r["keywords"] == ["飼い主"]  # "犬" is in no text on screen
     assert {c["kind"] for c in r["captions"]} == {"narration", "inner_voice"}
     assert r["sfx"] == [{"time_sec": 3.0, "tag": "boing"}] and r["end_hold_sec"] == 0
     assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write"]
@@ -178,6 +180,12 @@ def test_talking_clip_gets_minimal_voice_and_a_hold(tmp_path):
     assert line["start"] == 17.2 and 0 < r["end_hold_sec"] <= 3
     assert line["end"] == pytest.approx(17.5 + r["end_hold_sec"])
     assert "[0.0-17.0] hey guys" in fake.prompts()[0]
+
+
+def test_job_request_options(tmp_path):
+    with fake_slots([PLAN, _written([])]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja", voiceover="none", focus="the owner's mistake")
+    assert r["voiceover"] == "none" and "The user asked for: the owner's mistake" in fake.prompts()[0]
 
 
 def test_voiceover_none_still_has_captions(tmp_path):

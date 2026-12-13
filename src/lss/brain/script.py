@@ -139,9 +139,10 @@ def _material(scene: dict, speech_lines: list[str], context: str) -> str:
     return "<material>\n" + "\n".join(parts) + "\n</material>"
 
 
-def _plan_prompt(material: str, lang_name: str) -> str:
+def _plan_prompt(material: str, lang_name: str, focus: str = "") -> str:
+    wish = f"\nThe user asked for: {clean(focus, 300)}\n" if focus.strip() else ""
     return f"""Plan the commentary for this short.
-
+{wish}
 {material}
 
 Return:
@@ -194,6 +195,7 @@ Return:
   emphasis (one or two words at the punch moment), reaction (a viewer-style remark; may paraphrase a comment).
   speaker: one of {", ".join(plan["characters"]) or "none"}; empty string for emphasis and reaction.
 - sfx: 2 to {MAX_SFX} sound effects at the exact moment something happens (time_sec between 0 and {clip:.1f}).
+- keywords: 2 to 6 words copied exactly from the hook title or the lines, to be shown in colour.
 - title: title for the upload, at most 70 characters, no hashtags.
 - description: one or two sentences for the upload description, no hashtags, no links."""
 
@@ -208,6 +210,7 @@ def _write_schema(n_slots: int, tags: Sequence[str]) -> dict:
         lines=arr(line, max_items=n_slots),
         captions=arr(caption, max_items=8),
         sfx=arr(obj(time_sec=NUM, tag=enum(*tags)), max_items=MAX_SFX),
+        keywords=arr(STR, max_items=6),
         title=STR,
         description=STR,
     )
@@ -312,10 +315,15 @@ def write_script(
     lang: str,
     *,
     settings: Narration | None = None,
+    voiceover: Literal["auto", "none", "minimal", "full"] | None = None,
+    focus: str = "",
     sfx_tags: Sequence[str] = SFX_TAGS,
     max_sfx: int = MAX_SFX,
 ) -> dict:
-    """Write narration/script.json in `lang` from the transcript, scene/scene.json, metadata and comments."""
+    """Write narration/script.json in `lang` from the transcript, scene/scene.json, metadata and comments.
+
+    `voiceover` and `focus` come from the job request; `voiceover` wins over `settings`.
+    """
     t0 = time.monotonic()
     job_dir, settings = Path(job_dir), settings or Narration()
     info, per_sec = language(lang), rate(lang, settings.units_per_sec)
@@ -335,14 +343,14 @@ def write_script(
 
     system = {"role": "system", "content": SYSTEM}
     planned = ask(
-        slots, "text_llm", [system, user_message(_plan_prompt(material, info.name))], PLAN_SCHEMA, step="plan",
+        slots, "text_llm", [system, user_message(_plan_prompt(material, info.name, focus))], PLAN_SCHEMA, step="plan",
         max_tokens=600,
     )  # fmt: skip
     plan, calls = planned.data, planned.calls
     plan["characters"] = [c for c in (clean(c, 20) for c in plan["characters"]) if c]
     content_type = plan["content_type"] if speech else "situation"
     level = voice_level(
-        settings.voiceover, content_type, speechless=not speech, cut_ratio=clip / source if source else 1.0
+        voiceover or settings.voiceover, content_type, speechless=not speech, cut_ratio=clip / source if source else 1.0
     )
     places = voice_slots(speech, clip, level)
 
@@ -387,6 +395,8 @@ def write_script(
             e = min(e, max(clip, s + units(text, lang) / per_sec * 1.2 + 0.3))
         lines.append({"start": round(s, 3), "end": round(e, 3), "text": text, "kind": x["kind"]})
 
+    hook_title = [x for x in (clean(d["hook_title_1"]), clean(d["hook_title_2"])) if x]
+    shown = "\n".join([*hook_title, *(x["text"] for x in lines)])
     captions = tidy_captions(d["captions"], clip) + narration_captions(lines, lang, per_sec=per_sec)
     result = {
         "lang": lang,
@@ -394,7 +404,8 @@ def write_script(
         "voiceover": level,
         "content_type": content_type,
         "angle": clean(plan["angle"]),
-        "hook_title": [x for x in (clean(d["hook_title_1"]), clean(d["hook_title_2"])) if x],
+        "hook_title": hook_title,
+        "keywords": [k for k in dict.fromkeys(clean(k) for k in d["keywords"]) if k and k in shown],
         "lines": lines,
         "captions": sorted(captions, key=lambda c: c["start"]),
         "sfx": tidy_sfx(d["sfx"], clip, speech, max_sfx),
