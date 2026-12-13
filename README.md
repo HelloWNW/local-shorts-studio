@@ -39,11 +39,12 @@ flowchart LR
     llmc["llm-c<br/>optional extra LLM slot"]
     asr["asr<br/>speech to text"]
     reframe["reframe<br/>face tracking, 9:16"]
+    render["render<br/>subtitles, audio mix"]
   end
   subgraph nogpu["No GPU (CPU)"]
     cloudflared["cloudflared<br/>MCP tunnel"]
     gateway["mcp-gateway<br/>MCP endpoint"]
-    orchestrator["orchestrator<br/>job queue, render"]
+    orchestrator["orchestrator<br/>job queue"]
     fetch["fetch<br/>download bundle"]
     translate["translate<br/>DeepL client"]
     tts["tts<br/>VOICEVOX"]
@@ -65,6 +66,7 @@ flowchart LR
   orchestrator -- "describe frames" --> llmb
   orchestrator -. "extra capacity" .-> llmc
   orchestrator -- "cut + reframe to 9:16" --> reframe
+  orchestrator -- "captions, mix, encode" --> render
   orchestrator -- "translate to Japanese" --> translate
   translate -- "API call" --> deepl
   orchestrator -- "narration audio" --> tts
@@ -92,6 +94,7 @@ flowchart LR
 | `reframe` | GPU 3 (shared with `asr`), else the next GPU, else CPU | in repo |
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
+| `render` | none | in repo |
 | `mcp-gateway`, `orchestrator`, `translate`, `tts`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
@@ -615,18 +618,18 @@ Built as the `reframe` service ([services/reframe/README.md](services/reframe/RE
 - Cut and face tracking do work on their own, without OpenShorts' LLM parts (2026-12-12).
 - **Not included yet:** OpenShorts' three frame-based features (the layout picker, the screencast detector and clips from silent videos) use Gemini upstream, which isn't allowed here (§1.2). They are planned to go through our local vision model (`llm-b`).
 
-### 7.7 Subtitles: any language → Japanese
+### 7.7 Subtitles: any language → target language
 
 - **Appearance is fixed** by versioned ASS templates in `styles/*.ass` (minimum `standard`, `emphasis`). The AI may only pick top or bottom (`position: auto` uses face boxes and detected burned-in text).
 - **Translation:**
-  - Backend is configurable (`translate.backend`): **`deepl`** (default; DeepL API, sends subtitle text only) or **`local_llm`** (fully offline, runs on `text_llm`). The rules below apply to `local_llm`; DeepL output still goes through re-segmentation and the Japanese line rules.
-  - Translate directly from the source language to Japanese. Use a sliding window of neighboring lines for context.
+  - Backend is configurable (`translate.backend`): **`local_llm`** (default; fully offline, runs on `text_llm`) or **`deepl`** (DeepL API, sends subtitle text only). The rules below apply to `local_llm`; DeepL output still goes through the same line rules.
+  - Translate directly from the source language to the target language. Use a sliding window of neighboring lines for context.
   - For languages where the model is weak ⚠️, a pivot through English is an option (`translate.pivot: en`). Compare quality in Phase 6.
-  - If the source is already Japanese, skip translation. Only re-segment the subtitles and optionally clean them up.
+  - If the source is already in the target language, skip translation. Only re-segment the subtitles and optionally clean them up.
   - A glossary file keeps names and recurring terms consistent.
-- **Japanese line rules:** max characters per line (e.g. 16 for 9:16), max 2 lines, break after particles or punctuation, minimum display time.
-- **Burned-in source subtitles:** detect them with a quick OCR or vision check and place Japanese subtitles in the other half of the frame.
-- **Fonts:** Noto Sans CJK JP installed in the render image. libass silently substitutes missing fonts. Japanese output means no other scripts are needed for subtitles, though names in the original script may appear.
+- **Line rules per language** (`src/lss/subs/lines.py`): ja = 16 characters per line, breaks after particles or punctuation, kinsoku; en = 32 per line, breaks at spaces. Both: 2 lines, 0.8–6 s on screen. A new language needs a rule and a font entry.
+- **Burned-in source subtitles:** detect them with a quick OCR or vision check and place our text clear of it.
+- **Fonts:** Noto Sans CJK JP (ja) and Noto Sans (en) in the render image. libass silently substitutes missing fonts, so `render.json` lists the fonts really used.
 
 ### 7.8 Narration
 
@@ -659,6 +662,7 @@ Built as the `reframe` service ([services/reframe/README.md](services/reframe/RE
 
 - ffmpeg: trim/crop → burn ASS → mix (ducked original + narration + SFX) → `loudnorm` (≈ −14 LUFS) → H.264/AAC MP4, 1080×1920, ≤ 60 s by default.
 - **CPU encoding (libx264)** by default, leaving NVENC to other services.
+- Service `render` (`services/render/`, port 8094). Layout: two-line hook title in a top band, video cropped to fit, dialogue and commentary placed clear of burned-in text, source credit.
 
 ---
 

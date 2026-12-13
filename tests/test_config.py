@@ -28,7 +28,7 @@ def single():
 def test_single_gpu_profile():
     cfg = Config.model_validate(single())
     assert cfg.profile == "single"
-    assert cfg.translate.backend == "deepl"
+    assert cfg.translate.backend == "local_llm"
 
 
 def test_unknown_gpu_in_placement_rejected():

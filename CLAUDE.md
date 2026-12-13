@@ -85,6 +85,9 @@ compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)
 third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit; patches listed in its README)
+  subs/                    translation (local_llm | deepl), per-language line rules, ASS layout and styles/ (root `styles` links here)
+  render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
+services/render/           render image (ffmpeg, libass, Noto fonts); sfx/ = CC0 sound effects + LICENSES.csv
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)

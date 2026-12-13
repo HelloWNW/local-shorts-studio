@@ -65,7 +65,8 @@ class Models(_Strict):
 
 
 class Translate(_Strict):
-    backend: Literal["deepl", "local_llm"] = "deepl"
+    backend: Literal["deepl", "local_llm"] = "local_llm"  # deepl needs DEEPL_API_KEY and internet access
+    glossary_file: str | None = None  # local_llm: YAML/JSON, `term: translation` or `term: {ja: ..., en: ...}`
 
 
 class Limits(_Strict):
@@ -178,6 +179,6 @@ def default_config_for(gpus: list[DetectedGpu]) -> dict:
             "asr": "large-v3-turbo",
             "asr_cpu": "small",
         },
-        "translate": {"backend": "deepl"},
+        "translate": {"backend": "local_llm"},
         "max_concurrent_jobs": 1,
     }
