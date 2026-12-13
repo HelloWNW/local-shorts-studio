@@ -32,3 +32,5 @@ are against a lossless encode of the same frames. One run each; encode times on 
 | NVENC p5, CQ 25 | 31 s | 27 s | 18.4 MB | 0.9912 | 44.7 dB |
 
 CQ 23 matches libx264's measured quality with about a seventh of the CPU time, in a file about 45% larger.
+
+NVDEC + NVENC peaked at 571 MB of VRAM on that card, so the lease (`render.vram_mb`) is 700 MB.

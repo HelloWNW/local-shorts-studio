@@ -94,7 +94,7 @@ flowchart LR
 | `reframe` | GPU 3 (shared with `asr`), else the next GPU, else CPU | in repo |
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
-| `render` | GPU 2 (NVENC, about 0.4 GB) | in repo |
+| `render` | GPU 2 (NVENC, about 0.6 GB) | in repo |
 | `tts` | GPU 3, else the next GPU with enough free VRAM, else CPU | in repo |
 | `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | none | planned |
 

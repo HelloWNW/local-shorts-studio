@@ -104,7 +104,7 @@ class RenderSettings(_Strict):
     """render service (README §7.10): NVENC on a gpu-broker lease."""
 
     allow_cpu_fallback: bool = False  # true: encode with libx264 when no GPU lease is available or NVENC fails
-    vram_mb: int = Field(default=400, ge=1)  # lease size: NVDEC + NVENC for one 1080x1920 video
+    vram_mb: int = Field(default=700, ge=1)  # lease size; NVDEC + NVENC peaked at 571 MB for 1080x1920
     gpu_wait_sec: float = Field(default=600.0, ge=0)  # how long to queue for the lease
 
 

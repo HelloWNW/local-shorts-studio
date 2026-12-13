@@ -40,4 +40,4 @@ tts:
   #   en: {voice_caption: "A calm, warm adult male narrator.", style_caption: "Calm, clear narration.", seed: 7}
 # render:
 #   allow_cpu_fallback: false   # true: libx264 when no GPU lease is free or NVENC fails
-#   vram_mb: 400                # gpu-broker lease for NVDEC + NVENC (card list: placement.render, default placement.vlm)
+#   vram_mb: 700                # gpu-broker lease for NVDEC + NVENC (card list: placement.render, default placement.vlm)
