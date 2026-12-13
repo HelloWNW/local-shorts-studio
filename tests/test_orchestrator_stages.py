@@ -1,6 +1,8 @@
 """PipelineStages against fake services over real HTTP, with fake in-process libraries."""
 
 import io
+import shutil
+import subprocess
 import wave
 from types import SimpleNamespace
 
@@ -367,3 +369,44 @@ def test_reframe_stage_against_the_real_service(tmp_path):
         server.server_close()
     assert (seen["start"], seen["end"]) == (0.0, 12.4) and (job / "reframe" / "clip.mp4").is_file()
     assert out["device"] == "cpu" and out["warnings"] == ["no face found"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+def test_llm_stages_against_the_real_brain_package(tmp_path):
+    """highlight, scene and script, with only the model replies scripted."""
+    from brain_fixtures import fake_slots, make_job, transcript
+
+    job = make_job(tmp_path / "j1", transcript([], duration=12.0))
+    (job / "reframe").mkdir()
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=270x480:rate=5:duration=12",
+         str(job / "reframe" / "clip.mp4")],
+        check=True,
+    )  # fmt: skip
+    seen = {"setting": "a room", "people": "a cat", "action": "it falls", "objects": [], "overlay_text": []}
+    seen["frames"] = [f"frame {i}" for i in range(4)]
+    plan = {"content_type": "situation", "angle": "a", "setup": "s", "twist": "t", "punchline": "p", "characters": []}
+    written = {
+        "hook_title_1": "One jump",
+        "hook_title_2": "Nobody saw it",
+        "lines": [{"slot": i, "text": f"Line {i}.", "kind": "comment"} for i in (1, 2, 3)],
+        "captions": [{"start": 1, "end": 2, "text": "uh oh", "kind": "reaction", "speaker": ""}],
+        "sfx": [{"time_sec": 3, "tag": "boing"}],
+        "keywords": ["jump"],
+        "title": "One jump",
+        "description": "A cat.",
+    }
+    request = JobRequest(target_lang="en", focus="the fall")
+    ctx = JobContext("j1", job, request)
+
+    with fake_slots(text=[plan, written], vision=[seen]) as (slots, _):
+        pipe = PipelineStages(None, urls={})
+        pipe._slots = slots  # the scripted LLM instead of the compose slots
+        assert pipe.run("highlight", ctx)["mode"] == "whole"  # 12 s source: used whole
+        pipe.run("scene", ctx)
+        pipe.run("script", ctx)
+
+    script = read(job / "narration" / "script.json")
+    assert script["voiceover"] == "full" and script["hook_title"] == ["One jump", "Nobody saw it"]
+    assert [x["text"] for x in script["lines"]] == ["Line 1.", "Line 2.", "Line 3."]
+    assert script["sfx"] == [{"time_sec": 3.0, "tag": "boing"}]
