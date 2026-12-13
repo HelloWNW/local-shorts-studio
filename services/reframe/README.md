@@ -44,6 +44,22 @@ lss reframe video.mp4 --start 30 --end 60                           # CLI, needs
 
 Models: none to download by default. MediaPipe's face model and the TransNetV2 weights ship inside their packages.
 
+## Measured on a GTX 1080 Ti
+
+Landscape 1080p sources through the API. The machine was shared with other GPU and CPU work, so timings vary a lot
+between runs: read them as rough.
+
+| Job | Device | cut | reframe | total |
+|---|---|---|---|---|
+| 30 s, one shot | GPU | 21 s | 109 s | 149 s |
+| 30 s, one shot | CPU (fallback run) | 68 s | 190 s | 268 s |
+| 45 s, three shots | GPU | 46 s | 84 s | 146 s |
+
+- The fastest 30 s GPU run took 78 s; one taken while another model was loading on the same card took 283 s.
+- GPU memory: about 600 MB above idle at the peak (228 MB of it torch). The other cards' usage did not change.
+- A wrong GPU UUID fails that attempt in about 8 s and the job finishes on CPU; `attempts` records both.
+- torch `2.11.0+cu126` runs on this Pascal card, and NVENC and NVDEC work.
+
 ## Licenses
 
 | Part | License |
