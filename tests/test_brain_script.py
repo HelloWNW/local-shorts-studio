@@ -121,6 +121,7 @@ def test_caption_chunks():
     assert caption_chunks("Look at that, he really did it again today", "en") == [
         "Look at that", "he really did it", "again today",
     ]  # fmt: skip
+    assert caption_chunks("He's unboxing antimatter on camera.", "en")[-1] == "on camera."
     text = "動画を投稿した飼い主、トイレの使い方が間違ってた！"
     chunks = caption_chunks(text, "ja")
     assert "".join(chunks) == text.replace("、", "") and "飼い主" in chunks[1]
@@ -153,6 +154,20 @@ def test_inner_voice_is_bare_and_starred(raw):
     assert c["text"] == "*うまそう…*"
 
 
+def test_speaker_label_is_dropped_whatever_its_case():
+    (c,) = tidy_captions(
+        [{"start": 1, "end": 3, "text": "Cat: I sense danger", "kind": "inner_voice", "speaker": "cat"}], 12
+    )
+    assert c["text"] == "*I sense danger*"
+
+
+def test_partial_speaker_label_is_dropped():
+    raw = [
+        {"start": 1, "end": 3, "text": "cats: spot reserved", "kind": "inner_voice", "speaker": "grey and white cat"}
+    ]
+    assert tidy_captions(raw, 12)[0]["text"] == "*spot reserved*"
+
+
 def test_speaker_name_inside_a_thought_stays():
     (c,) = tidy_captions([{"start": 1, "end": 3, "text": "猫じゃないもん", "kind": "inner_voice", "speaker": "猫"}], 12)
     assert c["text"] == "*猫じゃないもん*"
@@ -161,6 +176,7 @@ def test_speaker_name_inside_a_thought_stays():
 def test_foreign_bits():
     assert foreign_bits(["反物質の开箱", "猫は interested だった"], "ja") == ["开", "interested"]
     assert foreign_bits(["飼い主の POV、IQ200 の Kawasaki"], "ja") == []
+    assert foreign_bits(["骨只剩えた"], "ja") == ["剩"]
     assert foreign_bits(["开箱 interested"], "en") == []
 
 
@@ -272,6 +288,23 @@ def test_overlong_line_is_shortened(tmp_path):
     with fake_slots([PLAN, _written(lines), {"text": "短いよ"}]) as (slots, _):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
     assert r["lines"][0]["text"] == "短いよ" and r["warnings"] == []
+
+
+def test_only_foreign_texts_are_rewritten(tmp_path):
+    mixed = _written([_line(1, "骨 holding 骨"), *FULL_JA[1:]], title="骨只剩えた")
+    fixed = {"lines": [{"id": 1, "text": "骨だけ残った"}, {"id": 2, "text": "骨が骨を抱く"}]}
+    with fake_slots([PLAN, mixed, fixed]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert (r["title"], r["lines"][0]["text"], r["warnings"]) == ("骨だけ残った", "骨が骨を抱く", [])
+    assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "nativize"]
+    assert FULL_JA[1]["text"] not in fake.prompts()[2]
+
+
+def test_foreign_text_left_over_is_a_warning(tmp_path):
+    same = {"lines": [{"id": 1, "text": "骨 holding 骨"}]}
+    with fake_slots([PLAN, _written([_line(1, "骨 holding 骨"), *FULL_JA[1:]]), same, same]) as (slots, _):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert "holding" in r["warnings"][0] and r["lines"]
 
 
 def test_missing_scene_is_a_warning(tmp_path):

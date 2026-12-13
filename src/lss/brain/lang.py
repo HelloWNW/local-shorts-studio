@@ -70,13 +70,19 @@ def wrong_language(texts: Sequence[str], code: str) -> bool:
     return found is not None and found != want and not (want == "Jpan" and found == "Hani")
 
 
+# In the Japanese character set, but in practice only there when the model slips into Chinese.
+_CHINESE_IN_JIS = set("剩們麼啥")
+
+
 def foreign_bits(texts: Sequence[str], code: str) -> list[str]:
     """Things a native reader would stumble over in Japanese: characters outside the Japanese character set (such as
     simplified Chinese) and English words. Capitalised names and abbreviations are left alone."""
     if code != "ja":
         return []
     joined = " ".join(texts)
-    bad = [ch for ch in joined if "一" <= ch <= "鿿" and not ch.encode("cp932", "ignore")]
+    bad = [
+        ch for ch in joined if "一" <= ch <= "鿿" and (ch in _CHINESE_IN_JIS or not ch.encode("shift_jis", "ignore"))
+    ]
     return [*dict.fromkeys(bad), *dict.fromkeys(re.findall(r"(?<![A-Za-z])[a-z]{4,}(?![A-Za-z])", joined))]
 
 
@@ -113,6 +119,11 @@ def caption_chunks(text: str, code: str) -> list[str]:
             cur = joined
     if cur:
         chunks.append(cur)
+    # A last word left on its own takes the word before it, unless that one ends a clause.
+    if by_words and len(chunks) > 1 and " " not in chunks[-1]:
+        head, _, tail = chunks[-2].rpartition(" ")
+        if " " in head and tail[-1] not in ".!?,":
+            chunks[-2:] = [head, f"{tail} {chunks[-1]}"]
     return [c for c in (re.sub(r"[。、,]+$", "", c.strip()) for c in chunks) if c]
 
 
