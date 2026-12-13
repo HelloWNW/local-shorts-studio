@@ -42,7 +42,7 @@ STAGES: dict[str, StageSpec] = {
     "reframe": StageSpec(1800, 40, "Cutting and reframing to 9:16", gpu=True),
     "scene": StageSpec(900, 30, "Describing the scene", gpu=True),
     "subs": StageSpec(1200, 20, "Writing the subtitles", gpu=True),
-    "script": StageSpec(900, 30, "Writing the narration", gpu=True),
+    "script": StageSpec(1800, 90, "Writing the narration", gpu=True),
     "tts": StageSpec(1200, 30, "Recording the narration", gpu=True),
     "fit": StageSpec(1200, 10, "Fitting the narration to the clip", gpu=True),
     "render": StageSpec(1800, 40, "Rendering the video"),
