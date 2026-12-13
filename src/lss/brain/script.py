@@ -334,6 +334,43 @@ def shorten(
     return clean(reply.data["text"])
 
 
+def _nativize(slots, system: dict, holders: list[tuple[dict, str]], lang: str, calls: list[dict]) -> None:
+    """Rewrite, in one small call, only the texts holding words a native reader would stumble over (see foreign_bits).
+    Much cheaper than redoing the whole reply, and the model cannot drift anywhere else."""
+    bad = [(obj_, key) for obj_, key in holders if foreign_bits([obj_[key]], lang)]
+    if not bad:
+        return
+    name = language(lang).name
+    ids = list(range(1, len(bad) + 1))
+    rows = "\n".join(
+        f"{i}. {o[k]}  (remove: {', '.join(foreign_bits([o[k]], lang))})" for i, (o, k) in enumerate(bad, 1)
+    )
+    prompt = (
+        f"Each line should be {name} but contains words or characters that are not {name}. Rewrite every line in "
+        f"natural {name}, same meaning and tone, about the same length.\n\n{rows}"
+    )
+    schema = obj(lines=arr(obj(id={"type": "integer", "enum": ids}, text=STR), min_items=len(ids), max_items=len(ids)))
+
+    def check(d: dict) -> list[str]:
+        ok = sorted(x["id"] for x in d["lines"]) == ids and all(x["text"].strip() for x in d["lines"])
+        return [] if ok else [f"return every line from 1 to {len(ids)} exactly once, none empty"]
+
+    def advise(d: dict) -> list[str]:
+        left = foreign_bits([x["text"] for x in d["lines"]], lang)
+        return [f"still not {name}: {', '.join(left[:8])}"] if left else []
+
+    reply = ask(
+        slots, "text_llm", [system, user_message(prompt)], schema, step="nativize", check=check, advise=advise,
+        max_tokens=120 + 100 * len(ids),
+    )  # fmt: skip
+    calls += reply.calls
+    for x in reply.data["lines"]:
+        o, k = bad[x["id"] - 1]
+        o[k] = clean(x["text"])
+    if left := foreign_bits([o[k] for o, k in bad], lang):
+        raise BrainError(f"left after a rewrite: {', '.join(left[:8])}")
+
+
 # ---------- stage ----------
 
 
@@ -468,12 +505,7 @@ def write_script(
 
     def advise(d: dict) -> list[str]:
         long = [d[k] for k in ("hook_title_1", "hook_title_2") if len(d[k]) > info.title_line * 1.25]
-        problems = [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
-        texts = [x["text"] for x in d["lines"] + d["captions"]]
-        texts += [d["hook_title_1"], d["hook_title_2"], d["title"], d["description"]]
-        if bits := foreign_bits(texts, lang):
-            problems.append(f"not natural {info.name}, rewrite without: {', '.join(bits[:8])}")
-        return problems
+        return [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
 
     prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level)
     reply = ask(
@@ -483,6 +515,14 @@ def write_script(
     )  # fmt: skip
     d = reply.data
     calls = calls + reply.calls
+    holders = [(d, k) for k in ("hook_title_1", "hook_title_2", "title", "description")]
+    holders += [(x, "text") for x in d["lines"] + d["captions"]]
+    if t.language != lang:  # speech that is already in the target language stays as spoken
+        holders += [(x, "text") for x in dialogue]
+    try:
+        _nativize(slots, system, holders, lang, calls)
+    except BrainError as e:
+        warnings.append(f"some text is not natural {info.name}: {e}")
 
     lines = []
     for x in sorted(d["lines"], key=lambda x: x["slot"]):

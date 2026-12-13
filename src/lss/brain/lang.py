@@ -70,13 +70,19 @@ def wrong_language(texts: Sequence[str], code: str) -> bool:
     return found is not None and found != want and not (want == "Jpan" and found == "Hani")
 
 
+# In the Japanese character set, but in practice only there when the model slips into Chinese.
+_CHINESE_IN_JIS = set("剩們麼啥")
+
+
 def foreign_bits(texts: Sequence[str], code: str) -> list[str]:
     """Things a native reader would stumble over in Japanese: characters outside the Japanese character set (such as
     simplified Chinese) and English words. Capitalised names and abbreviations are left alone."""
     if code != "ja":
         return []
     joined = " ".join(texts)
-    bad = [ch for ch in joined if "一" <= ch <= "鿿" and not ch.encode("cp932", "ignore")]
+    bad = [
+        ch for ch in joined if "一" <= ch <= "鿿" and (ch in _CHINESE_IN_JIS or not ch.encode("shift_jis", "ignore"))
+    ]
     return [*dict.fromkeys(bad), *dict.fromkeys(re.findall(r"(?<![A-Za-z])[a-z]{4,}(?![A-Za-z])", joined))]
 
 
