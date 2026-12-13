@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import wave
 from collections.abc import Sequence
@@ -19,6 +21,7 @@ MIX_LUFS = {"original": -18.0, "voice": -16.0}  # levels before the final loudno
 SFX_GAIN = 0.5
 MAX_GAIN_DB = 20.0
 MAX_FPS = 60
+NICE = 10
 SILENCE_LUFS = -60.0  # at or below: treat as silent, do not amplify
 AFMT = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
 
@@ -27,22 +30,30 @@ class FfmpegError(RuntimeError):
     pass
 
 
-def _run(cmd: list[str], *, cwd: Path | None, timeout: float) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str], *, cwd: Path | None, timeout: float, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    tool = cmd[0]
+    env = {**os.environ, **env} if env else None
+    if shutil.which(cmd[0]) and shutil.which("nice"):  # never starve the host's other services
+        cmd = ["nice", "-n", str(NICE), *cmd]
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
     except FileNotFoundError as e:
-        raise FfmpegError(f"{cmd[0]} is not installed") from e
+        raise FfmpegError(f"{tool} is not installed") from e
     except subprocess.TimeoutExpired as e:
-        raise FfmpegError(f"{cmd[0]} took longer than {timeout:.0f} s") from e
+        raise FfmpegError(f"{tool} took longer than {timeout:.0f} s") from e
     if p.returncode != 0:
         tail = " | ".join(p.stderr.strip().splitlines()[-4:])
-        raise FfmpegError(f"{cmd[0]} failed ({p.returncode}): {tail[-600:]}")
+        raise FfmpegError(f"{tool} failed ({p.returncode}): {tail[-600:]}")
     return p
 
 
-def ffmpeg(args: Sequence[str], *, cwd: Path | None = None, timeout: float = 900.0) -> str:
+def ffmpeg(
+    args: Sequence[str], *, cwd: Path | None = None, timeout: float = 900.0, env: dict[str, str] | None = None
+) -> str:
     """Run ffmpeg (overwrites outputs) and return its log."""
-    return _run(["ffmpeg", "-hide_banner", "-nostdin", "-y", *args], cwd=cwd, timeout=timeout).stderr
+    return _run(["ffmpeg", "-hide_banner", "-nostdin", "-y", *args], cwd=cwd, timeout=timeout, env=env).stderr
 
 
 @dataclass(frozen=True)

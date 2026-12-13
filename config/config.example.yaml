@@ -38,3 +38,6 @@ tts:
   idle_unload_sec: 300               # free the VRAM after this idle time; 0 = keep loaded
   # voices:                          # voice described in words, per target language (ja and en are built in)
   #   en: {voice_caption: "A calm, warm adult male narrator.", style_caption: "Calm, clear narration.", seed: 7}
+# render:
+#   allow_cpu_fallback: false   # true: libx264 when no GPU lease is free or NVENC fails
+#   vram_mb: 400                # gpu-broker lease for NVDEC + NVENC (card list: placement.render, default placement.vlm)

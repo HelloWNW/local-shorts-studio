@@ -94,7 +94,7 @@ flowchart LR
 | `reframe` | GPU 3 (shared with `asr`), else the next GPU, else CPU | in repo |
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
-| `render` | none | in repo |
+| `render` | GPU 2 (NVENC, about 0.4 GB) | in repo |
 | `tts` | GPU 3, else the next GPU with enough free VRAM, else CPU | in repo |
 | `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | none | planned |
 
@@ -673,7 +673,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 ### 7.10 Render
 
 - ffmpeg: trim/crop → burn ASS → mix (ducked original + narration + SFX) → `loudnorm` (≈ −14 LUFS) → H.264/AAC MP4, 1080×1920, ≤ 60 s by default.
-- **CPU encoding (libx264)** by default, leaving NVENC to other services.
+- **NVENC encoding** (`h264_nvenc`, NVDEC decode) on a gpu-broker lease; libx264 only with `render.allow_cpu_fallback`.
 - Service `render` (`services/render/`, port 8094). Layout: two-line hook title in a top band, video cropped to fit, dialogue and commentary placed clear of burned-in text, source credit.
 
 ---

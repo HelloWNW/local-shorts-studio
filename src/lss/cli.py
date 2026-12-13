@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -319,8 +320,18 @@ def cmd_subs(args: argparse.Namespace) -> int:
 def cmd_render(args: argparse.Namespace) -> int:
     from lss.render import RenderError, run_render
 
+    cfg = None
+    cfg_path = Path(args.config) if args.config else Path("config.yaml")
     try:
-        res = run_render(args.job_dir)
+        if args.config or cfg_path.exists():
+            cfg = load_config(cfg_path)
+    except (OSError, yaml.YAMLError, ValidationError) as e:
+        print(f"invalid config {cfg_path}:\n{e}", file=sys.stderr)
+        return 2
+    if args.cpu:
+        os.environ["LSS_RENDER_ALLOW_CPU_FALLBACK"] = "1"
+    try:
+        res = run_render(args.job_dir, cfg=cfg)
     except RenderError as e:
         print(f"lss render: {e} ({e.code})", file=sys.stderr)
         return 1
@@ -468,6 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
     u.set_defaults(func=cmd_subs)
     n = sub.add_parser("render", help="render <job>/out/final.mp4 (needs ffmpeg with libass and the Noto fonts)")
     n.add_argument("job_dir")
+    n.add_argument("--config", help="config.yaml (default: ./config.yaml if present)")
+    n.add_argument("--cpu", action="store_true", help="allow libx264 when no GPU lease is available")
     n.set_defaults(func=cmd_render)
 
     from lss.brain.cli import register as register_brain

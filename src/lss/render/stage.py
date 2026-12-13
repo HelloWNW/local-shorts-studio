@@ -8,23 +8,24 @@ import tempfile
 import time
 from pathlib import Path
 
+from lss.config import Config
+from lss.render import encoder as enc
 from lss.render import ffmpeg as ff
 from lss.render.audio import load_sfx, pick_sfx, schedule_voice
 from lss.subs.ass import Layout, build_ass, burned_in_zones
 from lss.subs.lines import clean_text, rules_for, split_text
 from lss.subs.stage import SubsError, read_json, write_atomic
 
-CRF, PRESET = 20, "medium"
 TITLE_BAND, BOTTOM_BAND = 250, 90  # px; the 9:16 clip loses 18% of its height to them
 
 
 class RenderError(RuntimeError):
-    """`code` is stable for callers: input_not_found, bad_input or ffmpeg_failed."""
+    """`code` is stable for callers: input_not_found, bad_input, ffmpeg_failed or gpu_unavailable (retryable)."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-        self.retryable = False
+        self.retryable = code == "gpu_unavailable"
 
 
 def sfx_dir() -> Path:
@@ -62,7 +63,7 @@ def split_texts(items: list[dict], lang: str, total: float) -> list[dict]:
     return out
 
 
-def run_render(job_dir: str | Path) -> dict:
+def run_render(job_dir: str | Path, *, cfg: Config | None = None) -> dict:
     """Render the job and return the content of render.json.
 
     Required: reframe/clip.mp4 and subs/cues.json. Optional: narration/ (narration.json, wavs, script.json),
@@ -71,16 +72,18 @@ def run_render(job_dir: str | Path) -> dict:
     """
     job_dir = Path(job_dir).resolve()
     try:
-        return _render(job_dir)
+        return _render(job_dir, cfg)
     except SubsError as e:
         raise RenderError("input_not_found" if "missing" in str(e) else "bad_input", str(e)) from e
+    except enc.GpuUnavailable as e:
+        raise RenderError("gpu_unavailable", str(e)) from e
     except ff.FfmpegError as e:
         raise RenderError("ffmpeg_failed", str(e)) from e
     except (KeyError, TypeError, ValueError) as e:
         raise RenderError("bad_input", f"{type(e).__name__}: {e}") from e
 
 
-def _render(job_dir: Path) -> dict:
+def _render(job_dir: Path, cfg: Config | None) -> dict:
     t0 = time.monotonic()
     timings: dict[str, float] = {}
 
@@ -157,19 +160,35 @@ def _render(job_dir: Path) -> dict:
 
         loudnorm = ff.loudnorm_filter(mix)
         partial = out / "final.tmp.mp4"
-        try:
-            log = ff.ffmpeg(
+
+        def encode(video: enc.Encoder) -> str:
+            return ff.ffmpeg(
                 [
+                    *video.input_args,
                     *("-i", str(clip), "-i", "mix.wav", "-map", "0:v:0", "-map", "1:a:0"),
                     *("-vf", ff.video_filter(media.fps, hold, "subs.ass", layout)),
                     *(("-af", loudnorm) if loudnorm else ()),
-                    *("-c:v", "libx264", "-preset", PRESET, "-crf", str(CRF), "-profile:v", "high"),
+                    *video.output_args,
                     *("-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"),
                     *("-t", f"{total:.3f}", "-map_metadata", "-1", "-movflags", "+faststart", str(partial)),
                 ],
                 cwd=work,
                 timeout=3600,
+                env=video.env,
             )
+
+        try:
+            with enc.pick(cfg, warnings) as video:
+                timings["gpu_wait_sec"] = video.wait_sec
+                t = time.monotonic()
+                try:
+                    log = encode(video)
+                except ff.FfmpegError as e:
+                    if video.gpu is None or not enc.settings_from(cfg).allow_cpu_fallback:
+                        raise
+                    warnings.append(f"encoded on the CPU, NVENC failed: {e}")
+                    video = enc.cpu()
+                    log = encode(video)
             partial.replace(out / "final.mp4")
         finally:
             partial.unlink(missing_ok=True)
@@ -191,6 +210,8 @@ def _render(job_dir: Path) -> dict:
         "video": "out/final.mp4",
         "thumb": "out/thumb.jpg",
         "lang": lang,
+        "encoder": video.name,
+        "gpu": video.gpu,
         "width": ff.WIDTH,
         "height": ff.HEIGHT,
         "fps": round(float(media.fps), 3),

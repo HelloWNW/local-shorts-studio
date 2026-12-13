@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from lss.render import RenderError, run_render, stretch
+from lss.render import RenderError, encoder, run_render, stretch
 from lss.render import ffmpeg as ff
 from lss.render.audio import Effect, Voice, duck_expression, fit_tempo, load_sfx, pick_sfx, schedule_voice
 from lss.render.service import RenderService, _ffmpeg_ok, make_handler
@@ -262,7 +262,8 @@ def make_job(tmp_path, *, audio=True):
 
 @needs_ffmpeg
 def test_real_render(tmp_path, monkeypatch):
-    monkeypatch.setattr("lss.render.stage.PRESET", "ultrafast")
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
     d = make_job(tmp_path)
     tone(d / "narration/line_0.wav", 1.5)
     script = {
@@ -285,7 +286,8 @@ def test_real_render(tmp_path, monkeypatch):
 
 @needs_ffmpeg
 def test_real_render_silent_clip_without_subtitles(tmp_path, monkeypatch):
-    monkeypatch.setattr("lss.render.stage.PRESET", "ultrafast")
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
     res = run_render(make_job(tmp_path, audio=False))
     assert res["loudness"]["lufs"] is None
     assert res["duration_sec"] == pytest.approx(3, abs=0.15)
@@ -293,7 +295,8 @@ def test_real_render_silent_clip_without_subtitles(tmp_path, monkeypatch):
 
 @needs_ffmpeg
 def test_render_prefers_the_script_dialogue(tmp_path, monkeypatch):
-    monkeypatch.setattr("lss.render.stage.PRESET", "ultrafast")
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
     seen = {}
 
     def spy(cues, *args, **kw):
@@ -312,3 +315,13 @@ def test_render_prefers_the_script_dialogue(tmp_path, monkeypatch):
     run_render(d)
     assert [(c["text"], c["speaker"]) for c in seen["cues"]] == [("Localized line", "man")]
     assert seen["characters"] == ["cat", "man"] and seen["keywords"] == ["line"]
+
+
+def test_render_without_a_gpu_is_retryable(tmp_path, monkeypatch):
+    def no_gpu(*a, **k):
+        raise encoder.GpuUnavailable("no GPU for NVENC")
+
+    monkeypatch.setattr("lss.render.stage._render", no_gpu)
+    with pytest.raises(RenderError) as e:
+        run_render(tmp_path)
+    assert e.value.code == "gpu_unavailable" and e.value.retryable
