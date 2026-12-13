@@ -121,6 +121,7 @@ def test_caption_chunks():
     assert caption_chunks("Look at that, he really did it again today", "en") == [
         "Look at that", "he really did it", "again today",
     ]  # fmt: skip
+    assert caption_chunks("He's unboxing antimatter on camera.", "en")[-1] == "on camera."
     text = "動画を投稿した飼い主、トイレの使い方が間違ってた！"
     chunks = caption_chunks(text, "ja")
     assert "".join(chunks) == text.replace("、", "") and "飼い主" in chunks[1]
@@ -151,6 +152,20 @@ def test_tidy_captions_clamps_and_separates():
 def test_inner_voice_is_bare_and_starred(raw):
     (c,) = tidy_captions([{"start": 1, "end": 3, "text": raw, "kind": "inner_voice", "speaker": "猫"}], 12)
     assert c["text"] == "*うまそう…*"
+
+
+def test_speaker_label_is_dropped_whatever_its_case():
+    (c,) = tidy_captions(
+        [{"start": 1, "end": 3, "text": "Cat: I sense danger", "kind": "inner_voice", "speaker": "cat"}], 12
+    )
+    assert c["text"] == "*I sense danger*"
+
+
+def test_partial_speaker_label_is_dropped():
+    raw = [
+        {"start": 1, "end": 3, "text": "cats: spot reserved", "kind": "inner_voice", "speaker": "grey and white cat"}
+    ]
+    assert tidy_captions(raw, 12)[0]["text"] == "*spot reserved*"
 
 
 def test_speaker_name_inside_a_thought_stays():

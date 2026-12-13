@@ -253,7 +253,17 @@ def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str]) 
 def _bare(text: str, speaker: str) -> str:
     """The thought alone: without a leading speaker name, quotation marks or asterisks."""
     if speaker:
-        text = re.sub(rf"^{re.escape(speaker)}\s*[:：]?\s*(?=[「『\"“*])|^{re.escape(speaker)}\s*[:：]\s*", "", text)
+        text = re.sub(
+            rf"^{re.escape(speaker)}\s*[:：]?\s*(?=[「『\"“*])|^{re.escape(speaker)}\s*[:：]\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+    # Also a label that names the speaker only in part ("cats:" for "grey and white cat").
+    head, colon, rest = text.replace("：", ":").partition(":")
+    words = {w.rstrip("s") for w in head.lower().split()}
+    if colon and speaker and words and words <= {w.rstrip("s") for w in speaker.lower().split()}:
+        text = rest
     return text.strip(' 「」『』"“”*＊')
 
 

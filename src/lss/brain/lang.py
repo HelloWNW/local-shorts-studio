@@ -119,6 +119,11 @@ def caption_chunks(text: str, code: str) -> list[str]:
             cur = joined
     if cur:
         chunks.append(cur)
+    # A last word left on its own takes the word before it, unless that one ends a clause.
+    if by_words and len(chunks) > 1 and " " not in chunks[-1]:
+        head, _, tail = chunks[-2].rpartition(" ")
+        if " " in head and tail[-1] not in ".!?,":
+            chunks[-2:] = [head, f"{tail} {chunks[-1]}"]
     return [c for c in (re.sub(r"[。、,]+$", "", c.strip()) for c in chunks) if c]
 
 
