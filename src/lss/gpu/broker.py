@@ -182,6 +182,8 @@ class Broker:
     def request(self, body: dict) -> dict:
         """POST /leases. The returned lease is `active` or `queued`."""
         row = self._new_row(body)
+        if body.get("adopt"):
+            return self._adopt(row)
         with self._lock:
             self._db.execute(
                 f"INSERT INTO leases VALUES ({', '.join('?' * len(COLUMNS))})", tuple(row[c] for c in COLUMNS)
@@ -192,6 +194,31 @@ class Broker:
             self._delete(row["id"])
             raise LeaseError(409, f"not enough free VRAM for {row['vram_mb']} MB on {row['wanted']} now")
         return lease
+
+    def _adopt(self, row: dict) -> dict:
+        """A lease for memory that is already in use (a model loaded before the broker could be asked).
+
+        It is checked against other leases only, not against nvidia-smi, which already counts that memory.
+        """
+        with self._scheduling:
+            self.expire()
+            rows = self._rows()
+            gpu = next(
+                (
+                    g
+                    for g in self.candidates(row["wanted"])
+                    if self.capacity(g) - self._leased(g, rows) >= row["vram_mb"]
+                ),
+                None,
+            )
+            if not gpu:
+                raise LeaseError(409, f"the leases on {row['wanted']} leave no room for {row['vram_mb']} MB")
+            row.update(state="active", gpu=gpu, granted=self.clock())
+            with self._lock:
+                self._db.execute(
+                    f"INSERT INTO leases VALUES ({', '.join('?' * len(COLUMNS))})", tuple(row[c] for c in COLUMNS)
+                )
+        return self.get(row["id"])
 
     def _new_row(self, body: dict) -> dict:
         vram = _int(body, "vram_mb", 1, 1_000_000)
