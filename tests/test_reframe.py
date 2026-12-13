@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -223,17 +224,21 @@ def test_bad_input_stops_without_trying_other_devices(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["bad.mp4"]
 
 
-def test_free_memory_is_read_from_the_pinned_card(monkeypatch):
-    seen = []
+def test_free_memory_comes_from_torch_not_nvidia_smi(monkeypatch):
+    """The container has no nvidia-smi; torch only sees the pinned card."""
 
-    def run(cmd, **kw):
-        seen.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "8123\n", "")
+    def mem_get_info():
+        return 8123 * 2**20, 11264 * 2**20
 
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", U[2])
-    monkeypatch.setattr(engine.subprocess, "run", run)
+    cuda = SimpleNamespace(mem_get_info=mem_get_info)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
     assert engine._pinned_free_mb() == 8123
-    assert seen[0][:3] == ["nvidia-smi", "-i", U[2]]
+
+    def broken():
+        raise RuntimeError("no CUDA")
+
+    cuda.mem_get_info = broken
+    assert engine._pinned_free_mb() is None
 
 
 # --- service ----------------------------------------------------------------

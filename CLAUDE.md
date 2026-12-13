@@ -20,6 +20,7 @@ docker compose up -d                       # Start one llama.cpp slot (llm-a, ll
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
+lss gpu status                             # GPU leases (LSS_GPU_BROKER_URL); lss gpu run -- <cmd>, docs/gpu-broker.md
 docker compose up -d asr                   # ASR service on lss-internal (:8091); models in ./models/hf, see services/asr/README.md
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
 .venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
@@ -74,7 +75,9 @@ src/lss/
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
 compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
-                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU)
+                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU); strata-text*.yaml optional text backend (docs/strata-text.md)
+  gpu/                     GPU broker: broker.py (leases, queue, eviction), server.py (:8098), client.py (`lease()`),
+                           cli.py (`lss gpu`), forward.py (loopback port); docs/gpu-broker.md
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language runs -> transcript), worker.py (child process), runner.py (fallback),

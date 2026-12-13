@@ -13,6 +13,7 @@ from lss.gpus import DetectedGpu
 TASKS = ("text_llm", "vlm", "asr", "reframe")
 CPU_TASKS = ("asr", "reframe")  # tasks whose placement list may contain "cpu"
 MAX_SLOTS = 3
+STRATA_SLOT = "llm-a"  # the slot compose/strata-text.yaml replaces
 
 
 class _Strict(BaseModel):
@@ -90,6 +91,23 @@ class ReframeSettings(_Strict):
     yolo: bool = False  # person fallback when no face is visible; ultralytics + weights are AGPL-3.0, so opt-in
 
 
+class BrokerSettings(_Strict):
+    """GPU broker (docs/gpu-broker.md): how much VRAM it hands out, and what it may call to unload a model."""
+
+    reserve_mb: int = Field(default=512, ge=0)  # VRAM kept back on every GPU
+    gpu_reserve_mb: dict[str, int] = Field(default_factory=dict)  # per GPU, e.g. more on the one driving a display
+    any_order: list[str] = Field(default_factory=list)  # GPUs tried for gpu "any"; empty = config order
+    unload_hosts: list[str] = Field(default_factory=lambda: ["llm-a", "llm-b", "llm-c", "tts"])
+    unknown_threshold_mb: int = Field(default=700, ge=0)  # unleased VRAM above this is flagged
+
+
+class SlotSettings(_Strict):
+    """Which server runs the text slot (docs/strata-text.md). `strata` needs compose/strata-text.yaml."""
+
+    text_backend: Literal["llamacpp", "strata"] = "llamacpp"
+    strata_model: str = "qwen4-35b-a3b-compact"  # the one model the Strata server offers, by its own name
+
+
 class InputSettings(_Strict):
     cookies_file: str | None = None  # Netscape cookies file for sites that need login (README §7.1)
 
@@ -127,6 +145,8 @@ class Config(_Strict):
     asr: AsrSettings = AsrSettings()
     reframe: ReframeSettings = ReframeSettings()
     narration: Narration = Narration()
+    slots: SlotSettings = SlotSettings()
+    broker: BrokerSettings = BrokerSettings()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:
@@ -144,7 +164,21 @@ class Config(_Strict):
                         raise ValueError(f"'cpu' is only allowed in {allowed}, not placement.{task}")
                 elif name not in self.gpus:
                     raise ValueError(f"unknown GPU '{name}' in placement.{task}")
+        for name in [*self.broker.gpu_reserve_mb, *self.broker.any_order]:
+            if name not in self.gpus:
+                raise ValueError(f"unknown GPU '{name}' in broker")
+        if self.slots.text_backend == "strata":
+            self._check_strata()
         return self
+
+    def _check_strata(self) -> None:
+        """The Strata server replaces llm-a and holds one text-only model, so it can't take turns with vision."""
+        if self.models.combined:
+            raise ValueError("slots.text_backend: strata serves text only; set models.combined to false")
+        if self.gpus[self.placement.text_llm[0]].slot != STRATA_SLOT:
+            raise ValueError(f"slots.text_backend: strata runs on {STRATA_SLOT}; its GPU must lead placement.text_llm")
+        if all(self.gpus[g].slot == STRATA_SLOT for g in self.placement.vlm):
+            raise ValueError(f"slots.text_backend: strata needs a GPU other than {STRATA_SLOT}'s in placement.vlm")
 
     @property
     def profile(self) -> Literal["single", "multi"]:

@@ -61,9 +61,10 @@ def user_message(text: str, images: list[bytes] | tuple[bytes, ...] = ()) -> dic
 
 
 class LlamaClient:
-    def __init__(self, base_url: str, *, timeout: float = 600.0):
+    def __init__(self, base_url: str, *, timeout: float = 600.0, api_key: str | None = None):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._api_key = api_key
 
     # --- HTTP -------------------------------------------------------------------------------
 
@@ -72,6 +73,8 @@ class LlamaClient:
         req = urllib.request.Request(self.base_url + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
+        if self._api_key:
+            req.add_header("Authorization", f"Bearer {self._api_key}")
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read()

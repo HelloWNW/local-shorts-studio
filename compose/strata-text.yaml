@@ -1,0 +1,50 @@
+# Optional overlay: run the text slot (llm-a) on Strata instead of llama.cpp. Put it after the GPU overlays:
+#   COMPOSE_FILE=compose/compose.yaml:compose/gpu2.yaml:compose/strata-text.yaml
+# and set `slots.text_backend: strata` in config.yaml plus LSS_STRATA_API_KEY in .env. Text only, so vision needs a
+# second GPU. Japanese output is poor with this pack. Setup, model files, measurements and how to switch back: docs/strata-text.md.
+#
+# The image is CUDA 12: the cuda13 build has no kernels for some older cards (docs/benchmarks.md).
+# Model files are read-only and nothing is downloaded (no route out, ALLOW_DOWNLOAD=0). Strata's own state lives in
+# memory and is rebuilt at every start.
+services:
+  llm-a:
+    image: ghcr.io/niko1221/strata:0.2.29-cuda12
+    entrypoint: ["/usr/bin/tini", "--", "/opt/strata/entrypoint.sh"]
+    command: ["run"]
+    environment:
+      FAMILY: qwen4-35b-a3b
+      MODEL: Compact
+      MODEL_PATH: /models/${LSS_STRATA_DIR:-qwen4-35b-strata}
+      ALLOW_DOWNLOAD: "0"
+      CONTEXT: "${LSS_CTX:-16384}"
+      PARALLEL: "1"
+      VISION: "off"
+      DRAFTING: mtp
+      STRATA_SET: ${LSS_STRATA_SET:-spec=2}
+      TUNE: skip
+      API_KEY: "${LSS_STRATA_API_KEY:?set LSS_STRATA_API_KEY in .env (openssl rand -hex 24)}"
+    volumes:
+      # tokenizer + chat template, at the place where Strata looks for them
+      - ${LSS_MODELS_DIR:-../models}/${LSS_STRATA_DIR:-qwen4-35b-strata}/pack:/data/Strata-data/packs/qwen4-35b-a3b-compact:ro
+    read_only: true
+    tmpfs:
+      - /data:size=512m,mode=1777
+      # the pack mount would otherwise create its parent folders owned by root
+      - /data/Strata-data:size=512m,mode=1777
+      - /data/Strata-data/packs:size=1m,mode=1777
+      - /run:size=1m,mode=1777
+      - /tmp:size=256m,mode=1777
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    shm_size: 2g
+    ulimits:
+      memlock: -1  # the lookup table and staging buffers are locked in RAM
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "/opt/strata/healthcheck.sh"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20m  # loads the model before it answers
