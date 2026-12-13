@@ -56,13 +56,9 @@ PLAN: tuple[tuple[str, ...], ...] = (
 
 
 def plan_for(req: JobRequest) -> list[tuple[str, ...]]:
-    skip = set()
-    if not req.captions.enabled:
-        skip.add("subs")
-    if not req.narration.enabled:
-        skip |= {"script", "tts", "fit"}
-    if not req.narration.scene_description:
-        skip.add("scene")
+    # Captions and voice are switched off inside their stages: render needs cues.json, and the script also carries the
+    # title and the on-screen comments.
+    skip = set() if req.narration.scene_description else {"scene"}
     groups = (tuple(s for s in g if s not in skip) for g in PLAN)
     return [g for g in groups if g]
 

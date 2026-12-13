@@ -1,7 +1,7 @@
 """TTS fit loop (README §7.8): make every narration line fit its slot.
 
-Too long -> ask the LLM for a shorter line and synthesize again (max 2 rounds) -> time-stretch by at most 10 %
--> otherwise drop the line with a warning.
+Too long -> ask the LLM for a shorter line and synthesize again, at most 2 rounds. What is then at most 10 % too long
+is left to the render stage, which speeds the voice up by that much; a longer line is dropped with a warning.
 """
 
 from __future__ import annotations
@@ -10,17 +10,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 MAX_ROUNDS = 2
-MAX_STRETCH = 1.10
+MAX_STRETCH = 1.10  # what lss.render.audio applies at most
 TOLERANCE_SEC = 0.05  # a few frames of overlap are not audible and not worth a new synthesis
 
-Shorten = Callable[[str, float, str], str]  # (text, max_sec, lang) -> shorter text
+Shorten = Callable[[str, float, str, float], str]  # (text, max_sec, lang, measured_sec) -> shorter text
 Synthesize = Callable[[str, str, Path], float]  # (text, lang, wav) -> duration
-Stretch = Callable[[Path, float], float]  # (wav, speed-up factor) -> new duration, in place
 
 
-def fit_lines(
-    job_dir: Path, record: dict, *, shorten: Shorten, synthesize: Synthesize, stretch: Stretch
-) -> tuple[dict, list[str]]:
+def fit_lines(job_dir: Path, record: dict, *, shorten: Shorten, synthesize: Synthesize) -> tuple[dict, list[str]]:
     """Returns the updated `narration.json` content and the warnings. Wavs are rewritten in place."""
     lang = record["lang"]
     kept, warnings = [], []
@@ -31,19 +28,16 @@ def fit_lines(
         rounds = 0
         while line["duration"] > slot + TOLERANCE_SEC and rounds < MAX_ROUNDS:
             rounds += 1
-            text = shorten(line["text"], slot, lang).strip()
+            text = shorten(line["text"], slot, lang, line["duration"]).strip()
             if not text or text == line["text"]:
                 break  # the model has nothing shorter to offer
             line["text"], line["duration"] = text, round(synthesize(text, lang, wav), 3)
-        factor = line["duration"] / slot if slot > 0 else float("inf")
-        if line["duration"] > slot + TOLERANCE_SEC:
-            if factor > MAX_STRETCH:
-                wav.unlink(missing_ok=True)
-                warnings.append(
-                    f"narration line {line['i']} dropped: {line['duration']:.1f} s of speech for a {slot:.1f} s slot"
-                )
-                continue
-            line["duration"], line["stretch"] = round(stretch(wav, factor), 3), round(factor, 3)
+        if line["duration"] > max(slot * MAX_STRETCH, slot + TOLERANCE_SEC):
+            wav.unlink(missing_ok=True)
+            warnings.append(
+                f"narration line {line['i']} dropped: {line['duration']:.1f} s of speech for a {slot:.1f} s slot"
+            )
+            continue
         if rounds:
             line["shortened"] = rounds
         kept.append(line)
@@ -55,7 +49,10 @@ def retime_captions(script: dict, record: dict, narration_captions: Callable[...
     and no caption for a line that was dropped. Other caption kinds keep their times."""
     spoken = {x["i"]: x for x in record["lines"]}
     lines = [{**x, "text": spoken[i]["text"]} if i in spoken else x for i, x in enumerate(script.get("lines") or [])]
-    durations = [spoken[i]["duration"] if i in spoken else None for i in range(len(lines))]
+    # A line that is slightly too long is sped up to its slot by the render stage.
+    durations = [
+        min(spoken[i]["duration"], x["end"] - x["start"]) if i in spoken else None for i, x in enumerate(lines)
+    ]
     timed = narration_captions(lines, record["lang"], durations=durations)
     other = [c for c in script.get("captions") or [] if c.get("kind") != "narration"]
     captions = other + [c for c in timed if c.get("line") in spoken]

@@ -27,7 +27,7 @@ def register(sub) -> None:
     r.add_argument("--jobs-dir", help="jobs folder shared with the services (default: $LSS_JOBS_DIR or /data/jobs)")
     r.add_argument("--config", help="config.yaml (default: $LSS_CONFIG, then ./config.yaml if present)")
     r.add_argument("--mode", choices=("auto", "highlight", "whole"), default="auto")
-    r.add_argument("--focus", help="hint for the highlight and the script, e.g. 'punchline'")
+    r.add_argument("--focus", help="hint for choosing the highlight, e.g. 'punchline'")
     r.add_argument("--voiceover", choices=("auto", "none", "minimal", "full"), default="auto")
     r.add_argument("--from", dest="from_stage", choices=tuple(STAGES), help="job folder only: keep earlier stages")
     r.set_defaults(func=cmd_run)

@@ -1,5 +1,3 @@
-import pytest
-
 from lss.orchestrator.fit import fit_lines, retime_captions
 
 
@@ -7,19 +5,15 @@ class Voice:
     """One second of speech per 10 characters."""
 
     def __init__(self, shorter=lambda text: text[: len(text) // 2]):
-        self.shorter, self.shortened, self.stretched = shorter, [], []
+        self.shorter, self.shortened = shorter, []
 
-    def shorten(self, text, max_sec, lang):
-        self.shortened.append((text, max_sec, lang))
+    def shorten(self, text, max_sec, lang, measured):
+        self.shortened.append((text, max_sec, lang, measured))
         return self.shorter(text)
 
     def synthesize(self, text, lang, wav):
         wav.write_bytes(text.encode())
         return len(text) / 10
-
-    def stretch(self, wav, factor):
-        self.stretched.append(factor)
-        return round(len(wav.read_bytes()) / 10 / factor, 3)
 
 
 def record(tmp_path, *lines):
@@ -33,27 +27,26 @@ def record(tmp_path, *lines):
 
 
 def fit(tmp_path, voice, rec):
-    return fit_lines(tmp_path, rec, shorten=voice.shorten, synthesize=voice.synthesize, stretch=voice.stretch)
+    return fit_lines(tmp_path, rec, shorten=voice.shorten, synthesize=voice.synthesize)
 
 
 def test_line_that_fits_is_left_alone(tmp_path):
     voice, rec = Voice(), record(tmp_path, (0, 2, "x" * 20))
     assert fit(tmp_path, voice, rec) == (rec, [])
-    assert not voice.shortened and not voice.stretched
+    assert not voice.shortened
 
 
 def test_long_line_is_shortened_until_it_fits(tmp_path):
     voice = Voice()
     out, warnings = fit(tmp_path, voice, record(tmp_path, (0, 2, "x" * 60)))
     assert out["lines"][0]["text"] == "x" * 15 and out["lines"][0]["shortened"] == 2
-    assert voice.shortened[0][1:] == (2, "en") and not warnings
+    assert voice.shortened[0][1:] == (2, "en", 6.0) and not warnings
 
 
-def test_small_overrun_after_two_rounds_is_stretched(tmp_path):
+def test_small_overrun_after_two_rounds_is_left_to_the_render_stage(tmp_path):
     voice = Voice(shorter=lambda t: t[:-1])
     out, warnings = fit(tmp_path, voice, record(tmp_path, (0, 2, "x" * 23)))
-    assert len(voice.shortened) == 2 and voice.stretched == [pytest.approx(1.05)]
-    assert out["lines"][0]["duration"] == pytest.approx(2.0) and not warnings
+    assert len(voice.shortened) == 2 and out["lines"][0]["duration"] == 2.1 and not warnings
 
 
 def test_hopeless_line_is_dropped_with_a_warning(tmp_path):
@@ -82,8 +75,8 @@ def test_captions_follow_the_recorded_voice():
             for i, x in enumerate(lines)
         ]
 
-    spoken = {"lang": "en", "lines": [{"i": 0, "text": "short", "duration": 1.2}]}
+    spoken = {"lang": "en", "lines": [{"i": 0, "text": "short", "duration": 2.1}]}
     out = retime_captions(script, spoken, narration_captions)
-    assert seen == {"lang": "en", "durations": [1.2, None]}
+    assert seen == {"lang": "en", "durations": [2, None]}
     assert [c["text"] for c in out["captions"]] == ["short", "*wow*"]
     assert out["lines"][0]["text"] == "short"

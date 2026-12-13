@@ -25,18 +25,10 @@ def test_success_runs_every_stage_in_order(tmp_path):
     assert read(tmp_path / "j1" / "result.json")["warnings"] == ["low confidence"]
 
 
-@pytest.mark.parametrize(
-    "request_, missing",
-    [
-        ({"captions": {"enabled": False}}, {"subs"}),
-        ({"narration": {"enabled": False}}, {"script", "tts", "fit"}),
-        ({"narration": {"scene_description": False}}, {"scene"}),
-    ],
-)
-def test_switched_off_stages_are_skipped(tmp_path, request_, missing):
+def test_scene_can_be_switched_off(tmp_path):
     runner = make_runner(tmp_path)
-    assert run_job(runner, **request_)["status"] == st.SUCCEEDED
-    assert set(ALL) - set(runner.stages.calls) == missing
+    assert run_job(runner, narration={"scene_description": False})["status"] == st.SUCCEEDED
+    assert set(ALL) - set(runner.stages.calls) == {"scene"}
 
 
 @pytest.mark.parametrize("cls", ["retryable_network", "retryable_gpu", "retryable_device"])

@@ -6,7 +6,10 @@ queue, the HTTP API and the tests work without them.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
+import wave
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,10 +47,11 @@ class Libraries:
     script: Callable[..., dict] | None = None
     shorten: Callable[..., str] | None = None
     captions: Callable[..., list[dict]] | None = None
+    script_settings: Callable[..., Any] | None = None
     subs: Callable[..., dict] | None = None
-    tts_job: Callable[..., dict] | None = None
-    tts_line: Callable[..., float] | None = None
-    stretch: Callable[..., float] | None = None
+    tts_client: Callable[..., Any] | None = None
+    tts_settings: Callable[..., Any] | None = None
+    narrate: Callable[..., dict] | None = None
 
     _SOURCES = {
         "open_slots": ("lss.brain", "open_slots"),
@@ -57,10 +61,11 @@ class Libraries:
         "script": ("lss.brain", "write_script"),
         "shorten": ("lss.brain", "shorten"),
         "captions": ("lss.brain", "narration_captions"),
-        "subs": ("lss.subs", "make_subs"),
-        "tts_job": ("lss.tts", "synthesize_job"),
-        "tts_line": ("lss.tts", "synthesize_line"),
-        "stretch": ("lss.render", "stretch"),
+        "script_settings": ("lss.config", "Narration"),
+        "subs": ("lss.subs", "run_subs"),
+        "tts_client": ("lss.tts", "TtsClient"),
+        "tts_settings": ("lss.config", "TtsSettings"),
+        "narrate": ("lss.tts", "narrate"),
     }
 
     def use(self, name: str) -> Callable[..., Any]:
@@ -75,6 +80,15 @@ class Libraries:
                 raise StageError("not_installed", INTERNAL, f"{module}.{attr} is not available: {e}") from e
             setattr(self, name, fn)
         return fn
+
+
+def _is_retryable(e: BaseException | None) -> bool:
+    """The libraries mark their errors with `retryable`; an error caused by an LLM slot is a slot problem."""
+    while e is not None:
+        if isinstance(e, SlotError) or getattr(e, "retryable", False):
+            return True
+        e = e.__cause__
+    return False
 
 
 class PipelineStages:
@@ -102,11 +116,11 @@ class PipelineStages:
     def run(self, name: str, ctx: JobContext) -> dict:
         try:
             return getattr(self, f"_{name}")(ctx)
-        except SlotError as e:
-            raise StageError("llm_slot", RETRYABLE_GPU, str(e)) from e
+        except StageError:
+            raise
         except Exception as e:
-            if hasattr(e, "retryable"):  # the libraries' own errors (BrainError, ...)
-                raise StageError(f"{name}_failed", RETRYABLE_GPU if e.retryable else INTERNAL, str(e)) from e
+            if _is_retryable(e):
+                raise StageError(f"{name}_failed", RETRYABLE_GPU, str(e)) from e
             raise
 
     def parallel(self, names: tuple[str, ...]) -> bool:
@@ -192,32 +206,74 @@ class PipelineStages:
         return self.libs.use("scene")(ctx.dir, self.slots)
 
     def _subs(self, ctx: JobContext) -> dict:
-        return self.libs.use("subs")(ctx.dir, self.slots, lang=ctx.request.target_lang)
+        captions, lang = ctx.request.captions, ctx.request.target_lang
+        if not captions.enabled:
+            write_json(
+                ctx.dir / "subs" / "cues.json", {"lang": lang, "source_lang": None, "cues": [], "backend": "none"}
+            )
+            return {}
+
+        def chat(messages: list[dict], **kwargs: Any) -> Any:
+            return self.slots.acquire("text_llm").chat(messages, **kwargs)  # loads the model only if it is needed
+
+        return self.libs.use("subs")(
+            ctx.dir, lang, cfg=self.cfg, chat=chat, style=captions.style, position=captions.position
+        )
 
     def _script(self, ctx: JobContext) -> dict:
-        return self.libs.use("script")(ctx.dir, self.slots, lang=ctx.request.target_lang)
+        n = ctx.request.narration
+        base = getattr(self.cfg, "narration", None)
+        settings = self.libs.use("script_settings")(**(base.model_dump() if base else {}))
+        level = n.voiceover if n.enabled else "none"
+        if level != "auto":  # auto: whatever config.yaml says
+            settings = settings.model_copy(update={"voiceover": level})
+        return self.libs.use("script")(ctx.dir, self.slots, ctx.request.target_lang, settings=settings)
+
+    def _voice(self, ctx: JobContext) -> tuple[Any, Any]:
+        """(tts client, tts settings with the voice this job asked for)."""
+        settings = getattr(self.cfg, "tts", None) or self.libs.use("tts_settings")()
+        lang, caption = ctx.request.target_lang, ctx.request.narration.voice
+        if caption and lang in settings.voices:
+            voice = settings.voices[lang].model_copy(update={"voice_caption": caption})
+            settings = settings.model_copy(update={"voices": {**settings.voices, lang: voice}})
+        client = self.libs.use("tts_client")(self.urls["tts"], api_key=os.environ.get("LSS_TTS_API_KEY") or None)
+        return client, settings
 
     def _tts(self, ctx: JobContext) -> dict:
-        self._make_room("tts")
-        return self.libs.use("tts_job")(ctx.dir, cfg=self.cfg, base_url=self.urls["tts"])
+        client, settings = self._voice(ctx)
+        if read_json(ctx.dir / "narration" / "script.json").get("lines"):
+            self._make_room("tts")
+        return self.libs.use("narrate")(ctx.dir, client, settings, lang=ctx.request.target_lang)
 
     def _fit(self, ctx: JobContext) -> dict:
         path = ctx.dir / "narration" / "narration.json"
         record = read_json(path)
         if not record.get("lines"):
             return {}
+        client, settings = self._voice(ctx)
 
         def synthesize(text: str, lang: str, wav: Path) -> float:
-            return self.libs.use("tts_line")(text, lang, wav, cfg=self.cfg, base_url=self.urls["tts"])
+            self._make_room("tts")
+            data, _ = client.speech(text, settings.voices[lang])
+            wav.write_bytes(data)
+            with wave.open(io.BytesIO(data)) as w:
+                return w.getnframes() / w.getframerate()
 
-        fitted, warnings = fit_lines(
-            ctx.dir,
-            record,
-            shorten=lambda text, max_sec, lang: self.libs.use("shorten")(self.slots, text, max_sec, lang),
-            synthesize=synthesize,
-            stretch=lambda wav, factor: self.libs.use("stretch")(wav, factor),
-        )
+        def shorten(text: str, max_sec: float, lang: str, measured: float) -> str:
+            self._free_tts()
+            return self.libs.use("shorten")(self.slots, text, max_sec, lang, measured_sec=measured)
+
+        fitted, warnings = fit_lines(ctx.dir, record, shorten=shorten, synthesize=synthesize)
         write_json(path, fitted)
         script_path = ctx.dir / "narration" / "script.json"
         write_json(script_path, retime_captions(read_json(script_path), fitted, self.libs.use("captions")))
+        self._free_tts()  # for the next job's LLM stages
         return {"warnings": warnings}
+
+    def _free_tts(self) -> None:
+        """When tts and the text LLM prefer the same GPU, the tts model has to leave before the LLM loads."""
+        placement = self.cfg.placement if self.cfg else None
+        order = getattr(placement, "tts", None)
+        if order and order[0] == placement.text_llm[0]:
+            with contextlib.suppress(StageError):  # it unloads by itself when idle
+                self.call("POST", self.urls["tts"] + "/unload", {}, timeout=60)

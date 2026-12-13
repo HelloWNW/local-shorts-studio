@@ -1,5 +1,6 @@
 """PipelineStages against fake services over real HTTP, with fake in-process libraries."""
 
+import io
 import wave
 from types import SimpleNamespace
 
@@ -47,12 +48,37 @@ class Slots:
         return self.clients[slot]
 
 
+class Settings(SimpleNamespace):
+    def model_copy(self, update):
+        return Settings(**{**vars(self), **update})
+
+
+def wav_bytes(text):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams((1, 2, 48000, 0, "NONE", ""))
+        w.writeframes(b"\0\0" * 4800 * len(text))  # 10 characters per second
+    return out.getvalue()
+
+
+class FakeTts:
+    voices = []
+
+    def __init__(self, url, api_key=None):
+        self.url = url
+
+    def speech(self, text, voice):
+        FakeTts.voices.append(voice)
+        return wav_bytes(text), "cpu"
+
+
 class FakeLibs(Libraries):
-    """Writes what lss.brain, lss.subs, lss.tts and lss.render write."""
+    """Writes what lss.brain, lss.subs and lss.tts write."""
 
     def __init__(self, slots=None, *, speechless=False, line="A short comment"):
         slots = slots or Slots()
-        self.seen = SimpleNamespace(highlight=None, shortened=[], stretched=[])
+        FakeTts.voices = []
+        self.seen = SimpleNamespace(highlight=None, subs=None, script=None, shortened=[])
 
         def highlight(job, slots, req):
             self.seen.highlight = req
@@ -60,49 +86,48 @@ class FakeLibs(Libraries):
             write_json(job / "highlight" / "segments.json", {"segments": [seg], "speechless": speechless})
             return {"model": "text-model"}
 
-        def subs(job, slots, lang):
+        def subs(job, lang, *, cfg, chat, style, position):
+            self.seen.subs = (style, position)
             (job / "subs").mkdir(exist_ok=True)
             text = "" if speechless else "1\n00:00:00,000 --> 00:00:01,000\nhi\n"
             (job / "subs" / "subs.srt").write_text(text)
             write_json(job / "subs" / "cues.json", {"lang": lang, "cues": []})
             return {"backend": "local_llm"}
 
-        def script(job, slots, lang):
-            lines = [{"start": 0.0, "end": 2.0, "text": line}]
+        def script(job, slots, lang, *, settings):
+            self.seen.script = settings
+            lines = [] if settings.voiceover == "none" else [{"start": 0.0, "end": 2.0, "text": line}]
             write_json(job / "narration" / "script.json", {"lang": lang, "lines": lines, "title": "Hook"})
             return {"model": "text-model"}
 
-        def tts_job(job, cfg, base_url):
-            s = read(job / "narration" / "script.json")
+        def narrate(job, client, settings, *, lang):
             lines = []
-            for i, x in enumerate(s["lines"]):
+            for i, x in enumerate(read(job / "narration" / "script.json")["lines"]):
+                data, _ = client.speech(x["text"], settings.voices[lang])
                 wav = f"narration/line_{i}.wav"
-                lines.append({"i": i, **x, "wav": wav, "duration": tts_line(x["text"], "", job / wav)})
-            write_json(job / "narration" / "narration.json", {"lang": s["lang"], "lines": lines})
+                (job / wav).write_bytes(data)
+                lines.append({"i": i, **x, "wav": wav, "duration": len(x["text"]) / 10})
+            write_json(job / "narration" / "narration.json", {"lang": lang, "lines": lines})
             return {"engine": "irodori-tts-v5"}
 
-        def tts_line(text, lang, wav, **kw):
-            with wave.open(str(wav), "wb") as w:
-                w.setparams((1, 2, 8000, 0, "NONE", ""))
-                w.writeframes(b"\0\0" * 800 * len(text))
-            return len(text) / 10
-
-        def shorten(slots, text, max_sec, lang):
-            self.seen.shortened.append((max_sec, lang))
+        def shorten(slots, text, max_sec, lang, *, measured_sec):
+            self.seen.shortened.append((max_sec, lang, measured_sec))
             return text[: int(max_sec * 10)]
 
+        voices = {x: Settings(voice_caption=f"default {x}") for x in ("ja", "en")}
         super().__init__(
             open_slots=lambda cfg: slots,
             highlight=highlight,
             highlight_request=lambda **kw: kw,
             scene=lambda job, slots: {"model": "vision-model"},
             script=script,
+            script_settings=lambda **kw: Settings(**{"voiceover": "auto", **kw}),
             shorten=shorten,
             captions=lambda lines, lang, durations: [],
             subs=subs,
-            tts_job=tts_job,
-            tts_line=tts_line,
-            stretch=lambda wav, f: self.seen.stretched.append(f) or 2.0,
+            tts_client=FakeTts,
+            tts_settings=lambda: Settings(voices=voices),
+            narrate=narrate,
         )
 
 
@@ -122,7 +147,7 @@ def test_url_to_video(tmp_path):
         ("/render", {"job_id": "j1"}),
     ]
     assert libs.seen.highlight["focus"] == "the jump" and libs.seen.highlight["lang"] == "en"
-    assert libs.seen.shortened == [(2.0, "en")]
+    assert libs.seen.shortened == [(2.0, "en", 4.5)]
     result = read(tmp_path / "j1" / "result.json")
     clip = result["clips"][0]
     assert clip["title"] == "Hook" and clip["duration_sec"] == 12.5 and clip["file"] == "out/final.mp4"
@@ -175,6 +200,45 @@ def test_render_without_output_is_an_error(tmp_path):
     assert job["status"] == st.FAILED and job["error"]["code"] == "no_output"
 
 
+def test_captions_and_voice_can_be_switched_off(tmp_path):
+    libs = FakeLibs()
+    with FakeServices(tmp_path) as services:
+        job = run_job(
+            pipeline(tmp_path, services, libs), captions={"enabled": False}, narration={"enabled": False}
+        )  # fmt: skip
+    assert job["status"] == st.SUCCEEDED, job["error"]
+    assert libs.seen.subs is None and read(tmp_path / "j1" / "subs" / "cues.json")["cues"] == []
+    assert libs.seen.script.voiceover == "none" and not FakeTts.voices
+    clip = read(tmp_path / "j1" / "result.json")["clips"][0]
+    assert clip["title"] == "Hook" and clip["narration_script"] == ""
+    assert not any("Irodori" in c for c in clip["credits"])
+
+
+def test_job_options_reach_the_libraries(tmp_path):
+    libs = FakeLibs()
+    with FakeServices(tmp_path) as services:
+        run_job(
+            pipeline(tmp_path, services, libs),
+            captions={"style": "emphasis", "position": "top"},
+            narration={"voice": "an excited young woman", "voiceover": "full"},
+        )
+    assert libs.seen.subs == ("emphasis", "top") and libs.seen.script.voiceover == "full"
+    assert {v.voice_caption for v in FakeTts.voices} == {"an excited young woman"}
+
+
+def test_error_caused_by_a_slot_is_retryable(tmp_path):
+    def broken(*args, **kw):
+        try:
+            raise SlotError("llm-a restarting")
+        except SlotError as e:
+            raise RuntimeError("translation failed") from e
+
+    libs = FakeLibs()
+    libs.subs = broken
+    with FakeServices(tmp_path) as services:
+        assert run_job(pipeline(tmp_path, services, libs))["status"] == st.DEFERRED
+
+
 @pytest.mark.parametrize("retryable,status", [(True, st.DEFERRED), (False, st.FAILED)])
 def test_library_errors(tmp_path, retryable, status):
     class BrainError(RuntimeError):
@@ -193,8 +257,8 @@ def test_library_errors(tmp_path, retryable, status):
 
 def test_missing_library_is_reported_by_name():
     libs = Libraries()
-    libs._SOURCES = {"subs": ("lss.no_such_module", "make_subs")}
-    with pytest.raises(StageError, match="lss.no_such_module.make_subs"):
+    libs._SOURCES = {"subs": ("lss.no_such_module", "run_subs")}
+    with pytest.raises(StageError, match="lss.no_such_module.run_subs"):
         libs.use("subs")
 
 
