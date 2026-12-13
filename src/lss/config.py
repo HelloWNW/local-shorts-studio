@@ -91,6 +91,16 @@ class ReframeSettings(_Strict):
     yolo: bool = False  # person fallback when no face is visible; ultralytics + weights are AGPL-3.0, so opt-in
 
 
+class BrokerSettings(_Strict):
+    """GPU broker (docs/gpu-broker.md): how much VRAM it hands out, and what it may call to unload a model."""
+
+    reserve_mb: int = Field(default=512, ge=0)  # VRAM kept back on every GPU
+    gpu_reserve_mb: dict[str, int] = Field(default_factory=dict)  # per GPU, e.g. more on the one driving a display
+    any_order: list[str] = Field(default_factory=list)  # GPUs tried for gpu "any"; empty = config order
+    unload_hosts: list[str] = Field(default_factory=lambda: ["llm-a", "llm-b", "llm-c", "tts"])
+    unknown_threshold_mb: int = Field(default=700, ge=0)  # unleased VRAM above this is flagged
+
+
 class SlotSettings(_Strict):
     """Which server runs the text slot (docs/strata-text.md). `strata` needs compose/strata-text.yaml."""
 
@@ -136,6 +146,7 @@ class Config(_Strict):
     reframe: ReframeSettings = ReframeSettings()
     narration: Narration = Narration()
     slots: SlotSettings = SlotSettings()
+    broker: BrokerSettings = BrokerSettings()
 
     @model_validator(mode="after")
     def _check_refs(self) -> Config:
@@ -153,6 +164,9 @@ class Config(_Strict):
                         raise ValueError(f"'cpu' is only allowed in {allowed}, not placement.{task}")
                 elif name not in self.gpus:
                     raise ValueError(f"unknown GPU '{name}' in placement.{task}")
+        for name in [*self.broker.gpu_reserve_mb, *self.broker.any_order]:
+            if name not in self.gpus:
+                raise ValueError(f"unknown GPU '{name}' in broker")
         if self.slots.text_backend == "strata":
             self._check_strata()
         return self

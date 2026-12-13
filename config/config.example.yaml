@@ -24,3 +24,9 @@ asr:
   hi_ur_default: ur                  # Hindi/Urdu tie-breaker when nothing else decides
 reframe:
   yolo: false       # person fallback when no face is visible; ultralytics is AGPL-3.0 (services/reframe/README.md)
+
+# GPU broker (docs/gpu-broker.md): VRAM kept back per card, the order for gpu "any".
+# broker:
+#   reserve_mb: 512
+#   gpu_reserve_mb: {gpu0: 1500}   # e.g. the card that drives a display
+#   any_order: [gpu0]

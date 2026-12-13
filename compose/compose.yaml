@@ -179,7 +179,62 @@ services:
       retries: 3
       start_period: 20s
 
+  # GPU broker: the only source of truth for who holds how much VRAM (docs/gpu-broker.md). Services call
+  # http://gpu-broker:8098; host tools use gpu-broker-port's loopback port. It only reads nvidia-smi ("utility"), no compute.
+  gpu-broker:
+    build: { context: .., dockerfile: services/gpu-broker/Dockerfile }
+    image: lss-gpu-broker:local
+    init: true
+    environment:
+      LSS_CONFIG: /config/config.yaml
+      HOME: /tmp
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    volumes:
+      - lss-broker:/var/lib/lss-broker
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8098/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The host's way in to the broker: a TCP forwarder on 127.0.0.1:18098 (src/lss/gpu/forward.py).
+  gpu-broker-port:
+    image: lss-gpu-broker:local
+    command: ["python", "-m", "lss.gpu.forward"]
+    depends_on: [gpu-broker]
+    ports: ["127.0.0.1:${LSS_GPU_BROKER_PORT:-18098}:8098"]
+    networks: [lss-internal, lss-broker-host]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 64m
+    cpus: 0.5
+
 networks:
   lss-internal:
     internal: true
   lss-egress: {}  # normal bridge network with outbound access; only fetch (and later uploader etc.) join it
+  lss-broker-host: {}  # only for publishing gpu-broker-port
+
+volumes:
+  lss-broker:
