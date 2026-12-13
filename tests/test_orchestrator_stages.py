@@ -10,7 +10,7 @@ from lss.config import Config
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import StageError
 from lss.orchestrator.request import JobRequest
-from lss.orchestrator.runner import write_json
+from lss.orchestrator.runner import JobContext, write_json
 from lss.orchestrator.stages import Libraries, PipelineStages, service_urls
 from lss.slots.client import SlotError
 from orchestrator_fakes import FakeServices, make_runner, read, run_job, svc_error
@@ -78,6 +78,7 @@ class FakeLibs(Libraries):
     def __init__(self, slots=None, *, speechless=False, line="A short comment"):
         slots = slots or Slots()
         FakeTts.voices = []
+        self.dialogue = []
         self.seen = SimpleNamespace(highlight=None, subs=None, script=None, shortened=[])
 
         def highlight(job, slots, req):
@@ -88,17 +89,17 @@ class FakeLibs(Libraries):
 
         def subs(job, lang, *, cfg, chat, style, position):
             self.seen.subs = (style, position)
-            (job / "subs").mkdir(exist_ok=True)
-            text = "" if speechless else "1\n00:00:00,000 --> 00:00:01,000\nhi\n"
-            (job / "subs" / "subs.srt").write_text(text)
-            write_json(job / "subs" / "cues.json", {"lang": lang, "cues": []})
+            cues = [] if speechless else [{"start": 0.0, "end": 1.0, "text": "hi"}]
+            write_json(job / "subs" / "cues.json", {"lang": lang, "cues": cues})
             return {"backend": "local_llm"}
 
-        def script(job, slots, lang, *, settings):
-            self.seen.script = settings
-            lines = [] if settings.voiceover == "none" else [{"start": 0.0, "end": 2.0, "text": line}]
-            write_json(job / "narration" / "script.json", {"lang": lang, "lines": lines, "title": "Hook"})
-            return {"model": "text-model"}
+        def script(job, slots, lang, **options):
+            self.seen.script = options
+            lines = [] if options["voiceover"] == "none" else [{"start": 0.0, "end": 2.0, "text": line}]
+            captions = [{"start": 3.0, "end": 4.0, "text": "*splash*", "kind": "emphasis", "speaker": None}]
+            out = {"lang": lang, "lines": lines, "title": "Hook", "captions": captions, "dialogue": self.dialogue}
+            write_json(job / "narration" / "script.json", out)
+            return {"model": "text-model", **out}
 
         def narrate(job, client, settings, *, lang):
             lines = []
@@ -121,7 +122,6 @@ class FakeLibs(Libraries):
             highlight_request=lambda **kw: kw,
             scene=lambda job, slots: {"model": "vision-model"},
             script=script,
-            script_settings=lambda **kw: Settings(**{"voiceover": "auto", **kw}),
             shorten=shorten,
             captions=lambda lines, lang, durations: [],
             subs=subs,
@@ -154,6 +154,8 @@ def test_url_to_video(tmp_path):
     assert clip["source_range"] == {"start": 1.0, "end": 13.5} and clip["source_lang"] == "en"
     assert clip["subtitles"].startswith("1\n") and clip["subtitles_lang"] == "en"
     assert clip["narration_script"] == "x" * 20
+    assert [c["text"] for c in clip["commentary"]] == ["*splash*"]
+    assert libs.seen.script["focus"] == "the jump" and libs.seen.script["voiceover"] is None
     assert clip["credits"] == ["Narration: Irodori-TTS (Aratako, MIT)", "Source: someone - https://example.com/v"]
     assert "no comments" in result["warnings"]
     assert job["timings"]["asr"]["model"] == "small"
@@ -202,15 +204,17 @@ def test_render_without_output_is_an_error(tmp_path):
 
 def test_captions_and_voice_can_be_switched_off(tmp_path):
     libs = FakeLibs()
+    libs.dialogue = [{"start": 0.0, "end": 1.0, "text": "hello", "speaker": "man"}]
     with FakeServices(tmp_path) as services:
         job = run_job(
             pipeline(tmp_path, services, libs), captions={"enabled": False}, narration={"enabled": False}
         )  # fmt: skip
     assert job["status"] == st.SUCCEEDED, job["error"]
     assert libs.seen.subs is None and read(tmp_path / "j1" / "subs" / "cues.json")["cues"] == []
-    assert libs.seen.script.voiceover == "none" and not FakeTts.voices
+    assert libs.seen.script["voiceover"] == "none" and not FakeTts.voices
     clip = read(tmp_path / "j1" / "result.json")["clips"][0]
-    assert clip["title"] == "Hook" and clip["narration_script"] == ""
+    assert clip["title"] == "Hook" and clip["narration_script"] == "" and clip["subtitles"] == ""
+    assert read(tmp_path / "j1" / "narration" / "script.json")["dialogue"] == []
     assert not any("Irodori" in c for c in clip["credits"])
 
 
@@ -221,9 +225,37 @@ def test_job_options_reach_the_libraries(tmp_path):
             pipeline(tmp_path, services, libs),
             captions={"style": "emphasis", "position": "top"},
             narration={"voice": "an excited young woman", "voiceover": "full"},
+            sfx={"enabled": False},
         )
-    assert libs.seen.subs == ("emphasis", "top") and libs.seen.script.voiceover == "full"
+    assert (
+        libs.seen.script["max_sfx"] == 0
+        and libs.seen.subs == ("emphasis", "top")
+        and libs.seen.script["voiceover"] == "full"
+    )
     assert {v.voice_caption for v in FakeTts.voices} == {"an excited young woman"}
+
+
+def test_subtitles_in_the_result_are_the_ones_on_screen(tmp_path):
+    libs = FakeLibs()
+    libs.dialogue = [{"start": 0.0, "end": 1.0, "text": "punchier", "speaker": "man"}]
+    with FakeServices(tmp_path) as services:
+        run_job(pipeline(tmp_path, services, libs))
+    assert libs.seen.script["max_sfx"] == 4
+    subtitles = read(tmp_path / "j1" / "result.json")["clips"][0]["subtitles"]
+    assert "punchier" in subtitles and "hi" not in subtitles.split()
+
+
+@pytest.mark.parametrize(
+    "duration,mode,expected",
+    [(45, "auto", "whole"), (61, "auto", "auto"), (45, "highlight", "highlight"), (None, "auto", "auto")],
+)
+def test_short_source_is_not_cut(tmp_path, duration, mode, expected):
+    libs = FakeLibs()
+    job = tmp_path / "j1"
+    write_json(job / "asr" / "transcript.json", {"duration_sec": duration})
+    request = JobRequest(mode=mode, clip_duration_sec={"min": 10, "max": 30})
+    PipelineStages(None, urls={}, libs=libs).run("highlight", JobContext("j1", job, request))
+    assert libs.seen.highlight["mode"] == expected
 
 
 def test_error_caused_by_a_slot_is_retryable(tmp_path):

@@ -80,3 +80,17 @@ def test_captions_follow_the_recorded_voice():
     assert seen == {"lang": "en", "durations": [2, None]}
     assert [c["text"] for c in out["captions"]] == ["short", "*wow*"]
     assert out["lines"][0]["text"] == "short"
+
+
+def test_hold_of_the_last_frame_follows_the_closing_line():
+    script = {
+        "lines": [{"start": 0, "end": 2, "text": "a"}, {"start": 9, "end": 12, "text": "bye"}],
+        "end_hold_sec": 2.0,  # the clip ends at 10
+    }
+    first = {"i": 0, "text": "a", "duration": 1.0}
+
+    def hold(*spoken):
+        return retime_captions(script, {"lang": "en", "lines": list(spoken)}, lambda *a, **k: [])["end_hold_sec"]
+
+    assert hold(first, {"i": 1, "text": "bye", "duration": 2.5}) == 1.5
+    assert hold(first) == 0.0  # dropped: no silent freeze

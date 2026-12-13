@@ -40,6 +40,11 @@ class Narration(_Strict):
     scene_description: bool = True
 
 
+class Sfx(_Strict):
+    enabled: bool = True
+    max: int = Field(default=4, ge=0, le=5)
+
+
 class JobRequest(_Strict):
     """`url` is None only for `lss run <job_dir>` on a bundle without a recorded source URL."""
 
@@ -52,6 +57,7 @@ class JobRequest(_Strict):
     target_lang: TargetLang = "ja"
     captions: Captions = Captions()
     narration: Narration = Narration()
+    sfx: Sfx = Sfx()
     priority: Literal["fast", "batch"] = "fast"
 
     @field_validator("url")

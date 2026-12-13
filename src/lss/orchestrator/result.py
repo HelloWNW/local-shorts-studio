@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from lss.asr.srt import to_srt
+
 TTS_CREDIT = "Irodori-TTS (Aratako, MIT)"
 
 
@@ -38,7 +40,8 @@ def build_result(job_dir: Path, job: dict) -> dict:
     spoken = read_json(job_dir / "narration" / "narration.json")
     cues = read_json(job_dir / "subs" / "cues.json")
     render = read_json(job_dir / "out" / "render.json")
-    srt = job_dir / "subs" / "subs.srt"
+    # Render shows the speaker-labelled dialogue when there is one, else the plain translation (CONTRACTS).
+    shown = script.get("dialogue") or cues.get("cues") or []
     start, end = segment.get("start"), segment.get("end")
     duration = render.get("duration_sec") or render.get("duration")
     if duration is None and start is not None and end is not None:
@@ -54,9 +57,17 @@ def build_result(job_dir: Path, job: dict) -> dict:
         "source_lang": asr.get("language"),
         "speechless": bool(highlight.get("speechless", asr.get("speechless"))),
         "highlight_reason": segment.get("reason"),
-        "subtitles": srt.read_text(encoding="utf-8") if srt.is_file() else "",
+        "subtitles": to_srt(shown) if shown else "",
         "subtitles_lang": cues.get("lang") or req["target_lang"],
         "narration_script": "\n".join(x["text"] for x in spoken.get("lines") or []),
+        "voiceover": script.get("voiceover"),
+        "hook_title": script.get("hook_title") or [],
+        "commentary": [
+            {k: c.get(k) for k in ("start", "end", "text", "kind", "speaker")}
+            for c in script.get("captions") or []
+            if c.get("kind") != "narration"  # that text is narration_script
+        ],
+        "sfx": render.get("sfx") or [],
         "credits": credits_for(job_dir),
     }
     return {"clips": [clip], "notes": "File paths are relative to the job folder.", "warnings": job["warnings"]}

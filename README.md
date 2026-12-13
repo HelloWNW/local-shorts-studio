@@ -372,6 +372,8 @@ The finished video is `data/jobs/<job_id>/out/final.mp4`; `result.json` next to 
 
 Built so far (prototype): one job at a time, first in first out; retries, `deferred_gpu_busy`, cancel and resume after a restart (§5.4); the LLM is unloaded from a GPU before `asr`, `reframe` or `tts` uses it. Scene description and subtitles overlap when they run on two different slots. Not built yet: batching by stage, the outside-workload policy and VRAM check of §5.2 (each GPU service checks or falls back by itself), the CPU-spill check (§5.3), the janitor (§9), MCP gateway and upload. The chain ends at `out/final.mp4`.
 
+Editing style: a source of up to 60 s is used whole. Speech is subtitled, never dubbed; the voice-over is commentary, also shown on screen, with a few sound effects. `narration.voiceover`, `captions.enabled` and `sfx` in the request control the parts.
+
 ### 4.2 When to split a service
 
 Split only if one of these applies:
@@ -560,9 +562,14 @@ cancelled
       "source_range": { "start": 312.4, "end": 354.7 },
       "source_lang": "en",
       "highlight_reason": "…",
-      "subtitles_ja": "1\n00:00:00,000 --> …",  // full SRT text
-      "narration_script": "…",
-      "credits": ["Irodori-TTS (Aratako, MIT)"]
+      "subtitles": "1\n00:00:00,000 --> …",     // full SRT text of the translated speech (never dubbed)
+      "subtitles_lang": "ja",
+      "voiceover": "minimal",                 // none | minimal | full
+      "narration_script": "…",                // the spoken commentary
+      "hook_title": ["…", "…"],
+      "commentary": [{ "start": 3.1, "end": 4.6, "text": "…", "kind": "reaction", "speaker": null }],
+      "sfx": [{ "tag": "pop", "time_sec": 3.1 }],
+      "credits": ["Narration: Irodori-TTS (Aratako, MIT)", "Source: …"]
     }
   ],
   "notes": "…",

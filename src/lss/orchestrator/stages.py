@@ -24,6 +24,7 @@ from lss.orchestrator.result import read_json
 from lss.orchestrator.runner import STAGES, JobContext, write_json
 from lss.slots.client import SlotError
 
+SHORT_SEC = 60.0  # a source this short is never cut, unless the request says mode "highlight"
 SERVICES = {"fetch": 8090, "asr": 8091, "reframe": 8092, "tts": 8093, "render": 8094}
 
 
@@ -47,7 +48,6 @@ class Libraries:
     script: Callable[..., dict] | None = None
     shorten: Callable[..., str] | None = None
     captions: Callable[..., list[dict]] | None = None
-    script_settings: Callable[..., Any] | None = None
     subs: Callable[..., dict] | None = None
     tts_client: Callable[..., Any] | None = None
     tts_settings: Callable[..., Any] | None = None
@@ -61,7 +61,6 @@ class Libraries:
         "script": ("lss.brain", "write_script"),
         "shorten": ("lss.brain", "shorten"),
         "captions": ("lss.brain", "narration_captions"),
-        "script_settings": ("lss.config", "Narration"),
         "subs": ("lss.subs", "run_subs"),
         "tts_client": ("lss.tts", "TtsClient"),
         "tts_settings": ("lss.config", "TtsSettings"),
@@ -192,8 +191,10 @@ class PipelineStages:
     # ---------- libraries ----------
     def _highlight(self, ctx: JobContext) -> dict:
         r = ctx.request
+        duration = read_json(ctx.dir / "asr" / "transcript.json").get("duration_sec")
+        short = r.mode == "auto" and duration is not None and duration <= SHORT_SEC
         req = self.libs.use("highlight_request")(
-            mode=r.mode,
+            mode="whole" if short else r.mode,
             clip_count=r.clip_count,
             min_sec=r.clip_duration_sec.min,
             max_sec=r.clip_duration_sec.max,
@@ -221,13 +222,22 @@ class PipelineStages:
         )
 
     def _script(self, ctx: JobContext) -> dict:
-        n = ctx.request.narration
-        base = getattr(self.cfg, "narration", None)
-        settings = self.libs.use("script_settings")(**(base.model_dump() if base else {}))
-        level = n.voiceover if n.enabled else "none"
-        if level != "auto":  # auto: whatever config.yaml says
-            settings = settings.model_copy(update={"voiceover": level})
-        return self.libs.use("script")(ctx.dir, self.slots, ctx.request.target_lang, settings=settings)
+        r = ctx.request
+        level = r.narration.voiceover if r.narration.enabled else "none"
+        out = self.libs.use("script")(
+            ctx.dir,
+            self.slots,
+            r.target_lang,
+            settings=getattr(self.cfg, "narration", None),
+            voiceover=None if level == "auto" else level,  # None: whatever config.yaml says
+            focus=r.focus or "",
+            max_sfx=r.sfx.max if r.sfx.enabled else 0,
+        )
+        if not r.captions.enabled and out.get("dialogue"):
+            # The script holds a second, speaker-labelled version of the subtitles, which render would show.
+            path = ctx.dir / "narration" / "script.json"
+            write_json(path, {**read_json(path), "dialogue": []})
+        return out
 
     def _voice(self, ctx: JobContext) -> tuple[Any, Any]:
         """(tts client, tts settings with the voice this job asked for)."""

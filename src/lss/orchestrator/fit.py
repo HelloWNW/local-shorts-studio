@@ -46,7 +46,8 @@ def fit_lines(job_dir: Path, record: dict, *, shorten: Shorten, synthesize: Synt
 
 def retime_captions(script: dict, record: dict, narration_captions: Callable[..., list[dict]]) -> dict:
     """Bring the on-screen narration text back in step with the recorded voice: new texts, measured durations,
-    and no caption for a line that was dropped. Other caption kinds keep their times."""
+    and no caption for a line that was dropped. Other caption kinds keep their times. The hold of the last frame
+    shrinks to what the remaining lines need, so that a dropped closing remark leaves no silent freeze."""
     spoken = {x["i"]: x for x in record["lines"]}
     lines = [{**x, "text": spoken[i]["text"]} if i in spoken else x for i, x in enumerate(script.get("lines") or [])]
     # A line that is slightly too long is sped up to its slot by the render stage.
@@ -56,4 +57,14 @@ def retime_captions(script: dict, record: dict, narration_captions: Callable[...
     timed = narration_captions(lines, record["lang"], durations=durations)
     other = [c for c in script.get("captions") or [] if c.get("kind") != "narration"]
     captions = other + [c for c in timed if c.get("line") in spoken]
-    return {**script, "lines": lines, "captions": sorted(captions, key=lambda c: c["start"])}
+    hold = float(script.get("end_hold_sec") or 0.0)
+    if hold > 0:
+        clip_end = max(x["end"] for x in lines) - hold
+        voice_end = max((x["start"] + d for x, d in zip(lines, durations, strict=True) if d is not None), default=0.0)
+        hold = round(min(hold, max(0.0, voice_end - clip_end)), 3)
+    return {
+        **script,
+        "lines": lines,
+        "captions": sorted(captions, key=lambda c: c["start"]),
+        "end_hold_sec": hold,
+    }
