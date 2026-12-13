@@ -161,7 +161,7 @@ def broker_leases(broker, unloaded):
 
 
 def test_one_lease_per_batch_and_tts_unloads_before_giving_it_back(tmp_path):
-    resident = {"id": "llm", "unload_url": "http://llm-a:8080/models/unload", "busy": False}
+    resident = {"id": "llm", "owner": "llm-a", "resident": True, "busy": False}
     broker, unloaded = FakeBroker(residents={"gpu1": [resident]}), []
     drain(tmp_path, Timeline(), leases=broker_leases(broker, unloaded))
     asked = [(gpu, what) for op, gpu, what, _ in (e for e in broker.log if e[0] == "request")]
@@ -185,7 +185,7 @@ def test_waiting_for_a_lease_shows_in_the_job_and_times_out(tmp_path, monkeypatc
 
 
 def test_another_workers_busy_mark_is_left_alone(tmp_path):
-    held = {"id": "llm", "unload_url": "http://llm-a:8080/models/unload", "busy": True}
+    held = {"id": "llm", "owner": "llm-a", "resident": True, "busy": True}
     broker = FakeBroker(residents={"gpu1": [held]})
     drain(tmp_path, Timeline(), jobs=("a",), leases=broker_leases(broker, []))
     assert not [e for e in broker.log if e[:2] == ("busy", "llm")]

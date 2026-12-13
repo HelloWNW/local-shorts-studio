@@ -94,14 +94,9 @@ class BrokerLeases:
     def _resident(self, lane: str, model: str) -> Callable[[], None]:
         slots = self.slots()
         slot = slots.cfg.gpus[lane].slot
-        found = next(
-            (
-                x
-                for x in self.client.status()["gpus"][lane]["leases"]
-                if x.get("unload_url") and f"//{slot}:" in x["unload_url"]
-            ),
-            None,
-        )
+        # the broker's status shows residents by owner, never their unload URL
+        leases = self.client.status()["gpus"][lane]["leases"]
+        found = next((x for x in leases if x.get("resident") and x.get("owner") == slot), None)
         if found is None:
             name = slots.model_for(model)
             found = self.client.request(
