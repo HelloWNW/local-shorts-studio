@@ -1,0 +1,10 @@
+# Lets the session-login tunnel reach the monitor, so that both pages share one hostname and one Access application
+# (docs/monitor.md). Start the monitor first (it creates the network), then:
+#   docker compose -f compose/session-login.yaml -f compose/monitor-route.yaml --profile tunnel up -d
+# session-login itself stays off this network.
+services:
+  cloudflared-login:
+    networks: [lss-session-ui, lss-login-tunnel, lss-monitor-ui]
+
+networks:
+  lss-monitor-ui: { external: true }

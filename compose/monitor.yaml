@@ -1,0 +1,94 @@
+# Pipeline monitor (docs/monitor.md). An overlay on compose.yaml:
+#   COMPOSE_FILE=compose/compose.yaml:...:compose/monitor.yaml
+#   docker compose up -d --build monitor                            # behind Cloudflare Access
+#   LSS_MONITOR_AUTH=token docker compose --profile monitor-local up -d --build monitor monitor-local   # this machine
+# Read-only: it shows the queue and the machine, it takes no requests to do anything. No published port (the local
+# profile adds one on loopback). Its only way out is a one-domain proxy for the Access public keys.
+services:
+  monitor:
+    build: { context: .., dockerfile: services/monitor/Dockerfile }
+    image: lss-monitor:local
+    user: "10001:10001"
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      LSS_CONFIG: /config/config.yaml
+      LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}
+      LSS_MONITOR_AUTH: ${LSS_MONITOR_AUTH:-access}
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}  # the same Access application as session-login
+      ACCESS_ALLOWED_EMAILS: ${ACCESS_ALLOWED_EMAILS:-}
+      LSS_EGRESS_PROXY: http://monitor-egress-proxy:3128
+      LSS_MONITOR_GPU_NICKNAMES: ${LSS_MONITOR_GPU_NICKNAMES:-}  # e.g. gpu2=lower slot
+      LSS_MONITOR_DISK_FLOOR_GB: ${LSS_MONITOR_DISK_FLOOR_GB:-50}
+      HOME: /tmp
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: utility  # nvidia-smi only, no compute
+    volumes:
+      - ${LSS_DATA_DIR:-../data}/jobs:/data/jobs:ro
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+      - ${LSS_MONITOR_ICONS_DIR:-../icons-override}:/icons-override:ro  # optional own logo files, never committed
+    networks: [lss-internal, lss-monitor-keys, lss-monitor-ui]
+    depends_on: [monitor-egress-proxy]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: ${LSS_MONITOR_MEM_LIMIT:-128m}
+    cpus: ${LSS_MONITOR_CPUS:-0.25}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: all, capabilities: [gpu] }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8097/health', timeout=10)"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 15s
+
+  monitor-egress-proxy:
+    build: { context: .., dockerfile: services/mcp-gateway/egress/Dockerfile }
+    image: lss-mcp-egress:local  # allows *.cloudflareaccess.com:443 only
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/squid:size=16m,mode=1777
+      - /var/run/squid:size=1m,mode=1777
+    ulimits: { nofile: 1024 }
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    networks: [lss-monitor-keys, lss-monitor-egress]
+    restart: unless-stopped
+
+  # Use on the machine itself only: publishes the page on loopback. Needs LSS_MONITOR_AUTH=token.
+  monitor-local:
+    profiles: [monitor-local]
+    image: lss-monitor:local
+    command: ["python", "-m", "lss.gpu.forward"]  # a plain TCP forwarder
+    user: "10001:10001"
+    environment:
+      LSS_FORWARD_TO: monitor:8097
+    ports: ["127.0.0.1:${LSS_MONITOR_LOCAL_PORT:-8097}:8098"]
+    networks: [lss-internal, lss-monitor-local]
+    depends_on: [monitor]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 64m
+    cpus: 0.25
+
+networks:
+  lss-internal: { internal: true }
+  lss-monitor-keys: { internal: true }
+  lss-monitor-egress: {}
+  lss-monitor-local: {}
+  lss-monitor-ui: { internal: true, name: lss-monitor-ui }  # joined by the session-login tunnel (monitor-route.yaml)
