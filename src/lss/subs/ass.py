@@ -40,15 +40,14 @@ class Kind:
 
     style: str
     y: int
-    lines: int = 2  # room that is reserved, so one- and two-line texts of a kind stay at the same height
 
 
 KINDS = {  # in placement order: an earlier kind keeps its place, a later one moves
     "dialogue": Kind("Dialogue", 1330),
-    "narration": Kind("Narration", 1330, 1),
+    "narration": Kind("Narration", 1330),
     "inner_voice": Kind("InnerVoice", 1100),
-    "emphasis": Kind("Emphasis", 560, 1),
-    "reaction": Kind("Reaction", 840, 1),
+    "emphasis": Kind("Emphasis", 560),
+    "reaction": Kind("Reaction", 840),
 }
 POSITION_Y = {"top": 400, "bottom": 1430}
 POP = r"\fscx40\fscy40\t(0,120,\fscx112\fscy112)\t(120,200,\fscx100\fscy100)"
@@ -72,22 +71,8 @@ class Layout:
         return fraction * HEIGHT - (HEIGHT - self.video_height) / 2 + self.top
 
 
-Zone = tuple[float, float]
-REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
-# A burned-in block is given by its approximate centre (seen up to 0.12 too high), so the zone reaches further down.
-BLOCK_ABOVE, BLOCK_BELOW = 0.055, 0.12
-
-
-def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[Zone]:
-    """Canvas y ranges with burned-in text: every entry of `blocks` when scene.json has them, else `region`."""
-    info = (scene or {}).get("burned_in_text") or {}
-    if not info.get("present"):
-        return []
-    blocks = [float(b["y"]) for b in info.get("blocks") or [] if b.get("y") is not None]
-    zones = [(y - BLOCK_ABOVE, y + BLOCK_BELOW) for y in blocks]
-    if not zones and info.get("region") in REGION_ZONES:
-        zones = [REGION_ZONES[info["region"]]]
-    return [(layout.y(a), layout.y(b)) for a, b in zones]
+Zone = tuple[float, float]  # canvas y range
+TimedZone = tuple[float, float, Zone]  # (start, end, y range): the range is taken during this time
 
 
 def styles_dir() -> Path:
@@ -117,15 +102,31 @@ def _overlap(a: Zone, b: Zone) -> float:
     return max(0.0, min(a[1], b[1]) - max(a[0], b[0]))
 
 
-def choose_y(want: float, height: float, burned: Sequence[Zone], taken: Sequence[Zone], layout: Layout) -> int:
-    """Centre y closest to `want` that covers neither our own texts shown at the same time nor burned-in text. When
-    there is no free place, covering burned-in text is the lesser evil."""
-    low = max(UI_TOP, layout.top + 15) + height / 2
-    high = max(low, min(UI_BOTTOM, HEIGHT - layout.bottom) - height / 2)
+@dataclass(frozen=True)
+class Box:
+    """One text that needs a place: when it is shown and how high it is."""
+
+    start: float
+    end: float
+    height: float
+
+    def overlap(self, y: float, zones: Iterable[TimedZone]) -> float:
+        """Covered px x seconds when the text is centred at `y`."""
+        own = (y - self.height / 2, y + self.height / 2)
+        return sum(max(0.0, min(b, self.end) - max(a, self.start)) * _overlap(own, z) for a, b, z in zones)
+
+
+def choose_y(
+    want: float, boxes: Sequence[Box], burned: Sequence[TimedZone], taken: Sequence[TimedZone], layout: Layout
+) -> int:
+    """One centre y for all `boxes`, closest to `want`, that covers neither our own texts nor burned-in text while they
+    are shown. When there is no free place, covering burned-in text is the lesser evil."""
+    half = max(b.height for b in boxes) / 2
+    low = max(UI_TOP, layout.top + 15) + half
+    high = max(low, min(UI_BOTTOM, HEIGHT - layout.bottom) - half)
 
     def cost(y: float) -> tuple[float, float, float]:
-        box = (y - height / 2, y + height / 2)
-        return sum(_overlap(box, z) for z in taken), sum(_overlap(box, z) for z in burned), abs(y - want)
+        return sum(b.overlap(y, taken) for b in boxes), sum(b.overlap(y, burned) for b in boxes), abs(y - want)
 
     steps = [low + k * 10 for k in range(int((high - low) // 10) + 1)] + [high, min(max(want, low), high)]
     return round(min(steps, key=cost))
@@ -177,7 +178,7 @@ def build_ass(
     style: str = "standard",
     position: str = "auto",
     layout: Layout | None = None,
-    zones: Sequence[Zone] = (),
+    zones: Sequence[TimedZone] = (),
     captions: Iterable[Mapping] = (),
     title: Sequence[str] = (),
     credit: str = "",
@@ -187,7 +188,8 @@ def build_ass(
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
     A `speaker` on a cue or caption becomes a coloured label above it; `characters` fixes the colour of each speaker.
-    `keywords` are coloured in the title and in the narration captions."""
+    `keywords` are coloured in the title and in the narration captions. `zones` = burned-in text to keep clear of.
+    Each kind of text gets one place for the whole clip; only a text that would cover something there moves."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -224,18 +226,23 @@ def build_ass(
     texts += [{**c, "kind": c.get("kind") if c.get("kind") in KINDS else "reaction"} for c in captions]
     order = list(KINDS)
     colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
-    placed: list[tuple[float, float, Zone]] = []
+    for c in texts:
+        c["label"] = clean_text(str(c.get("speaker") or ""))[:20]
+        size = sizes[KINDS[c["kind"]].style]
+        c["box"] = Box(c["start"], c["end"], (c["text"].count("\n") + 1 + bool(c["label"])) * size + 24)
+    placed: list[TimedZone] = []
+    home: dict[str, int] = {}
     narrated = 0
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
-        kind = KINDS[c["kind"]]
+        kind, box = KINDS[c["kind"]], c["box"]
+        if c["kind"] not in home:
+            want = POSITION_Y.get(position, kind.y) if c["kind"] == "dialogue" else kind.y
+            home[c["kind"]] = choose_y(want, [x["box"] for x in texts if x["kind"] == c["kind"]], zones, placed, layout)
         lines = c["text"].split("\n")
         size, size_tag = fit(lines, kind.style)
-        label = clean_text(str(c.get("speaker") or ""))[:20]
-        height = max(len(lines), kind.lines) * sizes[kind.style] + (sizes[kind.style] if label else 0) + 30
-        taken = [z for a, b, z in placed if a < c["end"] and c["start"] < b]
-        want = POSITION_Y.get(position, kind.y) if c["kind"] == "dialogue" else kind.y
-        y = choose_y(want, height, zones, taken, layout)
-        placed.append((c["start"], c["end"], (y - height / 2, y + height / 2)))
+        label = c["label"]
+        y = choose_y(home[c["kind"]], [box], zones, placed, layout)
+        placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
         tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
         if c["kind"] == "narration":
             colour = KEYWORD_COLOURS[narrated % len(KEYWORD_COLOURS)]

@@ -9,7 +9,8 @@ from pathlib import Path
 
 from lss.asr.srt import to_srt
 from lss.config import Config
-from lss.subs.ass import Layout, build_ass, burned_in_zones
+from lss.subs.ass import Layout, build_ass
+from lss.subs.burned import burned_in_zones, split_repeated
 from lss.subs.cues import build_cues, units_in_clip
 from lss.subs.lines import rules_for
 from lss.subs.translate import (
@@ -104,8 +105,10 @@ def run_subs(
             texts[i] = text
     cues = build_cues(units, texts, rules, end - start)
     layout = Layout()
-    zones = burned_in_zones(read_json(job_dir / "scene" / "scene.json"), layout)
-    ass = build_ass(cues, lang, end - start, style=style, position=position, layout=layout, zones=zones)
+    scene = read_json(job_dir / "scene" / "scene.json")
+    zones = burned_in_zones(scene, layout)
+    shown, _ = split_repeated(cues, scene)
+    ass = build_ass(shown, lang, end - start, style=style, position=position, layout=layout, zones=zones)
     result = {
         "lang": lang,
         "source_lang": transcript.get("language"),

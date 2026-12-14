@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 import subprocess
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from lss.brain.job import clean, probe_duration, read_json, segment_for, source_video, write_json
-from lss.brain.llm import NUM, STR, BrainError, arr, ask, obj, timings
+from lss.brain.llm import NUM, STR, BrainError, Reply, arr, ask, obj, timings
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
 
@@ -154,6 +155,48 @@ def burned_in(overlay: list[dict]) -> dict:
     }
 
 
+BOX = {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 1000}, "minItems": 4, "maxItems": 4}
+LOCATE = """Find every caption or title that an editor put on top of this video frame.
+NOT text that is part of the scene (signs, labels, phone cases, clothes).
+For each text block return text (exactly as written) and bbox_2d [x1, y1, x2, y2] in 0-1000 coordinates of the image.
+Empty list if there is none."""
+
+
+def locate_text(slots: SlotManager, image: bytes) -> Reply:
+    """Boxes of the burned-in text in one frame. Asked frame by frame: with several frames in one request the model
+    puts text up to 0.2 of the height off and copies the boxes of one frame to the next."""
+
+    def check(data: dict) -> list[str]:
+        boxes = [b["bbox_2d"] for b in data["blocks"]]
+        return [f"bbox_2d needs y1 < y2, got {b}" for b in boxes if b[1] >= b[3]]
+
+    messages = [{"role": "system", "content": SYSTEM}, user_message(LOCATE, [image])]
+    schema = obj(blocks=arr(obj(text=STR, bbox_2d=BOX), max_items=6))
+    return ask(slots, "vlm", messages, schema, step="locate_text", check=check, max_tokens=500, temperature=0.0)
+
+
+def located(frames: list[tuple[float, list[dict]]]) -> dict:
+    """`burned_in_text` of scene.json from the boxes found in each frame, given as (clip time, blocks)."""
+    seen: dict[str, dict] = {}
+    for t, blocks in frames:
+        for b in blocks:
+            text = clean(b["text"], 200)
+            if text:
+                x = seen.setdefault(text.casefold(), {"text": text, "tops": [], "bottoms": [], "seen_at": []})
+                x["tops"].append(b["bbox_2d"][1] / 1000)
+                x["bottoms"].append(b["bbox_2d"][3] / 1000)
+                if t not in x["seen_at"]:
+                    x["seen_at"].append(t)
+    overlay, spans = [], []
+    for x in seen.values():
+        top, bottom = statistics.median(x["tops"]), statistics.median(x["bottoms"])
+        overlay.append({"text": x["text"], "y": 500 * (top + bottom), "frames": len(x["seen_at"])})
+        spans.append({"top": round(top, 3), "bottom": round(bottom, 3), "seen_at": x["seen_at"]})
+    info = burned_in(overlay)
+    info["blocks"] = [b | s for b, s in zip(info["blocks"], spans, strict=True)]
+    return info
+
+
 def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
     """Write scene/scene.json (and the frames next to it) from reframe/clip.mp4, or from the source video and the
     chosen segment if the clip doesn't exist yet. Frame times are clip times."""
@@ -185,6 +228,19 @@ def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
         slots, "vlm", messages, _schema(len(times)), step="scene", check=check, max_tokens=900 + 100 * len(times)
     )
     d = reply.data
+    calls, warnings = list(reply.calls), []
+    burned = burned_in(d["overlay_text"])
+    if burned["present"]:
+        try:
+            boxes = []
+            for t, image in zip(times, images, strict=True):
+                found = locate_text(slots, image)
+                calls += found.calls
+                boxes.append((t, found.data["blocks"]))
+            exact = located(boxes)
+            burned = exact if exact["present"] else burned
+        except BrainError as e:  # the rough positions still help
+            warnings.append(f"burned-in text positions are estimates: {e}")
     result = {
         "frames": [
             {"t": t, "path": f"scene/frame_{i}.jpg", "description": clean(d["frames"][i], 400)}
@@ -192,9 +248,10 @@ def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
         ],
         **{k: clean(d[k], 800) for k in ("setting", "people", "action")},
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
-        "burned_in_text": burned_in(d["overlay_text"]),
+        "burned_in_text": burned,
         "model": reply.model,
-        "timings": timings(t0, reply.calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
+        "warnings": warnings,
+        "timings": timings(t0, calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
     }
     write_json(out / "scene.json", result)
     return result

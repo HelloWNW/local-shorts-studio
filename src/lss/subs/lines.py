@@ -153,6 +153,16 @@ def has_words(text: str) -> bool:
     return any(c.isalnum() for c in text)
 
 
+FILLERS = set("uh uhh um umm uhm er erm hm hmm mm mmm mhm えー えーと えっと うーん んー".split())
+
+
+def is_spoken(text: str) -> bool:
+    """False for text that says nothing: only punctuation, sound notes like [music] or *purring*, or only fillers."""
+    text = re.sub(r"\[[^\]]*\]|\([^)]*\)|（[^）]*）|\*[^*]*\*|♪[^♪]*♪", " ", clean_text(text))
+    words = re.findall(r"[^\W_]+(?:['’][^\W_]+)*[ー]*", text.casefold())
+    return any(w not in FILLERS for w in words)
+
+
 def split_text(text: str, rules: LineRules) -> list[str]:
     """Cues for one text: each has at most max_lines lines (joined by \\n) of at most max_chars characters."""
     text = clean_text(text)

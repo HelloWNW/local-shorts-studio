@@ -29,7 +29,7 @@ from lss.asr.core import (
     speech_ratio,
 )
 from lss.asr.platform import check_track, normalize_lang
-from lss.asr.segment import NO_SPACE_LANGS, build_cues, build_sentences
+from lss.asr.segment import NO_SPACE_LANGS, build_cues, build_sentences, cap_words, unlikely
 
 SAMPLE_RATE = 16000
 LANG_CHUNK_SEC = 10.0  # speech per language-ID chunk: short enough to see a switch, long enough to be reliable
@@ -150,6 +150,24 @@ def track_transcript(cues: Sequence[dict], language: str | None) -> tuple[list[d
     return sentences, out_cues
 
 
+def drop_unlikely(out: dict, words_lang: list[str | None]) -> None:
+    """Cap stretched words, then remove the sentences that are probably not speech from `out["words"]` (and the matching
+    entries of `words_lang`). Nothing left: the clip is speechless."""
+    words = cap_words(out["words"])
+    keep: list[int] = []
+    for s in build_sentences(words, out["language"], word_languages=words_lang):
+        i, j = s["words"]
+        if reason := unlikely(words[i:j]):
+            out["warnings"].append(f"dropped {s['text']!r} at {s['start']:.1f}-{s['end']:.1f} s: {reason}")
+        else:
+            keep += range(i, j)
+    if words and not keep:
+        out.update(speechless=True, language=None, language_forced=False)
+        out["warnings"].append("speechless: no sentence is likely to be speech")
+    out["words"] = [words[k] for k in keep]
+    words_lang[:] = [words_lang[k] for k in keep]
+
+
 def transcribe_audio(
     audio: Sequence[float],
     *,
@@ -254,6 +272,7 @@ def transcribe_audio(
             out["words"].extend(d["words"])
             words_lang.extend([r["language"]] * len(d["words"]))
     timings["transcribe_sec"] = round(time.monotonic() - t, 3)
+    drop_unlikely(out, words_lang)
     out["sentences"] = build_sentences(out["words"], out["language"], word_languages=words_lang)
     out["cues"] = build_cues(out["sentences"], out["words"])
     return out
