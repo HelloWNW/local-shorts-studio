@@ -344,7 +344,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,translate,uploader,gateway planned
+  class translate,uploader planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -356,8 +356,9 @@ flowchart LR
 | `reframe` | `compose/compose.yaml` | `lss-internal` | first working GPU in `placement.reframe` | in repo (`services/reframe/`): `POST /reframe` → vertical clip, port 8092 (not published) |
 | `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
+| `mcp-gateway` (+ `mcp-egress-proxy`, `cloudflared-mcp`) | `compose/mcp.yaml` (overlay) | `lss-internal` + own networks | — | in repo (`src/lss/mcp_gateway/`): MCP at `/mcp`, port 8096 (not published); see [docs/mcp.md](docs/mcp.md) |
 | `orchestrator` | `compose/compose.yaml` | `lss-internal` | — | in repo (`services/orchestrator/`): `POST /jobs`, `GET /jobs/<id>` on port 8095 (not published) |
-| `mcp-gateway`, `translate`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
+| `translate`, `uploader` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
 
@@ -370,7 +371,7 @@ docker compose exec orchestrator lss run <url> --lang ja            # one job, w
 
 The finished video is `data/jobs/<job_id>/out/final.mp4`; `result.json` next to it has the texts, credits and warnings. The same over HTTP, from another container on `lss-internal`: `POST http://orchestrator:8095/jobs {"url": "…", "target_lang": "ja"}` → `job_id`, poll `GET /jobs/<job_id>`, then `GET /jobs/<job_id>/result`; `POST /jobs/<job_id>/cancel` stops a job and deletes its files.
 
-Built so far (prototype): queued jobs are in flight together. Each stage runs on the GPU its task prefers (one stage at a time per GPU), and a GPU finishes all queued work for its loaded model before it swaps (all transcriptions, then all scripts, ...); stages on different GPUs overlap, and each video is delivered when it finishes (`src/lss/orchestrator/scheduler.py`). With `LSS_GPU_BROKER_URL` set, the orchestrator holds the GPU leases (`docs/gpu-broker.md`). ASR, reframe and TTS wait for a GPU and never fall back to the CPU unless `allow_cpu_fallback: true`. Also built: retries, `deferred_gpu_busy`, cancel, resume after a restart (§5.4). Not built yet: the outside-workload policy of §5.2, the CPU-spill check (§5.3), the janitor (§9), MCP gateway and upload. The chain ends at `out/final.mp4`.
+Built so far (prototype): queued jobs are in flight together. Each stage runs on the GPU its task prefers (one stage at a time per GPU), and a GPU finishes all queued work for its loaded model before it swaps (all transcriptions, then all scripts, ...); stages on different GPUs overlap, and each video is delivered when it finishes (`src/lss/orchestrator/scheduler.py`). With `LSS_GPU_BROKER_URL` set, the orchestrator holds the GPU leases (`docs/gpu-broker.md`). ASR, reframe and TTS wait for a GPU and never fall back to the CPU unless `allow_cpu_fallback: true`. Also built: retries, `deferred_gpu_busy`, cancel, resume after a restart (§5.4). Not built yet: the outside-workload policy of §5.2, the CPU-spill check (§5.3), the janitor (§9), upload. The chain ends at `out/final.mp4`.
 
 Editing style: a source of up to 60 s is used whole. Speech is subtitled, never dubbed; the voice-over is commentary, also shown on screen, with a few sound effects. `narration.voiceover`, `captions.enabled` and `sfx` in the request control the parts.
 
@@ -496,7 +497,7 @@ The working files are in `compose/`: `compose.yaml` runs `llm-a`, and `gpu2.yaml
 The client isn't fixed, so the server follows the standard: **Streamable HTTP** at `https://<your-domain>/mcp`.
 
 - **Exposure:** a Cloudflare Tunnel (`cloudflared`). Your home network opens no inbound ports.
-- **Auth:** OAuth handled at Cloudflare, which acts as the authorization server in front of the MCP endpoint ⚠️ (confirm the exact Cloudflare product/flow in Phase 10). Restrict sign-in to your own identity.
+- **Auth:** Cloudflare Access with **Managed OAuth** is the authorization server in front of the MCP endpoint; the gateway verifies the Access JWT again (setup: [docs/mcp.md](docs/mcp.md); ⚠️ not yet verified against a live Access application). Restrict sign-in to your own identity.
 - **Fallback auth:** a long random bearer token, for clients that only support static headers. Disabled by default.
 - **Client compatibility** ⚠️:
   - Claude (web, mobile, desktop) custom connectors: remote MCP over HTTPS with OAuth.

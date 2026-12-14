@@ -1,0 +1,42 @@
+"""A stand-in orchestrator for the gateway: same paths and payload shapes, nothing runs.
+
+python tests/mcp_fake_orchestrator.py    # serves 0.0.0.0:8095, for the Docker smoke test
+"""
+
+from __future__ import annotations
+
+import re
+
+from lss.orchestrator.http import error, make_server
+
+JOB_ID = "0123456789abcdef"
+
+
+class FakeOrchestrator:
+    def __init__(self):
+        self.calls: list[tuple[str, str, object]] = []
+        self.done = True
+
+    def route(self, method: str, path: str, body: object) -> tuple[int, dict]:
+        self.calls.append((method, path, body))
+        if (method, path) == ("GET", "/health"):
+            return 200, {"status": "ok"}
+        if (method, path) == ("GET", "/options"):
+            return 200, {"target_langs": ["ja", "en"], "limits": {"clip_count": 1}}
+        if (method, path) == ("POST", "/jobs"):
+            return 202, {"job_id": JOB_ID, "status": "queued"}
+        m = re.match(r"^/jobs/([^/]+)(?:/(result|cancel))?$", path)
+        if not m or m.group(1) != JOB_ID:
+            return 404, error("job_not_found", "bad_input", "no such job")
+        if m.group(2) == "cancel":
+            return 200, {"job_id": JOB_ID, "status": "cancelled"}
+        if m.group(2) == "result":
+            if not self.done:
+                return 409, error("not_ready", "bad_input", "job is running")
+            clip = {"title": "fake", "file": "out/final.mp4", "subtitles": "", "subtitles_lang": "ja"}
+            return 200, {"job_id": JOB_ID, "clips": [clip], "notes": "Paths are relative.", "warnings": []}
+        return 200, {"job_id": JOB_ID, "status": "running", "stage": "asr", "progress": 0.1}
+
+
+if __name__ == "__main__":
+    make_server("fake-orchestrator", FakeOrchestrator().route, "0.0.0.0", 8095).serve_forever()

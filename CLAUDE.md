@@ -37,6 +37,7 @@ docker compose up -d fetch                 # Fetch service (POST /fetch, GET /he
 .venv/bin/lss highlight <job_dir>          # LLM stages on a job folder: highlight/segments.json
 .venv/bin/lss scene <job_dir>              # scene/scene.json (vision model, needs ffmpeg)
 .venv/bin/lss script <job_dir> --lang ja   # narration/script.json; LSS_LLM_TEXT_URL / LSS_LLM_VISION_URL override slot URLs
+docker compose -f compose/compose.yaml -f compose/mcp.yaml --profile mcp-tunnel up -d --build   # MCP gateway + tunnel, docs/mcp.md
 docker compose -f compose/session-login.yaml --profile local up -d --build   # session-login on 127.0.0.1:8090 (LSS_LOGIN_AUTH=token)
 LSS_DOCKER_TESTS=1 .venv/bin/pytest -m integration                         # Docker isolation checks for session-login
 ```
@@ -94,6 +95,8 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
                            sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+  mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), auth.py
+                           (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
   orchestrator/            store.py (SQLite queue), runner.py (stage order, retries, cancel, resume), stages.py (the only
                            module that knows the other packages' APIs), fit.py (TTS fit loop), result.py, service.py, cli.py
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
