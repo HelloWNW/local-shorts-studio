@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Literal
+from urllib.parse import urlencode
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -13,16 +14,28 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from lss.brain.script import SFX_TAGS
+from lss.mcp_gateway.media import MediaLinks
 from lss.orchestrator.errors import StageError
 from lss.orchestrator.http import call_json
 from lss.orchestrator.request import Captions, ClipDuration, Narration, Sfx, TargetLang
 
 # Same shape the orchestrator accepts; checked here too because the id goes into a URL path.
 JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-NO_UPLOAD = "YouTube upload is not built yet: the video stays on the owner's host and is not downloadable over MCP."
+CLASS_ID = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+NO_UPLOAD = "YouTube upload is a mock: an approved video goes to the owner's library and nothing is published."
+NO_LINKS = "Video links are off (MCP_MEDIA_KEY is not set)."
+EDIT_HELP = (
+    "optional edit setup; what is missing comes from the class 'cats': voice {ja, en}, subtitles {font, primary, "
+    "outline, accent, size_scale}, sound {sfx_tags, sfx_max, sfx_volume, duck_db}, prompts {persona, highlight, "
+    "script, metadata}. See get_class for an example."
+)
+APPROVE_TIMEOUT = 90.0  # copies the video to a slow disk
 INSTRUCTIONS = (
     "Turns a video URL into a subtitled vertical short on the owner's own machine. Jobs take minutes: "
-    "call submit_job, then poll get_status until it is succeeded or failed, then get_result. "
+    "call submit_job, then poll get_status until it is succeeded, failed or out_of_class, then get_result. "
+    "Each video belongs to a class (an edit preset); out_of_class means that no class fits yet (list_held). "
+    "A finished video waits for the owner's review: show it, and call approve_video or reject_video only with the "
+    "owner's own decision. "
     "Only submit videos the user has the right to use."
 )
 
@@ -32,7 +45,11 @@ Call = Callable[[str, str, dict | None], dict]
 
 def orchestrator_client(base_url: str, timeout: float = 30.0) -> Call:
     base = base_url.rstrip("/")
-    return lambda method, path, body: call_json(method, base + path, body, timeout=timeout)
+
+    def call(method: str, path: str, body: dict | None) -> dict:
+        return call_json(method, base + path, body, timeout=APPROVE_TIMEOUT if path.endswith("/review") else timeout)
+
+    return call
 
 
 def _checked(job_id: str) -> str:
@@ -41,19 +58,34 @@ def _checked(job_id: str) -> str:
     return job_id
 
 
-def build_server(call: Call) -> MCPServer:
+def _class(class_id: str) -> str:
+    if not CLASS_ID.match(class_id):
+        raise ToolError("class_id is not valid: 2-32 characters a-z, 0-9 and '-', starting with a letter")
+    return class_id
+
+
+def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str, str] | None = None) -> MCPServer:
     mcp = MCPServer("local-shorts-studio", instructions=INSTRUCTIONS, log_level="WARNING")
+
+    def refused(e: StageError) -> ToolError:
+        if e.code in ("unreachable", "timeout"):  # the message would name internal services
+            print(f"mcp-gateway: orchestrator {e.code}: {e}", file=sys.stderr)
+            return ToolError(f"{e.code}: the job service is not answering, try again later")
+        return ToolError(f"{e.code}: {e}")
 
     def ask(method: str, path: str, body: dict | None = None) -> dict:
         try:
             return call(method, path, body)
         except StageError as e:
-            if e.code in ("unreachable", "timeout"):  # the message would name internal services
-                print(f"mcp-gateway: orchestrator {e.code}: {e}", file=sys.stderr)
-                raise ToolError(f"{e.code}: the job service is not answering, try again later") from e
-            raise ToolError(f"{e.code}: {e}") from e
+            raise refused(e) from e
+
+    def media(job_id: str, thumbnail: bool) -> dict:
+        if links is None:
+            return {"video_url": None, "thumbnail_url": None, "media_expires_at": None}
+        return links.urls(job_id, thumbnail=thumbnail)
 
     read_only = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    change = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True))
     def submit_job(
@@ -95,9 +127,12 @@ def build_server(call: Call) -> MCPServer:
 
     @mcp.tool(annotations=read_only)
     def get_result(job_id: str) -> dict[str, Any]:
-        """Result of a succeeded job: title, subtitles, narration script, commentary and credits."""
+        """Result of a succeeded job: class, title, description, hashtags, subtitles, narration, commentary, credits,
+        review state, and video_url / thumbnail_url (signed links, good until media_expires_at)."""
         result = ask("GET", f"/jobs/{_checked(job_id)}/result")
-        result["notes"] = " ".join(x for x in (result.get("notes"), NO_UPLOAD) if x)
+        clip = (result.get("clips") or [{}])[0]
+        result |= media(job_id, bool(clip.get("thumbnail")))
+        result["notes"] = " ".join(x for x in (result.get("notes"), NO_UPLOAD, None if links else NO_LINKS) if x)
         return result
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
@@ -109,5 +144,118 @@ def build_server(call: Call) -> MCPServer:
     def list_options() -> dict[str, Any]:
         """What a job request may contain: languages, limits, request schema and sound effect tags."""
         return {**ask("GET", "/options"), "sfx_tags": list(SFX_TAGS), "upload": NO_UPLOAD}
+
+    # ---------- classes ----------
+    @mcp.tool(annotations=read_only)
+    def list_classes() -> dict[str, Any]:
+        """All classes (edit presets) with what fits them, status, version and updated_at."""
+        return ask("GET", "/classes")
+
+    @mcp.tool(annotations=read_only)
+    def get_class(class_id: str) -> dict[str, Any]:
+        """One class in full: what fits, voice, subtitle colours, sound and prompts."""
+        return ask("GET", f"/classes/{_class(class_id)}")
+
+    @mcp.tool(annotations=change)
+    def add_class(
+        class_id: Annotated[str, Field(description="slug, e.g. 'dogs'")],
+        name: str,
+        description: Annotated[str, Field(description="what videos belong here")],
+        include: Annotated[list[str] | None, Field(description="examples that fit")] = None,
+        exclude: Annotated[list[str] | None, Field(description="examples that do not fit")] = None,
+        edit: Annotated[dict[str, Any] | None, Field(description=EDIT_HELP)] = None,
+    ) -> dict[str, Any]:
+        """Add a class as a draft. Held videos are checked against it automatically."""
+        fit = {"description": description, "include": include or [], "exclude": exclude or []}
+        body = {"id": _class(class_id), "name": name, "status": "draft", "fit": fit}
+        return ask("POST", "/classes", body | ({"edit": edit} if edit else {}))
+
+    @mcp.tool(annotations=change)
+    def update_class(
+        class_id: str,
+        name: str | None = None,
+        status: Literal["active", "draft", "disabled"] | None = None,
+        description: str | None = None,
+        include: list[str] | None = None,
+        exclude: list[str] | None = None,
+        edit: Annotated[dict[str, Any] | None, Field(description=EDIT_HELP + " Only the keys to change.")] = None,
+    ) -> dict[str, Any]:
+        """Change a class (its version goes up). Fields you leave out stay as they are."""
+        fit = {"description": description, "include": include, "exclude": exclude}
+        fit = {k: v for k, v in fit.items() if v is not None}
+        body = {"name": name, "status": status, "fit": fit or None, "edit": edit or None}
+        body = {k: v for k, v in body.items() if v is not None}
+        if not body:
+            raise ToolError("nothing to change")
+        return ask("PATCH", f"/classes/{_class(class_id)}", body)
+
+    # ---------- review ----------
+    @mcp.tool(annotations=read_only)
+    def list_reviews(
+        class_id: str | None = None,
+        status: Literal["pending", "approved", "rejected", "all"] = "pending",
+        limit: Annotated[int, Field(ge=1, le=50)] = 20,
+        cursor: Annotated[str | None, Field(description="next_cursor of the previous page")] = None,
+    ) -> dict[str, Any]:
+        """Finished videos by review status, newest first, grouped by class, with signed video and thumbnail links."""
+        query: dict = {"status": status, "limit": limit}
+        if class_id is not None:
+            query["class_id"] = _class(class_id)
+        if cursor is not None:
+            query["cursor"] = cursor
+        page = ask("GET", f"/reviews?{urlencode(query)}")
+        for group in page.get("classes", []):
+            for video in group["videos"]:
+                video |= media(video["job_id"], bool(video.pop("has_thumbnail", False)))
+        return page
+
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+    def approve_video(job_id: str) -> dict[str, Any]:
+        """Approve a finished video: it moves to the library under its class, and the job folder with the source video
+        is deleted. Only on the owner's explicit decision. Nothing is uploaded: YouTube is a mock for now."""
+        path = f"/jobs/{_checked(job_id)}/review"
+        try:
+            return {**call("POST", path, {"decision": "approve"}), "upload": NO_UPLOAD}
+        except StageError as e:
+            if e.code == "timeout":
+                raise ToolError("still copying to the library: look at get_result or list_reviews in a minute") from e
+            raise refused(e) from e
+
+    @mcp.tool(annotations=change)
+    def reject_video(
+        job_id: str, reason: Annotated[str, Field(min_length=1, max_length=2000, description="the owner's own words")]
+    ) -> dict[str, Any]:
+        """Reject a finished video with the owner's reason. Its files stay, so that it can be edited again."""
+        if not reason.strip():
+            raise ToolError("reason is required: ask the owner what is wrong with the video")
+        return ask("POST", f"/jobs/{_checked(job_id)}/review", {"decision": "reject", "reason": reason})
+
+    @mcp.tool(annotations=change)
+    def ack_delivery(
+        job_id: str,
+        sha256: Annotated[str, Field(pattern="^[0-9a-fA-F]{64}$", description="of the file you downloaded, in hex")],
+    ) -> dict[str, Any]:
+        """Confirm that you downloaded video_url and hold your own copy. Compute sha256 from the downloaded bytes, do
+        not repeat the value of list_reviews. checksum_mismatch: download again. Deletes nothing on the server."""
+        return ask("POST", f"/jobs/{_checked(job_id)}/delivery", {"sha256": sha256})
+
+    @mcp.tool(annotations=read_only)
+    def list_held() -> dict[str, Any]:
+        """Videos that fit no class, with the reason and the class they would need (expected_class)."""
+        return ask("GET", "/held")
+
+    @mcp.tool(annotations=change)
+    def rerun_job(
+        job_id: str, class_id: Annotated[str | None, Field(description="force this class; else it is decided")] = None
+    ) -> dict[str, Any]:
+        """Edit a held, rejected or failed job again. The new video replaces the old one and waits for review."""
+        body = {} if class_id is None else {"class_id": _class(class_id)}
+        return ask("POST", f"/jobs/{_checked(job_id)}/rerun", body)
+
+    @mcp.tool(annotations=read_only)
+    def get_system_status() -> dict[str, Any]:
+        """Queue depth by status, running jobs, GPU load and memory, host load. `stale` = GPU readings over 30 s old.
+        `links` are the owner's monitor and session pages, which have their own sign-in."""
+        return {**ask("GET", "/system"), "links": dict(pages or {})}
 
     return mcp

@@ -17,6 +17,9 @@ services:
       MCP_ALLOWED_EMAILS: ${MCP_ALLOWED_EMAILS:-}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}  # extra client origins, e.g. https://agent.meta.ai
       MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}  # optional fallback; empty = off
+      MCP_MEDIA_KEY: ${MCP_MEDIA_KEY:-}  # signs the /m/... video links; 32+ bytes; empty = no links
+      MCP_MONITOR_URL: ${MCP_MONITOR_URL:-}  # optional link buttons: the monitor and session-login pages
+      MCP_SESSIONS_URL: ${MCP_SESSIONS_URL:-}
       LSS_EGRESS_PROXY: http://mcp-egress-proxy:3128
       HOME: /tmp
     networks: [lss-internal, lss-mcp, lss-mcp-keys]

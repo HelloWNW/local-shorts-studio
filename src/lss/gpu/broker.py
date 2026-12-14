@@ -31,7 +31,7 @@ from lss.slots.strata import API_KEY_ENV
 
 SMI_QUERY = [
     "nvidia-smi",
-    "--query-gpu=uuid,memory.total,memory.used",
+    "--query-gpu=uuid,memory.total,memory.used,utilization.gpu",
     "--format=csv,noheader,nounits",
 ]
 MAX_TTL_SEC = 86400
@@ -54,6 +54,7 @@ class LeaseError(Exception):
 class Sample:
     total_mb: int
     used_mb: int
+    util_pct: int | None = None  # for /status only
 
 
 def read_smi() -> dict[str, Sample]:
@@ -66,8 +67,9 @@ def parse_smi(text: str) -> dict[str, Sample]:
     samples = {}
     for line in text.splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) == 3 and parts[0].startswith("GPU-") and parts[1].isdigit() and parts[2].isdigit():
-            samples[parts[0]] = Sample(int(parts[1]), int(parts[2]))
+        if len(parts) in (3, 4) and parts[0].startswith("GPU-") and parts[1].isdigit() and parts[2].isdigit():
+            util = parts[3] if len(parts) == 4 else ""  # "[N/A]" on some cards
+            samples[parts[0]] = Sample(int(parts[1]), int(parts[2]), int(util) if util.isdigit() else None)
     return samples
 
 
@@ -430,6 +432,7 @@ class Broker:
                 "capacity_mb": self.capacity(name),
                 "leased_mb": leased,
                 "used_mb": s.used_mb if s else None,
+                "util_pct": s.util_pct if s else None,
                 "free_mb": max(0, self.free(name, rows)),
                 "unknown_mb": unknown,
                 "unknown_usage": unknown > self.cfg.broker.unknown_threshold_mb,

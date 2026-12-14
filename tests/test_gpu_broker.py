@@ -219,6 +219,7 @@ def test_bad_requests(bad):
 
 def test_parse_smi_and_config_checks():
     assert parse_smi(f"{A}, 12288, 345\nnoise\n") == {A: Sample(12288, 345)}
+    assert parse_smi(f"{A}, 12288, 345, 40\n{B}, 1, 2, [N/A]\n") == {A: Sample(12288, 345, 40), B: Sample(1, 2)}
     with pytest.raises(ValueError, match="unknown GPU"):
         make_config(any_order=["gpu9"])
 

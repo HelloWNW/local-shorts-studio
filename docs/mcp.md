@@ -18,11 +18,54 @@ cloudflared-mcp ──► mcp-gateway (checks the JWT again) ──► orchestra
 |---|---|
 | `submit_job` | Queue a URL. Input as README §6.3; `rights_confirmed` must be `true`. Returns `job_id`, or `busy` with `retry_after_sec` |
 | `get_status` | `status`, `stage`, `progress`, `message`, `eta_sec` |
-| `get_result` | Title, subtitles, narration, commentary, credits. File paths are relative to the job folder |
+| `get_result` | Class, title, description, hashtags, subtitles, narration, commentary, credits, review state and history; `video_url`, `thumbnail_url`, `media_expires_at` |
 | `cancel_job` | Stop a job and delete its files (marked destructive, so clients ask first) |
 | `list_options` | Languages, limits, request schema, SFX tags |
 
-There is no YouTube upload yet, and the gateway serves no files: the finished video stays in `data/jobs/<job_id>/out/final.mp4`.
+| `list_classes`, `get_class` | Classes (edit presets): what fits, edit setup, `version`, `updated_at` |
+| `add_class`, `update_class` | Add a class (always as `draft`) or change one. Held videos are checked again automatically |
+| `list_reviews` | Finished videos by review status (`pending` by default), newest first, grouped by class, with links. `limit` up to 50, `cursor` |
+| `approve_video` | Move the video to the library and delete the job folder, source video included (marked destructive) |
+| `reject_video` | Keep the files and record the `reason` (required) |
+| `ack_delivery` | Confirm a downloaded video by its `sha256`; sets `delivered`. Nothing is deleted |
+| `list_held` | Videos that fit no class: `reason` and `expected_class` |
+| `rerun_job` | Edit a held, rejected or failed job again, optionally with a forced `class_id` |
+| `get_system_status` | Queue depth, running jobs, GPU load and memory, `stale`, links to the owner's pages |
+
+YouTube upload is a mock: `youtube.status` is `mock_held` and nothing leaves the machine.
+
+## Dashboard integration
+
+For an agent (for example Muse) that shows the videos in its own dashboard and asks the owner about each one.
+
+1. **List.** Call `list_reviews()`. The answer has one group per class: `{"classes": [{"class_id", "count", "videos": [...]}], "total", "next_cursor"}`. `count` and `total` cover all pages; a group holds only the videos of this page, so merge groups by `class_id` when you load the next page with `cursor`.
+   Each video has `job_id`, `title`, `description`, `hashtags`, `duration_sec`, `source_url`, `uploader`, `class_version`, `class_snapshot` (the class as it was used), `created_at`, `updated_at`, `review`, `review_reason`, `sha256` and `size_bytes` of the video, `delivered` and `history` (`[{status, at, reason?}]`; `delivered` is one of the statuses). Times are Unix seconds.
+2. **Download and confirm.** For every video with `delivered: false`, download `video_url` to your own storage, compute the SHA-256 of the file and call `ack_delivery(job_id, sha256)`. On `checksum_mismatch` (a broken download, or the video was edited again) get a fresh link and download again. The server keeps its copy until the decision. After a rerun `delivered` is `false` again and `sha256` is new.
+3. **Play.** Play your own copy, or put `video_url` in `<video src>` and `thumbnail_url` in `<img src>`. The links are signed, need no token, work with seeking (Range) and stop working at `media_expires_at` (1 hour). Do not store them: call `list_reviews` or `get_result` again for fresh ones. Anyone who has a link can watch that one video until it expires.
+4. **Decide.** Two buttons per video, used only by the owner:
+   - **Okay** → `approve_video(job_id)`. It can take up to a minute. Repeating it is safe.
+   - **Not okay** → a text field, then `reject_video(job_id, reason)` with the owner's own words.
+   If a call answers `changed`, the video was edited again meanwhile: reload it before deciding.
+5. **Held videos.** `list_held()` shows what fits no class yet. With the owner's consent, `add_class(...)` based on `expected_class`; the held videos are then checked again without further calls. `rerun_job(job_id, class_id)` forces a class.
+6. **Status.** Poll `get_system_status()` every 10-30 seconds at most. Show GPU numbers as outdated when `stale` is true. `links.monitor` and `links.sessions`, if set, are pages to open in a new tab; they have their own sign-in.
+
+After approval the same job still answers `get_result`, with working links: the files now come from the library.
+
+### Library
+
+`LSS_LIBRARY_DIR` is the host folder for approved videos (default: a Docker volume). Only the orchestrator mounts it.
+
+```
+<library>/<class_id>/<YYYY-MM-DD>_<job_id>/
+  final.mp4  thumb.jpg  subtitles.srt
+  metadata.json      result.json fields, source_url, uploader, platform, class snapshot, approved_at, youtube, checksums
+```
+
+The copy is checked (size and SHA-256) before the job folder is deleted. If the copy fails, nothing is deleted and the video stays `pending`. The folder has to exist: a missing one means that the disk is not mounted.
+
+### Signed links: Cloudflare side
+
+Set `MCP_MEDIA_KEY` (`openssl rand -hex 32`); changing it ends all links. Browsers send no token for `<video>`, so the path `/m/*` must reach the gateway without Access: add a second self-hosted Access application for `mcp.example.com/m/*` with a *Bypass* policy for everyone. Step 5 above ("Protect with Access" in the tunnel) would drop these requests: it must accept this application too, or be off; the gateway checks the JWT on every other path itself. The gateway refuses every `/m/` request without a valid, unexpired signature and serves only `final.mp4` and `thumb.jpg` there.
 
 ## How authentication works
 
@@ -31,7 +74,7 @@ There is no YouTube upload yet, and the gateway serves no files: the finished vi
 3. Access validates that token on each request and forwards a signed JWT to the origin.
 4. The gateway verifies the JWT itself: RS256 signature (keys from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`), `aud`, `iss`, `exp`, and your email in `MCP_ALLOWED_EMAILS`. The allowlist is required, so a too-broad Access policy alone does not open the server.
 
-The gateway refuses to start without a complete authentication setup. `GET /health` is the only path that needs none.
+The gateway refuses to start without a complete authentication setup. `GET /health` needs none, and `/m/...` needs a valid link signature instead.
 
 ## Cloudflare setup (dashboard)
 

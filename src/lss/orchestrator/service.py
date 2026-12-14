@@ -7,6 +7,7 @@
     GET  /jobs/<id>/result  result.json; 409 while the job is not finished
     POST /jobs/<id>/cancel  {"job_id", "status"}
     GET  /options           what a request may contain
+    GET  /reviews, /system, /library/...; POST /jobs/<id>/review; GET /jobs/<id>/media/<file>   see lss.review.routes
     GET  /health            {"status": "ok", "queued", "active"}
 
     python -m lss.orchestrator.service [--port 8095] [--jobs-dir /data/jobs] [--config /config/config.yaml]
@@ -34,13 +35,16 @@ from lss.config import load_config
 from lss.gpu.client import URL_ENV, BrokerClient
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import BAD_INPUT, StageError
-from lss.orchestrator.http import error, make_server
+from lss.orchestrator.http import FileReply, error, make_server
 from lss.orchestrator.leases import BrokerLeases
 from lss.orchestrator.request import TARGET_LANGS, JobRequest, SubmitRequest
-from lss.orchestrator.result import read_json
 from lss.orchestrator.runner import JobRunner, log, progress_of, remove_outputs
 from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.store import JobStore
+from lss.review.library import Library
+from lss.review.routes import ReviewRoutes
+from lss.review.service import Reviews
+from lss.review.system import SystemStatus
 
 DB_NAME = ".orchestrator.sqlite3"
 MAX_QUEUE = 20
@@ -61,10 +65,21 @@ def one_job_at_a_time(jobs_dir: Path) -> Iterator[None]:
 
 
 class Orchestrator:
-    def __init__(self, store: JobStore, runner: JobRunner, *, max_queue: int = MAX_QUEUE, idle_sec: float = 2.0):
+    def __init__(
+        self,
+        store: JobStore,
+        runner: JobRunner,
+        *,
+        max_queue: int = MAX_QUEUE,
+        idle_sec: float = 2.0,
+        library_dir: str | Path | None = None,
+        system: SystemStatus | None = None,
+    ):
         self.store, self.runner = store, runner
         self.max_queue, self.idle_sec = max_queue, idle_sec
         self.scheduler = Scheduler(runner, max_in_flight=max_queue)
+        self.reviews = Reviews(store, runner.jobs_dir, Library(library_dir), log=log)
+        self.review_routes = ReviewRoutes(self.reviews, system or SystemStatus(store, runner.jobs_dir))
         self._wake, self._stop = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -72,8 +87,15 @@ class Orchestrator:
     def start(self) -> None:
         for job_id in self.store.recover():
             log("recovered", job_id=job_id)
+        threading.Thread(target=self._recover_reviews, name="review-recovery", daemon=True).start()
         self._thread = threading.Thread(target=self._loop, name="queue", daemon=True)
         self._thread.start()
+
+    def _recover_reviews(self) -> None:
+        try:
+            self.reviews.recover()
+        except Exception as e:  # noqa: BLE001  it runs again at the next start
+            log("review_recovery_error", error=f"{type(e).__name__}: {e}")
 
     def stop(self) -> None:
         self._stop.set()
@@ -98,7 +120,9 @@ class Orchestrator:
                 self._wake.wait(self.idle_sec)
 
     # ---------- API ----------
-    def route(self, method: str, path: str, body: object) -> tuple[int, dict]:
+    def route(self, method: str, path: str, body: object) -> tuple[int, dict | FileReply]:
+        if (answer := self.review_routes.route(method, path, body)) is not None:
+            return answer
         if (method, path) == ("GET", "/health"):
             return 200, {
                 "status": "ok" if self._thread and self._thread.is_alive() else "degraded",
@@ -162,7 +186,7 @@ class Orchestrator:
     def result(self, job: dict) -> tuple[int, dict]:
         if job["status"] != st.SUCCEEDED:
             return 409, error("not_ready", BAD_INPUT, f"job is {job['status']}")
-        return 200, {"job_id": job["job_id"], **read_json(self.runner.jobs_dir / job["job_id"] / "result.json")}
+        return 200, self.reviews.result(job)
 
     def cancel(self, job: dict) -> tuple[int, dict]:
         row = self.store.request_cancel(job["job_id"])
@@ -219,7 +243,10 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     config = args.config if args.config and Path(args.config).is_file() else None
     store, runner = build(args.jobs_dir, config)
-    orch = Orchestrator(store, runner)
+    system = SystemStatus(
+        store, runner.jobs_dir, cfg=load_config(config) if config else None, broker_url=os.environ.get(URL_ENV, "")
+    )
+    orch = Orchestrator(store, runner, library_dir=os.environ.get("LSS_LIBRARY_DIR"), system=system)
     orch.start()
     server = make_server("orchestrator", orch.route, args.host, args.port)
     log("listening", port=args.port, config=config is not None)
