@@ -68,8 +68,8 @@ def _num(value) -> float | None:
 
 
 def _plan(request: dict) -> list[str]:
-    narration = request.get("narration") or {}
-    return [s for s in ORDER if s != "scene" or narration.get("scene_description", True)]
+    off = () if (request.get("narration") or {}).get("scene_description", True) else ("scene", "locate")
+    return [s for s in ORDER if s not in off]
 
 
 class Jobs:

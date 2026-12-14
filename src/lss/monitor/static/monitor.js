@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 const STAGE = {
   fetch: "Download", asr: "Transcribe", highlight: "Highlight", subs: "Subtitles", reframe: "Crop",
-  scene: "Scene", script: "Script", tts: "Voice", fit: "Fit", render: "Render",
+  scene: "Scene", locate: "Find text", script: "Script", tts: "Voice", fit: "Fit", render: "Render",
 };
 const LANG = { ja: "Japanese", en: "English" };
 const PLATFORM = { instagram: "Instagram", youtube: "YouTube", youtube_shorts: "YouTube", tiktok: "TikTok", x: "X" };
