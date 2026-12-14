@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from lss.asr.core import detect_script
+from lss.subs.lines import CLAUSE, FINAL, clean_text, rules_for
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,8 @@ LANGUAGES: dict[str, Language] = {
 }  # fmt: skip
 
 _PUNCT = set('。、．，.,!?！？…‥・:;：；「」『』()（）"“”*~〜ー—- 　')
-_BREAK_AFTER = set("。、！？!?…，．")
+_PAIRS = ("「」", "『』", "“”", '""', "＂＂")  # quotation marks; not ' because of apostrophes
+MIN_CHUNK = {"chars": 4, "words": 2}  # units; a shorter caption flashes by before it can be read
 
 
 def language(code: str) -> Language:
@@ -86,45 +88,57 @@ def foreign_bits(texts: Sequence[str], code: str) -> list[str]:
     return [*dict.fromkeys(bad), *dict.fromkeys(re.findall(r"(?<![A-Za-z])[a-z]{4,}(?![A-Za-z])", joined))]
 
 
-def _phrases(text: str) -> list[str]:
-    """Japanese-style phrase pieces: cut after punctuation and where hiragana turns into another script
-    (which is where a new phrase usually starts)."""
-    out, cur = [], ""
-    for i, ch in enumerate(text):
-        cur += ch
-        nxt = text[i + 1] if i + 1 < len(text) else ""
-        if not nxt or nxt in _PUNCT:
-            continue
-        starts_phrase = "ぁ" <= ch <= "ゖ" and not ("ぁ" <= nxt <= "ゖ")
-        if ch in _BREAK_AFTER or starts_phrase:
-            out.append(cur)
-            cur = ""
-    return [*out, cur] if cur else out
+def plain(text: object) -> str:
+    """Text as it may be shown and spoken: one line without markdown, emoji, wrapping or unpaired quotation marks.
+
+    Models write *emphasis* and emoji even when told not to; the captions would show the asterisks, the fonts have no
+    emoji, and the voice would try to read both.
+    """
+    s = clean_text(str(text or ""))
+    s = re.sub(r"^\s*(?:#{1,6}|[-+>•])\s+", "", s)
+    s = re.sub(r"(?<!\d)[*＊]+|[*＊]+(?!\d)|`+|~~+", "", s)  # 2*3 is arithmetic
+    s = re.sub(r"(?<!\w)_+(?=\w)|(?<=[^\W_])_+(?!\w)|__+", "", s)  # snake_case stays
+    for left, right in _PAIRS:
+        lone = s.count(left) % 2 if left == right else s.count(left) != s.count(right)
+        if lone:
+            s = s.replace(left, "").replace(right, "")
+    s = s.strip()
+    for left, right in _PAIRS:
+        if len(s) > 1 and s[0] == left and s[-1] == right and not {left, right} & set(s[1:-1]):
+            s = s[1:-1].strip()
+    return re.sub(r"\s+", " ", s)
 
 
 def caption_chunks(text: str, code: str) -> list[str]:
-    """Split narration text into short caption chunks, never inside a word or phrase."""
-    lang = language(code)
-    by_words = lang.unit == "words"
-    pieces = text.split() if by_words else _phrases(text)
-    chunks: list[str] = []
-    cur = ""
-    for p in pieces:
-        joined = f"{cur} {p}".strip() if by_words else cur + p
-        ends = bool(cur) and cur[-1] in (".!?," if by_words else _BREAK_AFTER)
-        if cur and (ends or units(joined, code) > lang.chunk):
-            chunks.append(cur)
-            cur = p
-        else:
-            cur = joined
-    if cur:
-        chunks.append(cur)
-    # A last word left on its own takes the word before it, unless that one ends a clause.
-    if by_words and len(chunks) > 1 and " " not in chunks[-1]:
-        head, _, tail = chunks[-2].rpartition(" ")
-        if " " in head and tail[-1] not in ".!?,":
-            chunks[-2:] = [head, f"{tail} {chunks[-1]}"]
-    return [c for c in (re.sub(r"[。、,]+$", "", c.strip()) for c in chunks) if c]
+    """Split narration text into short caption chunks at the best places the language's line rules know.
+
+    A break costs what `LineRules.penalty` says (low after punctuation and particles, very high inside a word), and
+    so do a chunk that is too long or too short to read; the split with the lowest total wins.
+    """
+    lang, penalty = language(code), rules_for(code).penalty
+    text = re.sub(r"\s+", " ", text).strip()
+    shortest, n = MIN_CHUNK[lang.unit], len(text)
+    best: list[tuple[float, int]] = [(0.0, 0)]
+    for j in range(1, n + 1):
+        options = []
+        for i in range(max(0, j - 80), j):
+            chunk = text[i:j].strip()
+            size = units(chunk, code)
+            cost = 1.0 + 3.0 * max(0, size - lang.chunk) + 3.0 * max(0, shortest - size)
+            cost += 0.5 * (max(0, lang.chunk - size) / lang.chunk) ** 2  # even lengths when all else is equal
+            # A sentence or clause that ends inside a chunk reads better with a break after it.
+            for k, c in enumerate(chunk[:-1]):
+                if lang.unit == "chars" or chunk[k + 1] == " ":
+                    cost += 4.0 if c in FINAL and chunk[k + 1] not in FINAL else 2.0 if c in CLAUSE else 0.0
+            options.append((best[i][0] + (penalty(text, i) if i else 0.0) + cost, -i))
+        cost, i = min(options)  # on a tie the later break, so the longer chunk comes first
+        best.append((cost, -i))
+    chunks, j = [], n
+    while j > 0:
+        i = best[j][1]
+        chunks.insert(0, text[i:j].strip())
+        j = i
+    return [c for c in (re.sub(r"[。、,]+$", "", c) for c in chunks) if c]
 
 
 def narration_captions(

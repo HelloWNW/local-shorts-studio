@@ -5,8 +5,9 @@ import pytest
 
 from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, narration_captions, shorten, write_script
-from lss.brain.lang import caption_chunks, foreign_bits, units, wrong_language
-from lss.brain.script import SFX_TAGS, gaps_between, tidy_captions, tidy_sfx, voice_level, voice_slots
+from lss.brain.job import load_transcript
+from lss.brain.lang import caption_chunks, foreign_bits, plain, units, wrong_language
+from lss.brain.script import SFX_TAGS, gaps_between, speech_in_clip, tidy_captions, tidy_sfx, voice_level, voice_slots
 from lss.config import Narration
 from lss.render.stage import split_texts
 from lss.subs.ass import KINDS, build_ass
@@ -121,11 +122,53 @@ def test_caption_chunks():
     assert caption_chunks("Look at that, he really did it again today", "en") == [
         "Look at that", "he really did it", "again today",
     ]  # fmt: skip
-    assert caption_chunks("He's unboxing antimatter on camera.", "en")[-1] == "on camera."
+    assert caption_chunks("He's unboxing antimatter on camera.", "en") == ["He's unboxing antimatter on camera."]
     text = "動画を投稿した飼い主、トイレの使い方が間違ってた！"
     chunks = caption_chunks(text, "ja")
-    assert "".join(chunks) == text.replace("、", "") and "飼い主" in chunks[1]
+    assert "".join(chunks) == text.replace("、", "") and chunks[0].endswith("飼い主")
     assert all(units(c, "ja") <= 10 for c in chunks)
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "chunks"),
+    [
+        ("見てよこの落ち着き。完全に自分たちのテリトリーだって顔してるよね。", "ja",
+         ["見てよこの落ち着き", "完全に自分たちの", "テリトリーだって", "顔してるよね"]),
+        ("飼い主さん、引っ越し先で思い出に浸ってる場合じゃないって！", "ja",
+         ["飼い主さん", "引っ越し先で", "思い出に浸ってる", "場合じゃないって！"]),
+        # A word or two between punctuation marks is too short to read on its own.
+        ("開封しようとする男。これ、マジでやばいですよ。", "ja", ["開封しようとする男", "これ、マジでやばいですよ"]),
+        ("That's definitely not a good idea.", "en", ["That's definitely not", "a good idea."]),
+    ],
+)  # fmt: skip
+def test_caption_chunks_break_between_phrases(text, code, chunks):
+    assert caption_chunks(text, code) == chunks
+
+
+def test_caption_chunks_edge_cases():
+    assert caption_chunks("", "ja") == [] and caption_chunks("。", "ja") == [] and caption_chunks("あ", "ja") == ["あ"]
+    assert "".join(caption_chunks("あ" * 200, "ja")) == "あ" * 200
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("*なにこれ？*", "なにこれ？"),
+        ("＊計算中＊", "計算中"),
+        ("**マジ**で__ヤバい__", "マジでヤバい"),
+        ("# That's *so* `good` ~~no~~", "That's so good no"),
+        ("RIP 💀✨", "RIP"),
+        ("「バカ」だって？", "「バカ」だって？"),
+        ("「うまそう…」", "うまそう…"),
+        ("うまそう…」", "うまそう…"),
+        ('"What?"', "What?"),
+        ('"No" and "yes"', '"No" and "yes"'),
+        ("’Cause it's 2*3, file_name ♪", "’Cause it's 2*3, file_name ♪"),
+        (None, ""),
+    ],
+)
+def test_plain(raw, shown):
+    assert plain(raw) == shown
 
 
 def test_narration_captions_follow_measured_durations():
@@ -143,34 +186,41 @@ def test_tidy_captions_clamps_and_separates():
         {"start": 11.9, "end": 14, "text": "late", "kind": "reaction", "speaker": ""},
     ]
     assert tidy_captions(raw, 12) == [
-        {"start": 2.0, "end": 3.0, "text": "*a*", "kind": "emphasis", "speaker": None},
-        {"start": 3.0, "end": 6.5, "text": "*b*", "kind": "inner_voice", "speaker": "cat"},
+        {"start": 2.0, "end": 3.0, "text": "a", "kind": "emphasis", "speaker": None},
+        {"start": 3.0, "end": 6.5, "text": "b", "kind": "inner_voice", "speaker": "cat"},
     ]
 
 
 @pytest.mark.parametrize("raw", ["猫「うまそう…」", "猫: うまそう…", "*うまそう…*", "うまそう…"])
-def test_inner_voice_is_bare_and_starred(raw):
+def test_inner_voice_is_bare(raw):
     (c,) = tidy_captions([{"start": 1, "end": 3, "text": raw, "kind": "inner_voice", "speaker": "猫"}], 12)
-    assert c["text"] == "*うまそう…*"
+    assert c["text"] == "うまそう…"
 
 
 def test_speaker_label_is_dropped_whatever_its_case():
     (c,) = tidy_captions(
         [{"start": 1, "end": 3, "text": "Cat: I sense danger", "kind": "inner_voice", "speaker": "cat"}], 12
     )
-    assert c["text"] == "*I sense danger*"
+    assert c["text"] == "I sense danger"
 
 
 def test_partial_speaker_label_is_dropped():
     raw = [
         {"start": 1, "end": 3, "text": "cats: spot reserved", "kind": "inner_voice", "speaker": "grey and white cat"}
     ]
-    assert tidy_captions(raw, 12)[0]["text"] == "*spot reserved*"
+    assert tidy_captions(raw, 12)[0]["text"] == "spot reserved"
 
 
 def test_speaker_name_inside_a_thought_stays():
     (c,) = tidy_captions([{"start": 1, "end": 3, "text": "猫じゃないもん", "kind": "inner_voice", "speaker": "猫"}], 12)
-    assert c["text"] == "*猫じゃないもん*"
+    assert c["text"] == "猫じゃないもん"
+
+
+def test_captions_without_words_are_dropped():
+    raw = [
+        {"start": i, "end": i + 1, "text": t, "kind": "emphasis", "speaker": ""} for i, t in enumerate(("💀", "..."))
+    ]
+    assert tidy_captions(raw, 12) == []
 
 
 def test_foreign_bits():
@@ -224,6 +274,33 @@ def test_talking_clip_gets_minimal_voice_and_a_hold(tmp_path):
     assert line["start"] == 17.2 and 0 < r["end_hold_sec"] <= 3
     assert line["end"] == pytest.approx(17.5 + r["end_hold_sec"])
     assert "[0.0-17.0] hey guys" in fake.prompts()[0]
+
+
+def test_no_markup_reaches_the_screen_or_the_voice(tmp_path):
+    lines = [_line(1, "*猫*がバカだって？💀", "intro"), _line(2, "「いや、よく見て。」"), _line(3, "💀", "outro")]
+    styled = _written(
+        lines, hook_title_1="**実はバカ**だったのは", keywords=["**飼い主**"], title="「バカなのは飼い主」",
+        description="*猫*は悪くない。✨",
+        captions=[{"start": 1, "end": 2.5, "text": "*え…？*", "kind": "inner_voice", "speaker": "猫"},
+                  {"start": 4, "end": 5.5, "text": "*RIP 💀*", "kind": "emphasis", "speaker": ""}],
+    )  # fmt: skip
+    with fake_slots([{**PLAN, "characters": ["*猫*"]}, styled]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert [x["text"] for x in r["lines"]] == ["猫がバカだって？", "いや、よく見て。"]  # an emoji is no line
+    assert [c["text"] for c in r["captions"] if c["kind"] != "narration"] == ["え…？", "RIP"]
+    assert r["hook_title"][0] == "実はバカだったのは" and r["keywords"] == ["飼い主"] and r["characters"] == ["猫"]
+    assert not set("*「」💀✨") & set(json.dumps(r, ensure_ascii=False))
+    assert "no asterisks" in fake.calls("/v1/chat/completions")[0]["messages"][0]["content"]
+
+
+def test_sounds_that_are_not_words_are_no_dialogue(tmp_path):
+    words = [{"start": 1, "end": 2, "word": " hey"}, {"start": 5, "end": 11, "word": " ..."}]
+    said = [sentence(1, 2, "hey"), sentence(5, 11, "...")]
+    job = make_job(tmp_path, transcript(said, duration=12, words=words), scene__scene=SCENE)
+    assert speech_in_clip(load_transcript(job), 0, 12) == [(1, 2)]
+    with fake_slots([PLAN, DIALOGUE, _written([_line(1, "すごいぞ"), _line(2, "すごいぞ")])]) as (slots, fake):
+        r = write_script(job, slots, "ja")
+    assert [x["source_text"] for x in r["dialogue"]] == ["hey"] and "..." not in fake.prompts()[0]
 
 
 def test_job_request_options(tmp_path):

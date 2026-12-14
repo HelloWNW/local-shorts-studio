@@ -1,18 +1,22 @@
-"""Scene description (README §7.8 steps 1-2): a few low-res frames -> vision model -> scene/scene.json."""
+"""Scene description (README §7.8 steps 1-2): low-res frames of every shot -> vision model -> scene/scene.json."""
 
 from __future__ import annotations
 
 import math
+import re
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
-from lss.brain.job import clean, probe_duration, segment_for, source_video, write_json
+from lss.brain.job import clean, probe_duration, read_json, segment_for, source_video, write_json
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, obj, timings
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
 
-MIN_FRAMES, MAX_FRAMES, SEC_PER_FRAME = 3, 6, 3.0
+MIN_FRAMES, MAX_FRAMES, SEC_PER_FRAME = 3, 12, 2.5
+MIN_SHOT_SEC = 0.4  # shorter ones are flashes or a cut that was found twice
+CUT_SCORE = 0.3  # ffmpeg's scene score of a hard cut (0-1); camera movement stays below it
 FRAME_WIDTH = 540
 
 SYSTEM = (
@@ -21,10 +25,43 @@ SYSTEM = (
 )
 
 
-def frame_times(duration: float) -> list[float]:
-    """Middle points of 3-6 equal parts of the clip."""
-    n = min(MAX_FRAMES, max(MIN_FRAMES, math.ceil(duration / SEC_PER_FRAME)))
-    return [round((i + 0.5) * duration / n, 3) for i in range(n)]
+def frame_times(duration: float, cuts: Sequence[float] = ()) -> list[float]:
+    """About one frame per SEC_PER_FRAME, evenly spaced inside each shot, and at least one for every shot (the
+    longest ones if there are more than MAX_FRAMES). Without cuts: the middle points of equal parts of the clip."""
+    bounds = [0.0]
+    for c in sorted(cuts):
+        if c - bounds[-1] >= MIN_SHOT_SEC and duration - c >= MIN_SHOT_SEC:
+            bounds.append(c)
+    shots = list(zip(bounds, [*bounds[1:], duration], strict=True))
+    shots = sorted(shots, key=lambda s: s[0] - s[1])[:MAX_FRAMES]
+    counts = [1] * len(shots)
+    n = max(MIN_FRAMES, math.ceil(duration / SEC_PER_FRAME), len(shots))
+    for _ in range(min(MAX_FRAMES, n) - len(shots)):  # the next frame goes where they are furthest apart
+        i = max(range(len(shots)), key=lambda i: (shots[i][1] - shots[i][0]) / counts[i])
+        counts[i] += 1
+    return sorted(
+        round(s + (k + 0.5) * (e - s) / n, 3) for (s, e), n in zip(shots, counts, strict=True) for k in range(n)
+    )
+
+
+def shot_cuts(job_dir: Path, video: Path, offset: float, duration: float) -> list[float]:
+    """Times (from `offset`) where a new shot starts: from the reframe stage's shot detector if it ran (landscape
+    sources only), else from ffmpeg's scene score on tiny frames. Cuts only make the frames better, so a failure
+    means none."""
+    record = read_json(job_dir / "reframe" / "reframe.json", {}) or {}
+    scenes = (record.get("trajectory") or {}).get("scenes") or []
+    if scenes and video.parent.name == "reframe":  # its times are clip times
+        return [float(s["start"]) for s in scenes[1:]]
+    find = f"scale=160:-2:flags=fast_bilinear,select='gt(scene,{CUT_SCORE})',metadata=print:file=-"
+    cmd = [
+        "ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-ss", f"{offset:.3f}", "-t", f"{duration:.3f}",
+        "-i", str(video), "-an", "-vf", find, "-f", "null", "-",
+    ]  # fmt: skip
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [float(t) for t in re.findall(r"pts_time:([\d.]+)", out)]
 
 
 def extract_frame(video: Path, t: float, out: Path) -> bytes:
@@ -39,6 +76,27 @@ def extract_frame(video: Path, t: float, out: Path) -> bytes:
         raise BrainError(f"ffmpeg could not read a frame at {t:g} s: {e.stderr.strip()[-200:]}") from e
     except (OSError, subprocess.SubprocessError) as e:
         raise BrainError(f"no frame at {t:g} s: {e}") from e
+
+
+def extract_frames(video: Path, times: Sequence[float], out: Path) -> list[bytes]:
+    """The frames at `times` (ascending, seconds into the file) as out/frame_<i>.jpg. The stretch is decoded once,
+    which is two to three times faster than a seek per frame; single seeks are the fallback."""
+    first = max(0.0, times[0] - 1.0)
+    wanted = "+".join(f"gte(t,{t - first:.3f})*lt(prev_t,{t - first:.3f})" for t in times)
+    cmd = [
+        "ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "2", "-ss", f"{first:.3f}",
+        "-t", f"{times[-1] - first + 1:.3f}", "-i", str(video), "-an",
+        "-vf", f"select='{wanted}',scale='min({FRAME_WIDTH},iw)':-2", "-fps_mode", "passthrough", "-q:v", "4",
+        "-start_number", "0", str(out / "frame_%d.jpg"),
+    ]  # fmt: skip
+    files = [out / f"frame_{i}.jpg" for i in range(len(times))]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=True)
+        if all(f.is_file() for f in files):
+            return [f.read_bytes() for f in files]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return [extract_frame(video, t, f) for t, f in zip(times, files, strict=True)]
 
 
 def region_of(y: float) -> str:
@@ -61,7 +119,9 @@ def _prompt(times: list[float]) -> str:
     return f"""These {len(times)} frames come from one short video clip, in order, at {stamps}.
 
 Return:
-- frames: for each frame, one sentence on what happens in it and what changed since the previous one.
+- frames: for each frame, one full sentence on what happens in it and what changed since the previous one: actions,
+  expressions, and anything new or odd. A new shot may start at any frame: say so when the picture is a different one.
+  Leave overlay text out here; it has its own field.
 - setting: where it is.
 - people: who is visible (people AND animals), how they look and what their expression or posture says.
 - action: the story of the clip across the frames, including anything surprising or funny.
@@ -108,16 +168,22 @@ def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
         offset, duration = start, end - start
     out = job_dir / "scene"
     out.mkdir(parents=True, exist_ok=True)
-    times = frame_times(duration)
-    images = [extract_frame(video, offset + t, out / f"frame_{i}.jpg") for i, t in enumerate(times)]
-    frames_sec = time.monotonic() - t0
+    cuts = shot_cuts(job_dir, video, offset, duration)
+    cuts_sec = time.monotonic() - t0
+    times = frame_times(duration, cuts)
+    for stale in out.glob("frame_*.jpg"):  # of an earlier run with more frames
+        stale.unlink()
+    images = extract_frames(video, [offset + t for t in times], out)
+    frames_sec = time.monotonic() - t0 - cuts_sec
 
     def check(data: dict) -> list[str]:
         bad = [o for o in data["overlay_text"] if not 0 <= o["y"] <= 1000]
         return [f"overlay_text y must be 0-1000, got {o['y']}" for o in bad]
 
     messages = [{"role": "system", "content": SYSTEM}, user_message(_prompt(times), images)]
-    reply = ask(slots, "vlm", messages, _schema(len(times)), step="scene", check=check, max_tokens=1500)
+    reply = ask(
+        slots, "vlm", messages, _schema(len(times)), step="scene", check=check, max_tokens=900 + 100 * len(times)
+    )
     d = reply.data
     result = {
         "frames": [
@@ -128,7 +194,7 @@ def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
         "burned_in_text": burned_in(d["overlay_text"]),
         "model": reply.model,
-        "timings": timings(t0, reply.calls, frames_sec=frames_sec),
+        "timings": timings(t0, reply.calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
     }
     write_json(out / "scene.json", result)
     return result
