@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from brain_fixtures import fake_slots, make_job, sentence, transcript
-from lss.brain import BrainError, describe_scene
+from lss.brain import BrainError, describe_scene, locate_burned_in
 from lss.brain.llm import STR, ask, obj, open_slots
 from lss.brain.scene import burned_in, extract_frame, extract_frames, frame_times, located, shot_cuts
 from lss.cli import main
@@ -230,7 +230,8 @@ def test_scene_locates_text_frame_by_frame(tmp_path):
         r = describe_scene(job, slots)
     (b,) = r["burned_in_text"]["blocks"]
     assert (b["top"], b["bottom"], b["seen_at"]) == (0.25, 0.31, [1.125, 3.375])  # not the 0.75 of the first reply
-    assert [c["step"] for c in r["timings"]["llm"]] == ["scene"] + ["locate_text"] * 4 and r["warnings"] == []
+    assert [c["step"] for c in r["timings"]["llm"]] == ["scene"] and r["warnings"] == []
+    assert [c["step"] for c in r["timings"]["locate"]["llm"]] == ["locate_text"] * 4
     images = [
         sum(p["type"] == "image_url" for p in c["messages"][-1]["content"]) for c in fake.calls("/v1/chat/completions")
     ]
@@ -254,3 +255,16 @@ def test_scene_without_burned_in_text_asks_once(tmp_path):
     with fake_slots(vision=[_reply(4, overlay_text=[])]) as (slots, fake):
         describe_scene(job, slots)
     assert len(fake.calls("/v1/chat/completions")) == 1
+
+
+@needs_ffmpeg
+def test_text_can_be_located_later(tmp_path):
+    job = make_job(tmp_path, transcript([]))
+    _video(job / "reframe/clip.mp4")
+    with fake_slots(vision=[_reply(4), *[{"blocks": [_box("POV: cat", 250, 310)]}] * 4]) as (slots, fake):
+        rough = describe_scene(job, slots, locate=False)
+        assert rough["burned_in_text"]["blocks"] == [{"text": "POV: cat", "y": 0.75, "region": "bottom"}]
+        exact = locate_burned_in(job, slots)
+        assert exact["burned_in_text"]["blocks"][0]["top"] == 0.25 and exact["frames"] == rough["frames"]
+        assert locate_burned_in(job, slots) == exact  # a second run has nothing left to do
+        assert len(fake.calls("/v1/chat/completions")) == 5

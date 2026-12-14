@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +15,7 @@ from lss.orchestrator.errors import StageError
 from lss.orchestrator.leases import BrokerLeases
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.runner import write_json
-from lss.orchestrator.scheduler import Scheduler
+from lss.orchestrator.scheduler import NEEDS, Scheduler
 from lss.orchestrator.share import Shared, share_key, source_id
 from lss.orchestrator.store import JobStore
 from orchestrator_fakes import FakeStages, make_runner, read, run_job
@@ -25,6 +26,7 @@ LANES = {
     "highlight": ("gpu1", "text_llm"),
     "reframe": ("gpu3", "reframe"),
     "scene": ("gpu2", "vlm"),
+    "locate": ("gpu2", "vlm"),
     "subs": ("gpu1", "text_llm"),
     "script": ("gpu1", "text_llm"),
     "tts": ("gpu3", "tts"),
@@ -313,10 +315,15 @@ class Writing(Timeline):
             write_json(folder / "record.json", {"file": f"{ctx.job_id}/{name}"})
             if name == "highlight":
                 write_json(folder / "segments.json", {"segments": [self.cut]})
+            if name == "scene":
+                write_json(folder / "scene.json", {"frames": [f"{ctx.job_id}/scene/frame_0.jpg"]})
+        if name == "locate":  # adds to the record of the scene stage
+            path = ctx.dir / "scene" / "scene.json"
+            write_json(path, read(path) | {"located": True})
         return out
 
 
-SHARED = {"fetch", "asr", "reframe", "scene"}
+SHARED = {"fetch", "asr", "reframe", "scene", "locate"}
 SAME = "https://example.com/reel/1?igsh={}"
 
 
@@ -334,6 +341,24 @@ def test_the_second_language_reuses_everything_that_does_not_depend_on_it(tmp_pa
     assert read(tmp_path / "b" / "reframe" / "record.json") == {"file": "b/reframe"}
     assert read(tmp_path / "a" / "reframe" / "record.json") == {"file": "a/reframe"}
     assert (tmp_path / "b" / "scene" / "media.bin").read_bytes() == b"x"
+    assert read(tmp_path / "b" / "scene" / "scene.json") == {"frames": ["b/scene/frame_0.jpg"], "located": True}
+
+
+def test_locating_text_lets_the_next_scene_go_first_and_the_script_does_not_wait(tmp_path):
+    stages = Timeline()
+    rows = drain(tmp_path, stages, jobs=("a", "b"), leases=broker_leases(Roomy()))
+    assert {r["status"] for r in rows.values()} == {st.SUCCEEDED}
+    spans = {(job, stage): (a, b) for a, b, job, stage in stages.spans}
+    assert spans["a", "locate"][1] <= spans["a", "render"][0]
+    assert NEEDS["script"] == ("reframe", "scene", "subs")
+    turn = Scheduler._turn
+    done = {"a": {"scene"}, "b": set()}
+    fake = SimpleNamespace(_done=lambda job: done[job.name])
+    a, b = SimpleNamespace(name="a", number=1), SimpleNamespace(name="b", number=2)
+    queue = [(a, "locate", "vlm"), (b, "scene", "vlm")]
+    assert min(queue, key=lambda x: turn(fake, x)) == queue[1]
+    done["a"] = {"scene", "fit"}  # now the render waits for it
+    assert min(queue, key=lambda x: turn(fake, x)) == queue[0]
 
 
 def test_another_spoken_language_or_cut_is_not_shared(tmp_path):

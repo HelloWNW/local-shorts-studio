@@ -17,7 +17,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.result import read_json
 
-FOLDER = {"fetch": "src", "asr": "asr", "reframe": "reframe", "scene": "scene"}  # what can be shared
+FOLDER = {
+    "fetch": "src",
+    "asr": "asr",
+    "reframe": "reframe",
+    "scene": "scene",
+    "locate": "scene/scene.json",
+}  # what can be shared, and where a job has it
 MAX_AGE_SEC = 6 * 3600.0  # comments and view counts of the source change
 TRACKING = ("utm_", "igsh", "igshid", "fbclid", "si")
 
@@ -98,16 +104,25 @@ def _link_or_copy(src: str, dst: str) -> None:
     shutil.copyfile(src, dst)
 
 
+def _renamed(text: str, donor: Path, target: Path) -> str:
+    """A JSON record with "<job id>" and "<job id>/file" of the donor turned into the target's."""
+    return re.sub(rf'"{re.escape(donor.name)}(?=["/])', f'"{target.name}', text)
+
+
 def copy_stage(stage: str, donor: Path, target: Path) -> None:
     """Put the donor job's output of `stage` into the target job's folder. OSError if it is gone."""
     name = FOLDER[stage]
+    if name.endswith(".json"):  # an update of one file, which other stages may be reading
+        part = target / f"{name}.copy"
+        part.write_text(_renamed((donor / name).read_text(encoding="utf-8"), donor, target), encoding="utf-8")
+        part.replace(target / name)
+        return
     tmp = target / f".{name}.copy"
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         shutil.copytree(donor / name, tmp, copy_function=_link_or_copy, ignore=shutil.ignore_patterns(".*", "*.tmp"))
-        mine = re.compile(rf'"{re.escape(donor.name)}(?=["/])')  # "<job id>" and "<job id>/file" in the records
         for path in tmp.rglob("*.json"):
-            path.write_text(mine.sub(f'"{target.name}', path.read_text(encoding="utf-8")), encoding="utf-8")
+            path.write_text(_renamed(path.read_text(encoding="utf-8"), donor, target), encoding="utf-8")
         shutil.rmtree(target / name, ignore_errors=True)
         tmp.replace(target / name)
     except OSError:

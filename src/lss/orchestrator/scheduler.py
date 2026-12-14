@@ -32,10 +32,11 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "reframe": ("highlight",),
     "scene": ("reframe",),
     "subs": ("highlight",),
+    "locate": ("scene",),  # only for placing the subtitles: the script does not wait for it
     "script": ("reframe", "scene", "subs"),
     "tts": ("script",),
     "fit": ("tts",),
-    "render": ("reframe", "fit"),
+    "render": ("reframe", "fit", "locate"),
 }
 ORDER = tuple(NEEDS)
 MAX_HOLD_SEC = 60.0  # longest a lane stays idle for a stage that would not need a model swap
@@ -173,13 +174,18 @@ class Scheduler:
             if not same:  # the model that is needed earliest in the pipeline
                 model = min(queue, key=lambda x: (ORDER.index(x[1]), x[0].number))[2]
                 same = [x for x in queue if x[2] == model]
-            for job, stage, model in sorted(same, key=lambda x: (x[0].number, ORDER.index(x[1]))):
+            for job, stage, model in sorted(same, key=self._turn):
                 key = job.keys[stage]
                 if not lane.free:
                     break
                 if key and self.shared.in_progress(key):
                     continue  # started a moment ago in this loop
                 self._start(name, lane, model, job, stage)
+
+    def _turn(self, item: tuple[_Job, str, str]) -> tuple:
+        """Oldest job first. Locating text has time until the voice is ready; until then it lets other work go first."""
+        job, stage, _ = item
+        return stage == "locate" and "fit" not in self._done(job), job.number, ORDER.index(stage)
 
     def _reuse(self, job: _Job, stage: str) -> bool:
         """True if the stage needs no turn on its lane: another job on the same source did it, or is doing it."""

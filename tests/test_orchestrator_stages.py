@@ -122,7 +122,8 @@ class FakeLibs(Libraries):
             open_slots=lambda cfg: slots,
             highlight=highlight,
             highlight_request=lambda **kw: kw,
-            scene=lambda job, slots: {"model": "vision-model"},
+            scene=lambda job, slots, locate: {"model": "vision-model"},
+            locate=lambda job, slots: {},
             script=script,
             shorten=shorten,
             captions=lambda lines, lang, durations: [],
@@ -278,7 +279,7 @@ def test_library_errors(tmp_path, retryable, status):
     class BrainError(RuntimeError):
         pass
 
-    def broken(*args):
+    def broken(*args, **kw):
         e = BrainError("model gave up")
         e.retryable = retryable
         raise e

@@ -27,8 +27,9 @@ It keeps all queued jobs in flight and runs their stages as they become ready; e
 
 - **A GPU whose models all fit on it at once** (asked of the broker, which knows the card's capacity): each model serves its own queue, oldest job first. Nothing is swapped, so there is no reason to batch.
 - **A GPU whose models do not fit together:** one stage at a time, batched by model, to keep swaps rare.
-- **Jobs on the same source** (the same URL in two languages) share download, ASR, reframe and scene description. The second job copies the files of the first. Results are kept in memory for 6 hours, and a restart forgets them.
+- **Jobs on the same source** (the same URL in two languages) share download, ASR, reframe, scene description and text positions. The second job copies the files of the first. Results are kept in memory for 6 hours, and a restart forgets them.
 - **A stage that needs no model for this job** (a short video is not searched for highlights, subtitles already in the target language, lines that fit) does not queue for a GPU.
+- **Exact positions of burned-in text** (`locate`, one vision request per frame) only matter for placing subtitles. The script starts without them, and they give way to the next job's scene until the voice is ready.
 - **Renders** run `render.concurrency` (2) at a time.
 
 `job.json` `timings` has for every finished stage:

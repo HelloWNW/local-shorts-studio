@@ -197,9 +197,38 @@ def located(frames: list[tuple[float, list[dict]]]) -> dict:
     return info
 
 
-def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
+def locate_burned_in(job_dir: Path, slots: SlotManager) -> dict:
+    """Second half of the scene stage: replace the rough text positions in scene.json by exact ones (`located`).
+    Only subtitles need them, so this can run while the script is written. Does nothing without burned-in text."""
+    t0 = time.monotonic()
+    out = Path(job_dir) / "scene"
+    scene = read_json(out / "scene.json")
+    if scene is None:
+        raise BrainError("scene/scene.json missing: describe the scene first")
+    burned = scene["burned_in_text"]
+    if not burned["present"] or "top" in burned["blocks"][0]:
+        return scene
+    calls, boxes = [], []
+    try:
+        for frame in scene["frames"]:
+            found = locate_text(slots, (Path(job_dir) / frame["path"]).read_bytes())
+            calls += found.calls
+            boxes.append((frame["t"], found.data["blocks"]))
+    except BrainError as e:  # the rough positions still help
+        scene["warnings"] = [*scene["warnings"], f"burned-in text positions are estimates: {e}"]
+    else:
+        exact = located(boxes)
+        scene["burned_in_text"] = exact if exact["present"] else burned
+    scene["timings"]["locate"] = timings(t0, calls)
+    write_json(out / "scene.json", scene)
+    return scene
+
+
+def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) -> dict:
     """Write scene/scene.json (and the frames next to it) from reframe/clip.mp4, or from the source video and the
-    chosen segment if the clip doesn't exist yet. Frame times are clip times."""
+    chosen segment if the clip doesn't exist yet. Frame times are clip times.
+
+    `locate=False` leaves the exact text positions to a later `locate_burned_in`."""
     t0 = time.monotonic()
     job_dir = Path(job_dir)
     clip = job_dir / "reframe" / "clip.mp4"
@@ -228,19 +257,6 @@ def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
         slots, "vlm", messages, _schema(len(times)), step="scene", check=check, max_tokens=900 + 100 * len(times)
     )
     d = reply.data
-    calls, warnings = list(reply.calls), []
-    burned = burned_in(d["overlay_text"])
-    if burned["present"]:
-        try:
-            boxes = []
-            for t, image in zip(times, images, strict=True):
-                found = locate_text(slots, image)
-                calls += found.calls
-                boxes.append((t, found.data["blocks"]))
-            exact = located(boxes)
-            burned = exact if exact["present"] else burned
-        except BrainError as e:  # the rough positions still help
-            warnings.append(f"burned-in text positions are estimates: {e}")
     result = {
         "frames": [
             {"t": t, "path": f"scene/frame_{i}.jpg", "description": clean(d["frames"][i], 400)}
@@ -248,10 +264,10 @@ def describe_scene(job_dir: Path, slots: SlotManager) -> dict:
         ],
         **{k: clean(d[k], 800) for k in ("setting", "people", "action")},
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
-        "burned_in_text": burned,
+        "burned_in_text": burned_in(d["overlay_text"]),
         "model": reply.model,
-        "warnings": warnings,
-        "timings": timings(t0, calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
+        "warnings": [],
+        "timings": timings(t0, reply.calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
     }
     write_json(out / "scene.json", result)
-    return result
+    return locate_burned_in(job_dir, slots) if locate else result

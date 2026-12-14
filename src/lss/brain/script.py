@@ -139,6 +139,12 @@ def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]
 # ---------- prompts ----------
 
 
+def write_tokens(clip_sec: float) -> int:
+    """Reply limit of the `write` step. Short clips take 350-600 tokens; now and then the model never stops, and then
+    the limit is what that costs."""
+    return min(1800, 800 + round(20 * clip_sec))
+
+
 def _material(scene: dict, speech_lines: list[str], context: str) -> str:
     frames = "\n".join(f"[{f['t']:.1f} s] {f.get('description') or ''}" for f in scene.get("frames") or [])
     burned = scene.get("burned_in_text") or {}
@@ -531,7 +537,7 @@ def write_script(
     reply = ask(
         slots, "text_llm", [system, user_message(prompt)],
         _write_schema(len(places), sfx_tags, plan["characters"]),
-        step="write", check=check, advise=advise, max_tokens=1800, temperature=0.6,
+        step="write", check=check, advise=advise, max_tokens=write_tokens(clip), temperature=0.6,
     )  # fmt: skip
     d = reply.data
     calls = calls + reply.calls

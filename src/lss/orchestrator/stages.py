@@ -25,8 +25,8 @@ from lss.orchestrator.runner import STAGES, JobContext, write_json
 from lss.slots.client import SlotError
 
 # fit records shortened lines with the tts model (and asks the text LLM, which stays resident).
-TASK_OF = {"asr": "asr", "highlight": "text_llm", "reframe": "reframe", "scene": "vlm", "subs": "text_llm",
-           "script": "text_llm", "tts": "tts", "fit": "tts"}  # fmt: skip
+TASK_OF = {"asr": "asr", "highlight": "text_llm", "reframe": "reframe", "scene": "vlm", "locate": "vlm",
+           "subs": "text_llm", "script": "text_llm", "tts": "tts", "fit": "tts"}  # fmt: skip
 DEFAULT_GPU = {"text_llm": "gpu1", "vlm": "gpu2", "asr": "gpu3", "reframe": "gpu3", "tts": "gpu3"}  # 3-GPU layout
 SHORT_SEC = 60.0  # a source this short is never cut, unless the request says mode "highlight"
 SERVICES = {"fetch": 8090, "asr": 8091, "reframe": 8092, "tts": 8093, "render": 8094}
@@ -49,6 +49,7 @@ class Libraries:
     highlight: Callable[..., dict] | None = None
     highlight_request: Callable[..., Any] | None = None
     scene: Callable[..., dict] | None = None
+    locate: Callable[..., dict] | None = None
     script: Callable[..., dict] | None = None
     shorten: Callable[..., str] | None = None
     captions: Callable[..., list[dict]] | None = None
@@ -62,6 +63,7 @@ class Libraries:
         "highlight": ("lss.brain", "select_highlight"),
         "highlight_request": ("lss.brain", "HighlightRequest"),
         "scene": ("lss.brain", "describe_scene"),
+        "locate": ("lss.brain", "locate_burned_in"),
         "script": ("lss.brain", "write_script"),
         "shorten": ("lss.brain", "shorten"),
         "captions": ("lss.brain", "narration_captions"),
@@ -153,6 +155,9 @@ class PipelineStages:
             langs = {t.get("language"), *(r.get("language") for r in t.get("language_runs") or [])}
             silent = not t or t.get("speechless")
             return ctx.request.captions.enabled and not silent and langs != {ctx.request.target_lang}
+        if name == "locate":
+            burned = read_json(ctx.dir / "scene" / "scene.json").get("burned_in_text") or {}
+            return bool(burned.get("present"))
         if name == "fit":
             return any(map(too_long, read_json(ctx.dir / "narration" / "narration.json").get("lines") or []))
         return True
@@ -232,7 +237,10 @@ class PipelineStages:
         return self.libs.use("highlight")(ctx.dir, self.slots, req)
 
     def _scene(self, ctx: JobContext) -> dict:
-        return self.libs.use("scene")(ctx.dir, self.slots)
+        return self.libs.use("scene")(ctx.dir, self.slots, locate=False)
+
+    def _locate(self, ctx: JobContext) -> dict:
+        return self.libs.use("locate")(ctx.dir, self.slots)
 
     def _subs(self, ctx: JobContext) -> dict:
         captions, lang = ctx.request.captions, ctx.request.target_lang
