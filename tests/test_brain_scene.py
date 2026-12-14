@@ -7,7 +7,7 @@ import pytest
 from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, describe_scene
 from lss.brain.llm import STR, ask, obj, open_slots
-from lss.brain.scene import burned_in, extract_frame, extract_frames, frame_times, shot_cuts
+from lss.brain.scene import burned_in, extract_frame, extract_frames, frame_times, located, shot_cuts
 from lss.cli import main
 from lss.config import Config, default_config_for
 from lss.gpus import parse_nvidia_smi_csv
@@ -118,7 +118,7 @@ def test_scene_from_the_reframed_clip(tmp_path):
     _video(job / "reframe/clip.mp4")
     (job / "scene").mkdir()
     (job / "scene/frame_9.jpg").write_bytes(b"old")
-    with fake_slots(vision=[_reply(4)]) as (slots, fake):
+    with fake_slots(vision=[_reply(4), *[{"blocks": []}] * 4]) as (slots, fake):
         r = describe_scene(job, slots)
     assert json.loads((job / "scene/scene.json").read_text()) == r
     assert [f["t"] for f in r["frames"]] == [1.125, 3.375, 5.625, 7.875] and r["frames"][1]["description"] == "frame 1"
@@ -133,7 +133,7 @@ def test_scene_from_the_reframed_clip(tmp_path):
 def test_scene_falls_back_to_the_source_segment(tmp_path):
     job = make_job(tmp_path, transcript([]), highlight__segments={"segments": [{"start": 3, "end": 9}]})
     _video(job / "src/video.mp4")
-    with fake_slots(vision=[_reply(3)]) as (slots, _):
+    with fake_slots(vision=[_reply(3), *[{"blocks": []}] * 3]) as (slots, _):
         assert [f["t"] for f in describe_scene(job, slots)["frames"]] == [1.0, 3.0, 5.0]
 
 
@@ -201,3 +201,56 @@ def test_cli_highlight(tmp_path, monkeypatch, capsys):
     assert main(["highlight", str(job)]) == 1
     with pytest.raises(SystemExit):
         main(["script", str(job), "--lang", "xx"])
+
+
+# --- where burned-in text is ------------------------------------------------------------------
+
+
+def _box(text, top, bottom):
+    return {"text": text, "bbox_2d": [100, top, 800, bottom]}
+
+
+def test_located_merges_a_text_over_the_frames():
+    title = [_box("POV: cat", top, top + 60) for top in (240, 250, 270)]
+    b = located([(1.5, [title[0], _box("hello", 640, 700)]), (4.5, [title[1]]), (7.5, [title[2], _box(" ", 1, 2)])])
+    assert b["region"] == "top" and b["text"] == "POV: cat / hello"
+    assert b["blocks"] == [
+        {"text": "POV: cat", "y": 0.28, "region": "top", "top": 0.25, "bottom": 0.31, "seen_at": [1.5, 4.5, 7.5]},
+        {"text": "hello", "y": 0.67, "region": "bottom", "top": 0.64, "bottom": 0.7, "seen_at": [1.5]},
+    ]
+    assert located([(1.5, [])])["present"] is False
+
+
+@needs_ffmpeg
+def test_scene_locates_text_frame_by_frame(tmp_path):
+    job = make_job(tmp_path, transcript([]))
+    _video(job / "reframe/clip.mp4")
+    boxes = [{"blocks": [_box("POV: cat", 250, 310)]}] * 2 + [{"blocks": []}] * 2
+    with fake_slots(vision=[_reply(4), *boxes]) as (slots, fake):
+        r = describe_scene(job, slots)
+    (b,) = r["burned_in_text"]["blocks"]
+    assert (b["top"], b["bottom"], b["seen_at"]) == (0.25, 0.31, [1.125, 3.375])  # not the 0.75 of the first reply
+    assert [c["step"] for c in r["timings"]["llm"]] == ["scene"] + ["locate_text"] * 4 and r["warnings"] == []
+    images = [
+        sum(p["type"] == "image_url" for p in c["messages"][-1]["content"]) for c in fake.calls("/v1/chat/completions")
+    ]
+    assert images == [4, 1, 1, 1, 1]
+
+
+@needs_ffmpeg
+def test_scene_keeps_the_estimate_when_text_cannot_be_located(tmp_path):
+    job = make_job(tmp_path, transcript([]))
+    _video(job / "reframe/clip.mp4")
+    with fake_slots(vision=[_reply(4), "{oops", "{oops"]) as (slots, _):
+        r = describe_scene(job, slots)
+    assert r["burned_in_text"]["blocks"] == [{"text": "POV: cat", "y": 0.75, "region": "bottom"}]
+    assert "estimates" in r["warnings"][0]
+
+
+@needs_ffmpeg
+def test_scene_without_burned_in_text_asks_once(tmp_path):
+    job = make_job(tmp_path, transcript([]))
+    _video(job / "reframe/clip.mp4")
+    with fake_slots(vision=[_reply(4, overlay_text=[])]) as (slots, fake):
+        describe_scene(job, slots)
+    assert len(fake.calls("/v1/chat/completions")) == 1

@@ -169,3 +169,42 @@ def test_mixed_language_without_vad_pause_is_split_at_the_switch():
     assert runs[0][2] == pytest.approx(15.15) and runs[1][1] == pytest.approx(15.15)
     assert [c["language"] for c in model.transcribe_calls] == ["en", "ja"]
     assert model.transcribe_calls[0]["n"] == int(15.15 * SR)
+
+
+class OneReply(LangModel):
+    def __init__(self, *words):
+        super().__init__()
+        self.words = [W(*w) for w in words]
+
+    def transcribe(self, audio, **kw):
+        return iter([S(self.words)]), None
+
+
+SPOKEN = [(0.0, 0.4, " For", 0.7), (0.4, 0.8, " ages.", 0.99)]
+
+
+def run(*words):
+    return transcribe_audio(audio((20, 1.0)), load_model=lambda: OneReply(*words), vad=lambda a: [(0, 20)])
+
+
+def test_text_written_for_noise_is_dropped():
+    """Real case: cat sounds after the last sentence, once as a made-up question, once as dots."""
+    noise = [(0.8, 1.3, " How", 0.001), (1.3, 1.5, " are", 0.1), (1.5, 2.9, " you", 0.89), (2.9, 7.2, " guys?", 0.03)]
+    dots = [(0.8, 1.9, " ...", 0.01), (2.4, 3.1, " ...", 0.6), (3.1, 4.7, " ...", 0.96)]
+    for extra in (noise, dots):
+        out = run(*SPOKEN, *extra)
+        assert [s["text"] for s in out["sentences"]] == ["For ages."] == [c["text"] for c in out["cues"]]
+        assert len(out["words"]) == 2 and not out["speechless"]
+        assert any("dropped" in w for w in out["warnings"])
+    out = run(*SPOKEN, (0.8, 1.2, " Really", 0.2), (1.2, 1.5, " quiet.", 0.5))  # unsure, but speech
+    assert len(out["sentences"]) == 2
+
+
+def test_nothing_but_noise_is_speechless():
+    out = run((0.0, 4.0, " ...", 0.9))
+    assert out["speechless"] and out["language"] is None and out["sentences"] == out["cues"] == out["words"] == []
+
+
+def test_a_word_stretched_over_silence_ends_early():
+    out = run(SPOKEN[0], (0.4, 6.0, " ages.", 0.99))
+    assert out["cues"][0]["end"] == 1.9

@@ -120,3 +120,8 @@ def test_build_cues_invariants(lang):
         assert 0 <= c["start"] < c["end"] <= 7.0
         assert c["source_text"]
     assert all(a["end"] <= b["start"] for a, b in pairwise(cues))
+
+
+def test_sound_without_words_is_no_unit():
+    cues = [{"start": 0, "end": 1, "text": "Hi."}, {"start": 1, "end": 3, "text": "..."}]
+    assert [u.text for u in units_in_clip({"language": "en", "cues": cues}, 0, 5)] == ["Hi."]

@@ -7,6 +7,7 @@ the plain concatenation of word strings.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from itertools import pairwise
 
@@ -14,6 +15,8 @@ FINAL_MARKS = set(".?!。？！…‽؟۔।॥")
 CLAUSE_MARKS = set(",、，;；:：،؛")
 WIDE_LANGS = {"ja", "zh", "yue", "ko"}  # full-width glyphs: shorter lines
 NO_SPACE_LANGS = {"ja", "zh", "yue", "th", "lo", "my", "km"}
+MAX_WORD_SEC = 1.5  # Whisper stretches the last word before a pause or a noise over all of it
+MIN_LOGPROB = -1.5  # mean word log-probability of a sentence: 196 spoken ones in 16 languages >= -1.0, cat sounds -3.8
 CLOSING = "\"'”’)]）」』"
 
 
@@ -24,6 +27,19 @@ def _text(words: Sequence[dict], i: int, j: int) -> str:
 def _ends_with(word: str, marks: set[str]) -> bool:
     s = word.strip().rstrip(CLOSING)
     return bool(s) and s[-1] in marks
+
+
+def cap_words(words: Sequence[dict]) -> list[dict]:
+    """Words no longer than MAX_WORD_SEC, so a cue ends when the speech ends."""
+    return [{**w, "end": round(min(w["end"], w["start"] + MAX_WORD_SEC), 3)} for w in words]
+
+
+def unlikely(words: Sequence[dict]) -> str | None:
+    """Why a sentence is probably not speech (Whisper writes text for animal sounds, music and noise), or None."""
+    if not any(c.isalnum() for w in words for c in w["word"]):
+        return "no words"
+    logprob = sum(math.log(max(w.get("probability", 1.0), 1e-4)) for w in words) / len(words)
+    return f"confidence {math.exp(logprob):.2f}" if logprob < MIN_LOGPROB else None
 
 
 def build_sentences(

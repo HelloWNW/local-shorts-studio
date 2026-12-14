@@ -8,7 +8,8 @@ import pytest
 
 from lss import cli
 from lss.subs import SubsError, make_subs, run_subs
-from lss.subs.ass import Layout, ass_escape, ass_time, build_ass, burned_in_zones, choose_y, color_words, highlight
+from lss.subs.ass import Box, Layout, ass_escape, ass_time, build_ass, choose_y, color_words, highlight
+from lss.subs.burned import burned_in_zones, same_text, split_repeated
 
 CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
 
@@ -43,25 +44,108 @@ def test_layout_maps_clip_to_canvas():
     assert BANDS.y(0.5) == 250 + 1580 / 2
 
 
-def test_burned_in_zones():
+def test_burned_in_zones_from_estimates():
     assert burned_in_zones(None, BANDS) == []
     assert burned_in_zones({"burned_in_text": {"present": False, "region": "top"}}, BANDS) == []
-    (a, b) = burned_in_zones(scene(region="bottom"), Layout())[0]
-    assert a > 1152 and b < 1920
+    start, end, (a, b) = burned_in_zones(scene(region="bottom"), Layout())[0]
+    assert (start, end) == (0, float("inf")) and a > 1152 and b < 1920
     zones = burned_in_zones(scene(region="top", blocks=[{"y": 0.27}, {"y": 0.67}]), Layout())
-    assert [round(a) for a, b in zones] == [round(y * 1920 - 0.055 * 1920) for y in (0.27, 0.67)]
+    assert [round(a) for _, _, (a, b) in zones] == [round(y * 1920 - 0.055 * 1920) for y in (0.27, 0.67)]
+
+
+def block(text, top, bottom, *seen_at):
+    return {"text": text, "y": (top + bottom) / 2, "top": top, "bottom": bottom, "seen_at": list(seen_at)}
+
+
+TIMES = [1.5, 4.5, 7.5, 10.5, 13.5, 16.5]
+REEL = {  # a title all the time, a caption track, two short notes
+    **scene(
+        region="top",
+        blocks=[
+            block("POV: making friends", 0.25, 0.32, *TIMES),
+            block("hey guys, do you have room for one more?", 0.64, 0.70, 1.5),
+            block("*old man sound*", 0.48, 0.55, 4.5),
+            block("they'll be talking", 0.66, 0.71, 10.5),
+            block("*noises of pure adoration*", 0.33, 0.40, 16.5),
+        ],
+    ),
+    "frames": [{"t": t} for t in TIMES],
+}
+
+
+def test_zones_have_the_time_a_block_can_be_on_screen():
+    inf = float("inf")
+    zones = burned_in_zones(REEL, Layout())
+    assert [(a, b) for a, b, _ in zones] == [(0, inf), (13.5, inf), (1.5, 7.5), (0, 13.5)]  # two captions, one track
+    top, bottom = zones[3][2]
+    assert top < 0.64 * 1920 and bottom > 0.71 * 1920
+
+
+def covered(y, height, at, zones):
+    return any(a <= at < b and min(y + height / 2, z[1]) > max(y - height / 2, z[0]) for a, b, z in zones)
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "height", "voice"),
+    [("ja", "どこから来たの？", 188, 120), ("en", "So where are you from?", 162, 105)],
+)
+def test_texts_stay_clear_of_located_blocks_and_in_one_place(lang, text, height, voice):
+    cues = [{"start": t, "end": t + 1, "text": text, "speaker": "A"} for t in (0.2, 4.8, 9.8)]
+    captions = [{"start": t, "end": t + 1, "text": "voice", "kind": "narration"} for t in (0.2, 3, 4.5, 9, 14)]
+    zones = burned_in_zones(REEL, BANDS)
+    ass = build_ass(cues, lang, 17, layout=BANDS, zones=zones, captions=captions)
+    dialogue, narration = events(ass, "Dialogue"), events(ass, "Narration")
+    for c, (y, _) in zip(cues, dialogue, strict=True):
+        assert not covered(y, height, c["start"] + 0.5, zones)
+    for c, (y, _) in zip(captions, narration, strict=True):
+        assert not covered(y, voice, c["start"] + 0.5, zones)
+    assert len({y for y, _ in dialogue}) == 1
+    assert len({y for y, _ in narration}) == 1
 
 
 def test_choose_y():
-    assert choose_y(1300, 200, [], [], BANDS) == 1300
-    y = choose_y(1300, 200, [(1280, 1440)], [], BANDS)
-    assert y + 100 <= 1280
-    assert choose_y(1300, 200, [], [(1200, 1400)], BANDS) <= 1100
-    assert choose_y(0, 200, [], [], BANDS) - 100 >= 250  # never on the title band
-    assert choose_y(1900, 200, [], [], BANDS) + 100 <= 1540  # nor under the app's own UI
+    def choose(want, burned=(), taken=(), height=200):
+        as_zones = [[(0, 9, z) for z in zones] for zones in (burned, taken)]
+        return choose_y(want, [Box(1, 2, height)], *as_zones, BANDS)
+
+    assert choose(1300) == 1300
+    assert choose(1300, burned=[(1280, 1440)]) + 100 <= 1280
+    assert choose(1300, taken=[(1200, 1400)]) <= 1100
+    assert choose(0) - 100 >= 250  # never on the title band
+    assert choose(1900) + 100 <= 1540  # nor under the app's own UI
     # No free place: rather cover burned-in text than our own.
-    y = choose_y(1300, 200, [(0, 1920)], [(1000, 1540)], BANDS)
-    assert y + 100 <= 1000
+    assert choose(1300, burned=[(0, 1920)], taken=[(1000, 1540)]) + 100 <= 1000
+    assert choose_y(1300, [Box(1, 2, 200)], [(2, 9, (1200, 1400))], [], BANDS) == 1300  # not on screen yet
+
+
+def test_same_text():
+    assert same_text("Hey guys,\ndo you have room for one more?", "hey guys, do you have room for 1 more")
+    assert same_text("They'll be talking about this for ages.", "they’ll be talking")  # shown word by word
+    assert same_text("猫と一緒に開封してみた", "猫と一緒に開封")
+    assert not same_text("ねぇ、あと一人入れる？", "hey guys, do you have room for one more?")
+    assert not same_text("So where are you guys from?", "hey guys, do you have room for one more?")
+    assert not same_text("We were making new friends over there", "POV: making friends in Türkiye")
+    assert not same_text("...", "...")
+
+
+def cue(start, end, text):
+    return {"start": start, "end": end, "text": text}
+
+
+def test_repeated_subtitles_are_not_shown():
+    room = cue(0, 1.7, "Hey guys, do you have room for one more?")
+    where = cue(4.8, 5.8, "So where are you guys from?")
+    ages = cue(9.8, 11.2, "They'll be talking about this for ages.")
+    # Every subtitle that was on screen in a sampled frame is in the picture: the video captions its own speech.
+    assert split_repeated([room, where, ages], REEL) == ([], [room, where, ages])
+    # One that is not: only the real repeats go.
+    other = cue(13, 14, "Something the captions leave out")
+    assert split_repeated([room, where, ages, other], REEL) == ([where, other], [room, ages])
+    # Same words at another time are not in the picture then; a translation never matches.
+    assert split_repeated([cue(6, 7, room["text"])], REEL)[1] == []
+    translated = [cue(0, 1.7, "ねぇ、あと一人入れる？"), cue(9.8, 11.2, "これ、ずっと話題になるね")]
+    assert split_repeated(translated, REEL) == (translated, [])
+    assert split_repeated([room], None) == ([room], [])
 
 
 @pytest.mark.parametrize("region", [None, "top", "middle", "bottom"])
@@ -71,7 +155,7 @@ def test_texts_avoid_burned_in_text_and_each_other(region):
     ass = build_ass(CUES, "ja", 5, layout=BANDS, zones=zones, captions=captions)
     (sub, _), (inner, text) = events(ass, "Dialogue")[0], events(ass, "InnerVoice")[0]
     assert abs(sub - inner) >= 170
-    assert all(y < a or y > b for y in (sub, inner) for a, b in zones)
+    assert all(y < a or y > b for y in (sub, inner) for _, _, (a, b) in zones)
     assert "猫:" in text and "\\N*よいしょ*" in text
 
 

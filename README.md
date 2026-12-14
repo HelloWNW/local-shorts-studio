@@ -655,7 +655,9 @@ Built as the `reframe` service ([services/reframe/README.md](services/reframe/RE
   - If the source is already in the target language, skip translation. Only re-segment the subtitles and optionally clean them up.
   - A glossary file keeps names and recurring terms consistent.
 - **Line rules per language** (`src/lss/subs/lines.py`): ja = 16 characters per line, breaks after particles or punctuation, kinsoku; en = 32 per line, breaks at spaces. Both: 2 lines, 0.8–6 s on screen. A new language needs a rule and a font entry.
-- **Burned-in source subtitles:** detect them with a quick OCR or vision check and place our text clear of it.
+- **Burned-in source text:** the vision model locates it in every sampled frame (§7.8), and render places our text where none is shown at that moment. Each kind of text (dialogue, voice-over, ...) keeps one place for the clip where possible.
+- **Repeated subtitles:** a subtitle that the picture already shows in the same language is left out. When every subtitle that could be compared with a sampled frame is a repeat (at least two), the video captions its own speech and all of them are left out. `render.json` lists them in `repeated_subtitles`.
+- **No subtitles for sounds:** text that is only punctuation, sound notes or fillers is dropped. ASR also drops sentences with very low word confidence (text invented for animal sounds or noise), and no word lasts longer than 1.5 s.
 - **Fonts:** Noto Sans CJK JP (ja) and Noto Sans (en) in the render image. libass silently substitutes missing fonts, so `render.json` lists the fonts really used.
 
 ### 7.8 Narration
@@ -663,7 +665,7 @@ Built as the `reframe` service ([services/reframe/README.md](services/reframe/RE
 The voice is a **commentator** (reaction, opinion, the twist viewers point out in the comments), not a neutral description. Original speech is never dubbed, only subtitled. The code is in `src/lss/brain/`; the output language is `target_lang` (`ja` or `en` now; one entry in `lang.py` per language).
 
 1. Sample **3–12 low-res frames**: about one per 2.5 s, evenly inside each shot, and at least one for every shot. Cuts come from the reframe stage's shot detector if it ran (landscape sources), else from ffmpeg's scene score.
-2. Vision model → `scene/scene.json`, in English: what happens in each frame, setting, people, action, objects, and **burned-in text** (position of every text block, plus the main `region`: `top`, `middle` or `bottom`). CLI: `lss scene <job_dir>`.
+2. Vision model → `scene/scene.json`, in English: what happens in each frame, setting, people, action, objects, and **burned-in text** (`top`, `bottom` and the frame times of every text block, plus the main `region`: `top`, `middle` or `bottom`). If there is any, the model is asked once more per frame, because positions are only reliable with one image per request. CLI: `lss scene <job_dir>`.
 3. Text LLM → `narration/script.json` in the target language, from subtitles + metadata + comments + scene description. CLI: `lss script <job_dir> --lang ja|en`. Two calls, three if somebody speaks:
    - **Plan:** the angle (setup, twist, punchline) and whether the speech or the event carries the video.
    - **Dialogue:** who says each line, and a localized version of it for the on-screen dialogue. If this fails, the plain translation from §7.7 is used.

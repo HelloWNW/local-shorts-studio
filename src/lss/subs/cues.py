@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from lss.subs.lines import LineRules, clean_text, has_words, split_text, unwrap
+from lss.subs.lines import LineRules, clean_text, is_spoken, split_text, unwrap
 
 MAX_UNIT_SEC = 12.0  # a longer sentence is translated in pieces, cut at ASR cue boundaries
 MIN_OVERLAP_SEC = 0.3  # a cue without word times must overlap the clip by this much
@@ -74,14 +74,14 @@ def units_in_clip(transcript: dict, clip_start: float, clip_end: float) -> list[
                     if clip_start <= (w["start"] + w["end"]) / 2 < clip_end
                 ]
                 text = clean_text("".join(w["word"] for w in inside))
-                if has_words(text):  # speech recognition writes "..." for sounds that are not words
+                if is_spoken(text):
                     lang = s.get("language") or default_lang
                     units.append(Unit(inside[0]["start"], inside[-1]["end"], text, lang, inside))
         return units
     for c in cues:
         start, end = max(c["start"], clip_start), min(c["end"], clip_end)
         text = clean_text(c["text"])
-        if has_words(text) and end - start >= min(MIN_OVERLAP_SEC, c["end"] - c["start"]):
+        if is_spoken(text) and end - start >= min(MIN_OVERLAP_SEC, c["end"] - c["start"]):
             units.append(Unit(start - clip_start, end - clip_start, text, default_lang))
     return units
 

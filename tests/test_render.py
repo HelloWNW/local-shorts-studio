@@ -317,6 +317,28 @@ def test_render_prefers_the_script_dialogue(tmp_path, monkeypatch):
     assert seen["characters"] == ["cat", "man"] and seen["keywords"] == ["line"]
 
 
+@needs_ffmpeg
+def test_render_hides_repeated_and_wordless_subtitles(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    seen = {}
+
+    def spy(cues, *args, **kw):
+        seen.update(cues=[c["text"] for c in cues])
+        return build_ass(cues, *args, **kw)
+
+    monkeypatch.setattr("lss.render.stage.build_ass", spy)
+    d = make_job(tmp_path)
+    lines = [(0.2, 0.9, "Look at that cat"), (1, 1.8, "..."), (2, 2.8, "It sleeps all day")]
+    dialogue = [{"start": a, "end": b, "text": t, "speaker": None} for a, b, t in lines]
+    (d / "narration/script.json").write_text(json.dumps({"lang": "en", "dialogue": dialogue}))
+    block = {"text": "look at that cat", "y": 0.7, "region": "bottom", "top": 0.68, "bottom": 0.72, "seen_at": [0.5]}
+    scene = {"frames": [{"t": 0.5}], "burned_in_text": {"present": True, "region": "bottom", "blocks": [block]}}
+    (d / "scene/scene.json").write_text(json.dumps(scene))
+    assert run_render(d)["repeated_subtitles"] == ["Look at that cat"]
+    assert seen["cues"] == ["It sleeps all day"]
+
+
 def test_render_without_a_gpu_is_retryable(tmp_path, monkeypatch):
     def no_gpu(*a, **k):
         raise encoder.GpuUnavailable("no GPU for NVENC")

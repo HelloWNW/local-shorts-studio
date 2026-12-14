@@ -1,0 +1,104 @@
+"""Text that is already in the picture (scene.json `burned_in_text`): where it is, and which subtitles repeat it."""
+
+from __future__ import annotations
+
+import math
+import unicodedata
+from collections.abc import Mapping, Sequence
+from difflib import SequenceMatcher
+
+from lss.subs.ass import Layout, TimedZone, Zone
+
+REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
+BOX_ABOVE, BOX_BELOW = 0.015, 0.03  # room around a located block; the boxes are up to 0.03 too high
+# Without a box there is only an estimated centre (seen up to 0.12 too high), so the zone reaches further down.
+BLOCK_ABOVE, BLOCK_BELOW = 0.055, 0.12
+SAME_TEXT = 0.8  # similarity of a subtitle and a burned-in caption that say the same
+MIN_SHARED = 4  # letters: a caption shown word by word is recognised from a part this long
+MIN_SHARE = 0.25  # of the subtitle
+NEAR_SEC = 0.5
+
+
+def _info(scene: Mapping | None) -> Mapping:
+    info = (scene or {}).get("burned_in_text") or {}
+    return info if info.get("present") else {}
+
+
+def _shown(seen_at: Sequence[float], frame_times: Sequence[float]) -> tuple[float, float]:
+    """Longest time a block can have been on screen: up to the neighbouring frames that do not show it."""
+    if not seen_at or not frame_times:
+        return 0.0, math.inf
+    first, last = min(seen_at), max(seen_at)
+    return max((t for t in frame_times if t < first), default=0.0), min(
+        (t for t in frame_times if t > last), default=math.inf
+    )
+
+
+def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
+    """Canvas y ranges with burned-in text and when they are in use. Blocks at the same height are one caption track:
+    its place stays taken from the first to the last of them, because captions between sampled frames are not seen."""
+    info = _info(scene)
+    frames = [float(f["t"]) for f in (scene or {}).get("frames") or [] if f.get("t") is not None]
+    tracks: list[list] = []  # [start, end, top, bottom, reached top, reached bottom]
+    for b in sorted(info.get("blocks") or [], key=lambda b: b.get("y") or 0.0):
+        if b.get("top") is not None and b.get("bottom") is not None:
+            top, bottom = float(b["top"]), float(b["bottom"])
+            zone = (top - BOX_ABOVE, bottom + BOX_BELOW)
+        elif b.get("y") is not None:
+            top = bottom = float(b["y"])
+            zone = (top - BLOCK_ABOVE, bottom + BLOCK_BELOW)
+        else:
+            continue
+        start, end = _shown(b.get("seen_at") or [], frames)
+        last = tracks[-1] if tracks else None
+        if last and (top + bottom) / 2 <= last[3]:
+            last[:] = [min(last[0], start), max(last[1], end), min(last[2], top), max(last[3], bottom),
+                       min(last[4], zone[0]), max(last[5], zone[1])]  # fmt: skip
+        else:
+            tracks.append([start, end, top, bottom, *zone])
+    if not tracks and info.get("region") in REGION_ZONES:
+        tracks = [[0.0, math.inf, 0.0, 0.0, *REGION_ZONES[info["region"]]]]
+    return [(t[0], t[1], (layout.y(t[4]), layout.y(t[5]))) for t in tracks]
+
+
+def _letters(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def same_text(subtitle: str, caption: str) -> bool:
+    """Whether a burned-in caption says what the subtitle says: all of it, or a part (captions shown word by word)."""
+    a, b = _letters(subtitle), _letters(caption)
+    if not a or not b:
+        return False
+    match = SequenceMatcher(None, a, b, autojunk=False)
+    if match.ratio() >= SAME_TEXT:
+        return True
+    shared = match.find_longest_match().size
+    return shared >= max(MIN_SHARED, MIN_SHARE * len(a)) and shared >= SAME_TEXT * min(len(a), len(b))
+
+
+def split_repeated(cues: Sequence[Mapping], scene: Mapping | None) -> tuple[list[dict], list[dict]]:
+    """(subtitles to show, subtitles the picture already shows in the same language).
+
+    Frames are sampled, so most captions are never seen. When at least two subtitles could be compared with a frame and
+    every one of them was there, the video has captions for its speech and all subtitles are repeats.
+    """
+    blocks = [b for b in _info(scene).get("blocks") or [] if b.get("text")]
+    frames = [float(f["t"]) for f in (scene or {}).get("frames") or [] if f.get("t") is not None]
+
+    def repeated(c: Mapping) -> bool:
+        lo, hi = c["start"] - NEAR_SEC, c["end"] + NEAR_SEC
+        return any(
+            (not b.get("seen_at") or any(lo <= t <= hi for t in b["seen_at"])) and same_text(c["text"], b["text"])
+            for b in blocks
+        )
+
+    found = [repeated(c) for c in cues]
+    compared = [hit for c, hit in zip(cues, found, strict=True) if any(c["start"] <= t <= c["end"] for t in frames)]
+    if len(compared) >= 2 and all(compared):
+        found = [True] * len(cues)
+    show: list[dict] = []
+    hide: list[dict] = []
+    for c, hit in zip(cues, found, strict=True):
+        (hide if hit else show).append(dict(c))
+    return show, hide

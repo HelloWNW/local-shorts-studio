@@ -2,7 +2,7 @@
 
 import pytest
 
-from lss.subs.lines import NO_LINE_END, NO_LINE_START, RULES, clean_text, rules_for, split_text
+from lss.subs.lines import NO_LINE_END, NO_LINE_START, RULES, clean_text, is_spoken, rules_for, split_text
 
 JA = [
     "ねえ君たち、もう一人座れる場所ある？そこでいいよ。ところで、どこから来たの？",
@@ -92,3 +92,23 @@ def test_short_empty_and_dirty_text():
 def test_unknown_language():
     with pytest.raises(ValueError, match="'xx'"):
         rules_for("xx")
+
+
+def test_text_that_says_nothing_is_not_spoken():
+    for text in (
+        "",
+        "...",
+        "…",
+        "？！",
+        "♪",
+        "♪ la la ♪",
+        "[music]",
+        "(purring)",
+        "*meow*",
+        "Uh,",
+        "um... hmm",
+        "えーと、",
+    ):
+        assert not is_spoken(text), text
+    for text in ("No.", "うん", "はい。", "Uh, just right there.", "42", "नमस्ते", "(sighs) fine"):
+        assert is_spoken(text), text

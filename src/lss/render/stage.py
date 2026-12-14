@@ -12,8 +12,9 @@ from lss.config import Config
 from lss.render import encoder as enc
 from lss.render import ffmpeg as ff
 from lss.render.audio import load_sfx, pick_sfx, schedule_voice
-from lss.subs.ass import Layout, build_ass, burned_in_zones
-from lss.subs.lines import clean_text, rules_for, split_text
+from lss.subs.ass import Layout, build_ass
+from lss.subs.burned import burned_in_zones, split_repeated
+from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
 from lss.subs.stage import SubsError, read_json, write_atomic
 
 TITLE_BAND, BOTTOM_BAND = 250, 90  # px; the 9:16 clip loses 18% of its height to them
@@ -118,7 +119,9 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     warnings += sfx_warnings
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one.
-    speech = split_texts(script.get("dialogue") or [], caption_lang, total) or subs.get("cues") or []
+    dialogue = script.get("dialogue") or []
+    shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], scene)
+    speech = split_texts(shown, caption_lang, total) if dialogue else shown
     ass = build_ass(
         speech if options.get("enabled", True) else [],
         lang,
@@ -223,6 +226,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             {"i": v.i, "start": round(v.start, 3), "end": round(v.end, 3), "tempo": round(v.tempo, 4)} for v in voices
         ],
         "sfx": [{"tag": e.tag, "time_sec": round(e.time, 3)} for e in effects],
+        "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
         "warnings": warnings,
         "timings": timings,
     }
