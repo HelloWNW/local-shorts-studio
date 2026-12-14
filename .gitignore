@@ -38,3 +38,4 @@ results.jsonl
 
 # Model files (bind-mounted into the llm-<slot> containers)
 /models/
+icons-override/

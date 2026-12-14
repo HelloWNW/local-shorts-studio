@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Monitor · Local Shorts Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="monitor.css">
+<script type="module" src="monitor.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>Shorts Studio</h1>
+  <nav aria-label="Pages">
+    <a href="./" aria-current="page">Monitor</a>
+    <a href="/" id="session-link">Session login</a>
+  </nav>
+  <p id="fresh" class="fresh" role="status"></p>
+  <button id="theme" type="button" class="quiet">Theme: auto</button>
+</header>
+
+<p id="lost" class="lost" role="alert" hidden></p>
+<p id="errors" class="lost soft" role="status" hidden></p>
+
+<main>
+  <section class="videos" aria-labelledby="h-videos">
+    <div class="head">
+      <h2 id="h-videos">Videos</h2>
+      <div id="filters" class="seg" role="group" aria-label="Show videos"></div>
+    </div>
+    <div id="jobs"></div>
+    <p id="empty" class="empty" hidden></p>
+  </section>
+
+  <section class="machine" aria-labelledby="h-machine">
+    <div class="head"><h2 id="h-machine">GPUs and server</h2></div>
+    <p class="sub help"><b>Busy</b> is how much of the last moment the GPU was computing. <b>Memory</b> stays full while a model is loaded, also when it waits.</p>
+    <div id="gpus"></div>
+    <div id="host" class="panel host"></div>
+  </section>
+
+  <section class="timeline" aria-labelledby="h-timeline">
+    <div class="head">
+      <h2 id="h-timeline">Timeline</h2>
+      <div id="windows" class="seg" role="group" aria-label="Time range"></div>
+    </div>
+    <div class="panel">
+      <div id="legend" class="legend"></div>
+      <div id="lanes"></div>
+      <div id="axis" class="axis" aria-hidden="true"></div>
+      <p id="readout" class="readout" aria-live="polite"></p>
+    </div>
+  </section>
+</main>
+</body>
+</html>

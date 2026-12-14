@@ -97,6 +97,7 @@ flowchart LR
 | `render` | GPU 2 (NVENC, about 0.6 GB) | in repo |
 | `tts` | GPU 3, else the next GPU with enough free VRAM | in repo |
 | `orchestrator` | none | in repo |
+| `monitor` | none (reads `nvidia-smi` only) | in repo, [docs/monitor.md](docs/monitor.md) |
 | `mcp-gateway`, `translate`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
