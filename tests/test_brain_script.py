@@ -7,7 +7,16 @@ from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, narration_captions, shorten, write_script
 from lss.brain.job import load_transcript
 from lss.brain.lang import caption_chunks, foreign_bits, plain, units, wrong_language
-from lss.brain.script import SFX_TAGS, gaps_between, speech_in_clip, tidy_captions, tidy_sfx, voice_level, voice_slots
+from lss.brain.script import (
+    SFX_TAGS,
+    SYSTEM,
+    gaps_between,
+    speech_in_clip,
+    tidy_captions,
+    tidy_sfx,
+    voice_level,
+    voice_slots,
+)
 from lss.config import Narration
 from lss.render.stage import split_texts
 from lss.subs.ass import KINDS, build_ass
@@ -48,6 +57,7 @@ def _written(lines, **extra):
         "keywords": ["飼い主", "飼い主", "犬"],
         "title": "バカなのは飼い主でした",
         "description": "猫は悪くない。",
+        "hashtags": ["#猫", "cat life", "猫", "🐱"],
         **extra,
     }
 
@@ -421,3 +431,41 @@ def test_render_can_lay_out_the_script(tmp_path):
     for style in ("Title1", "Title2", "Dialogue", "Narration", "InnerVoice"):
         assert f",{style}," in ass
     assert "猫:" in ass  # the speaker label above the dialogue
+
+
+# --- the class of the job ---------------------------------------------------------------------
+
+
+def _systems(fake):
+    return [b["messages"][0]["content"] for b in fake.calls("/v1/chat/completions")]
+
+
+def _class_copy(**edit):
+    return {"classify__class_snapshot": {"id": "dogs", "effective": edit}}
+
+
+def test_hashtags_are_single_words_without_duplicates(tmp_path):
+    with fake_slots([PLAN, _written(FULL_JA)]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert r["hashtags"] == ["猫", "catlife"]
+    assert all(s == SYSTEM for s in _systems(fake))  # no class: our own prompts, nothing else
+
+
+def test_class_prompts_and_sounds_reach_the_model(tmp_path):
+    prompts = {"persona": "A dry old sailor.", "script": "Short words.", "metadata": "Start with a dog emoji."}
+    copy = _class_copy(prompts=prompts, sound={"sfx_tags": ["ding", "pop"], "sfx_max": 1})
+    written = _written(FULL_JA, sfx=[{"time_sec": 3, "tag": "ding"}])
+    with fake_slots([PLAN, written]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path, **copy), slots, "ja")
+    plan, write = _systems(fake)
+    assert plan.startswith(SYSTEM) and "A dry old sailor.\nShort words." in plan and "emoji." not in plan[len(SYSTEM) :]
+    assert write.startswith(SYSTEM) and write.endswith("Short words.\nStart with a dog emoji.")
+    schema = json.dumps(fake.calls("/v1/chat/completions")[1]["response_format"])
+    assert '"enum": ["ding", "pop"]' in schema and "boing" not in schema
+    assert "1 to 1 sound effects" in fake.prompts()[1] and r["sfx"] == [{"time_sec": 3.0, "tag": "ding"}]
+
+
+def test_shorten_keeps_the_persona():
+    with fake_slots([{"text": "猫が"}]) as (slots, fake):
+        shorten(slots, "猫がとてもバカだ", 1.0, "ja", persona="A dry old sailor.")
+    assert _systems(fake)[0].endswith("A dry old sailor.")

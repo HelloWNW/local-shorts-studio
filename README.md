@@ -233,6 +233,8 @@ Input: URL (YouTube, YouTube Shorts, TikTok, Instagram Reels, X) + options
   │                   GPU + disk + upload-quota admission
   ├─ 3. download      capped resolution / file size                         yt-dlp
   ├─ 4. asr           language detection, SRT, word timestamps              faster-whisper
+  │     classify      which class (edit preset) the video belongs to;        local vision model
+  │                   none: the job is held (docs/classes.md)
   ├─ 5. highlight     choose segments (skipped for short sources)           local text LLM
   ├─ 6. cut/reframe   trim; landscape → 9:16 with face tracking             OpenShorts TRACK (MediaPipe)
   ├─ 7. translate     any language → Japanese, re-segmented                 local text LLM

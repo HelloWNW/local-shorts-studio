@@ -38,6 +38,7 @@ from lss.brain.lang import (
     wrong_language,
 )
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings, traced_script
+from lss.classes.model import SFX_TAGS, job_edit, style_note
 from lss.config import Narration
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
@@ -46,8 +47,8 @@ from lss.subs.lines import has_words
 Level = Literal["none", "minimal", "full"]
 Span = tuple[float, float]
 
-SFX_TAGS = ("pop", "whoosh", "ding", "boing", "record-scratch", "laugh-short")
-MAX_SFX, SFX_GAP_SEC = 4, 3.0  # README §7.9
+MAX_SFX, SFX_GAP_SEC = 4, 3.0  # README §7.9; a class can set another maximum
+MAX_HASHTAGS = 8
 MAX_HOLD_SEC = 3.0  # the last frame may be held this long for a closing remark
 SPEECH_PAD_SEC = 0.2  # distance kept from the original speech
 MIN_SLOT_SEC, SLOT_SEC, SLOT_GAP_SEC = 1.5, 4.0, 0.15
@@ -200,7 +201,9 @@ For every line return:
 {task}"""
 
 
-def _write_prompt(material: str, plan: dict, slots: list[Span], clip: float, code: str, per_sec: float, level: str):
+def _write_prompt(
+    material: str, plan: dict, slots: list[Span], clip: float, code: str, per_sec: float, level: str, n_sfx: int
+) -> str:
     lang = language(code)
     if slots:
         rows = "\n".join(
@@ -220,6 +223,7 @@ def _write_prompt(material: str, plan: dict, slots: list[Span], clip: float, cod
   kind: intro (hook), comment (reaction), critique (opinion or verdict), outro (closing remark)."""
     else:
         voice = "- lines: empty list (this short has no voice-over)."
+    effects = f"sound effects at the exact moment something happens (time_sec between 0 and {clip:.1f})."
     extra = "2 to 3" if level == "full" else f"{max(2, min(8, round(clip / 3)))} at most"
     return f"""Write the commentary for this {clip:.1f} s short, in {lang.name}: {lang.style}.
 Never translate word for word from English; write what a native {lang.name} creator would say.
@@ -241,13 +245,14 @@ Return:
   text must not repeat the label),
   emphasis (one or two words at the punch moment), reaction (a viewer-style remark; may paraphrase a comment).
   speaker: one of {", ".join(plan["characters"]) or "none"}; empty string for emphasis and reaction.
-- sfx: 2 to {MAX_SFX} sound effects at the exact moment something happens (time_sec between 0 and {clip:.1f}).
+- sfx: {min(2, n_sfx)} to {n_sfx} {effects}
 - keywords: 2 to 6 words copied exactly from the hook title or the lines, to be shown in colour.
 - title: title for the upload, at most 70 characters, no hashtags.
-- description: one or two sentences for the upload description, no hashtags, no links."""
+- description: one or two sentences for the upload description, no hashtags, no links.
+- hashtags: 3 to 6 hashtags for the upload, each one word without the # sign, in {lang.name} or English."""
 
 
-def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str]) -> dict:
+def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str], n_sfx: int = MAX_SFX) -> dict:
     line = obj(slot={"type": "integer", "enum": list(range(1, n_slots + 1)) or [1]}, text=STR,
                kind=enum("intro", "comment", "critique", "outro"))  # fmt: skip
     caption = obj(start=NUM, end=NUM, text=STR, kind=enum("inner_voice", "emphasis", "reaction"),
@@ -257,10 +262,11 @@ def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str]) 
         hook_title_2=STR,
         lines=arr(line, max_items=n_slots),
         captions=arr(caption, max_items=8),
-        sfx=arr(obj(time_sec=NUM, tag=enum(*tags)), max_items=MAX_SFX),
+        sfx=arr(obj(time_sec=NUM, tag=enum(*tags)), max_items=n_sfx),
         keywords=arr(STR, max_items=6),
         title=STR,
         description=STR,
+        hashtags=arr(STR, max_items=MAX_HASHTAGS),
     )
 
 
@@ -317,6 +323,15 @@ def tidy_sfx(raw: list[dict], clip: float, speech: Sequence[Span], limit: int = 
     return out[:limit]
 
 
+def tidy_hashtags(raw: Sequence[str]) -> list[str]:
+    """One word each, without the # sign, no duplicates."""
+    out: dict[str, str] = {}
+    for word in (re.sub(r"\W+", "", clean(x))[:40] for x in raw):
+        if has_words(word):
+            out.setdefault(word.casefold(), word)
+    return list(out.values())
+
+
 def shorten(
     slots: SlotManager,
     text: str,
@@ -326,11 +341,13 @@ def shorten(
     measured_sec: float | None = None,
     per_sec: float | None = None,
     calls: list[dict] | None = None,
+    persona: str | None = None,
 ) -> str:
     """Rewrite a narration line so it can be spoken in `max_sec` seconds; always returns a shorter text.
 
     Pass the voice's `measured_sec` for `text` so the budget uses its real speed. One call per fit round; the caller
-    limits the rounds. Raises BrainError if the model can't make it shorter.
+    limits the rounds. `persona` is the narrator of the job's class. Raises BrainError if the model can't make it
+    shorter.
     """
     size = units(text, lang)
     speed = size / measured_sec if measured_sec else per_sec or rate(lang)
@@ -350,7 +367,7 @@ def shorten(
         n = units(d["text"], lang)
         return [f"it has {n} {info.unit}, the limit is {limit}"] if n > limit else []
 
-    messages = [{"role": "system", "content": SYSTEM}, user_message(prompt)]
+    messages = [{"role": "system", "content": SYSTEM + style_note(persona)}, user_message(prompt)]
     reply = ask(slots, "text_llm", messages, obj(text=STR), step="shorten", check=check, advise=advise, max_tokens=200)
     if calls is not None:
         calls += reply.calls
@@ -471,12 +488,13 @@ def write_script(
     settings: Narration | None = None,
     voiceover: Literal["auto", "none", "minimal", "full"] | None = None,
     focus: str = "",
-    sfx_tags: Sequence[str] = SFX_TAGS,
-    max_sfx: int = MAX_SFX,
+    sfx_tags: Sequence[str] | None = None,
+    max_sfx: int | None = None,
 ) -> dict:
     """Write narration/script.json in `lang` from the transcript, scene/scene.json, metadata and comments.
 
     `voiceover` and `focus` come from the job request; `voiceover` wins over `settings`.
+    The class of the job adds its prompts and sets the sound effects; `sfx_tags` and `max_sfx` win over it.
     """
     t0 = time.monotonic()
     job_dir, settings = Path(job_dir), settings or Narration()
@@ -495,9 +513,16 @@ def write_script(
         scene, _speech_lines(job_dir, t, start, end), context_text(load_meta(job_dir), top_comments(job_dir))
     )
 
-    system = {"role": "system", "content": SYSTEM}
+    edit = job_edit(job_dir)
+    prompts, sfx_tags = edit.prompts, sfx_tags or edit.sound.sfx_tags or SFX_TAGS
+    class_sfx = MAX_SFX if edit.sound.sfx_max is None else edit.sound.sfx_max
+    max_sfx = class_sfx if max_sfx is None else max_sfx
+    n_sfx = max_sfx or class_sfx  # with the effects switched off the question stays the same, the answer is dropped
+    system = {"role": "system", "content": SYSTEM}  # for what others say: no persona
+    planner = {"role": "system", "content": SYSTEM + style_note(prompts.persona, prompts.script)}
+    writer = {"role": "system", "content": SYSTEM + style_note(prompts.persona, prompts.script, prompts.metadata)}
     planned = ask(
-        slots, "text_llm", [system, user_message(_plan_prompt(material, info.name, focus))], PLAN_SCHEMA, step="plan",
+        slots, "text_llm", [planner, user_message(_plan_prompt(material, info.name, focus))], PLAN_SCHEMA, step="plan",
         max_tokens=600,
     )  # fmt: skip
     plan, calls = planned.data, planned.calls
@@ -533,10 +558,10 @@ def write_script(
         long = [d[k] for k in ("hook_title_1", "hook_title_2") if len(d[k]) > info.title_line * 1.25]
         return [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
 
-    prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level)
+    prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx)
     reply = ask(
-        slots, "text_llm", [system, user_message(prompt)],
-        _write_schema(len(places), sfx_tags, plan["characters"]),
+        slots, "text_llm", [writer, user_message(prompt)],
+        _write_schema(len(places), sfx_tags, plan["characters"], n_sfx),
         step="write", check=check, advise=advise, max_tokens=write_tokens(clip), temperature=0.6,
     )  # fmt: skip
     d = reply.data
@@ -558,7 +583,7 @@ def write_script(
         s, e = places[x["slot"] - 1]
         if units(text, lang) > budget(e - s, lang, per_sec):
             try:
-                text = shorten(slots, text, e - s, lang, per_sec=per_sec, calls=calls)
+                text = shorten(slots, text, e - s, lang, per_sec=per_sec, calls=calls, persona=prompts.persona)
             except BrainError as err:
                 warnings.append(f"line {len(lines)} is longer than its slot: {err}")
         if e > clip:  # spoken over the held last frame: hold it only as long as this line needs
@@ -584,6 +609,7 @@ def write_script(
         "end_hold_sec": round(max(0.0, max((x["end"] for x in lines), default=0.0) - clip), 3),
         "title": clean(plain(d["title"]), 100),
         "description": clean(plain(d["description"]), 1000),
+        "hashtags": tidy_hashtags(d["hashtags"]),
         "model": reply.model,
         "timings": timings(t0, calls),
         "warnings": warnings,

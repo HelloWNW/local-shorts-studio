@@ -146,7 +146,7 @@ class Jobs:
             "thumb": None,  # filled in by the collector once there is a picture
             "target_lang": request.get("target_lang") or "",
             "status": ui,
-            "note": str(row.get("message") or "")[:200] if status == st.DEFERRED else None,
+            "note": str(row.get("message") or "")[:200] if status in (st.DEFERRED, st.OUT_OF_CLASS) else None,
             "created_at": row["created_at"],
             "finished_at": _num(row.get("finished_at")) if status in st.FINAL else None,
             "eta_sec": 0 if status in st.FINAL else round(remaining),
@@ -190,7 +190,7 @@ class Jobs:
                     item["lane"] = "shared"
             elif name == failed:
                 item |= {"state": "failed", "queued_at": queued}
-            elif status in (st.CANCELLED, st.FAILED):
+            elif status in (st.CANCELLED, st.FAILED, st.OUT_OF_CLASS):
                 pass
             elif _num(at.get("start")) is not None:
                 item |= {"state": "running", "queued_at": queued, "start": at["start"]}

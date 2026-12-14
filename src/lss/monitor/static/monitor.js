@@ -1,7 +1,7 @@
 // Pipeline monitor. Read-only: it only ever asks for GET api/state (docs/monitor.md) and draws it.
 const $ = (s) => document.querySelector(s);
 const STAGE = {
-  fetch: "Download", asr: "Transcribe", highlight: "Highlight", subs: "Subtitles", reframe: "Crop",
+  fetch: "Download", asr: "Transcribe", classify: "Find class", highlight: "Highlight", subs: "Subtitles", reframe: "Crop",
   scene: "Scene", locate: "Find text", script: "Script", tts: "Voice", fit: "Fit", render: "Render",
 };
 const LANG = { ja: "Japanese", en: "English" };
@@ -9,10 +9,11 @@ const PLATFORM = { instagram: "Instagram", youtube: "YouTube", youtube_shorts: "
 const GROUPS = {
   active: { label: "Active", has: (j) => !FINAL.has(j.status), none: "No video is being made right now." },
   done: { label: "Done", has: (j) => j.status === "succeeded", none: "No finished videos yet." },
+  held: { label: "No class", has: (j) => j.status === "out_of_class", none: "No video is waiting for a class." },
   failed: { label: "Failed", has: (j) => j.status === "failed" || j.status === "cancelled", none: "Nothing has failed." },
 };
 const WINDOWS = { 300: "5 min", 900: "15 min", 3600: "1 hour" };
-const FINAL = new Set(["succeeded", "failed", "cancelled"]);
+const FINAL = new Set(["succeeded", "failed", "cancelled", "out_of_class"]);
 const HOT_C = 83;
 
 let state = null;
@@ -122,6 +123,7 @@ function totals(job, t) {
 
 function nowLine(job, t) {
   if (job.status === "succeeded") return ["✓", `Done in ${whole(totals(job, t).total)}`];
+  if (job.status === "out_of_class") return ["?", job.note || "No class fits this video"];
   if (job.status === "cancelled") return ["–", "Cancelled"];
   if (job.status === "failed") return ["✕", `${STAGE[job.error?.stage] ?? "Job"} failed. ${job.error?.message ?? ""}`];
   if (job.status === "queued") return ["", job.note || "In the queue, not started"];

@@ -17,7 +17,7 @@ cloudflared-mcp ──► mcp-gateway (checks the JWT again) ──► orchestra
 | Tool | What it does |
 |---|---|
 | `submit_job` | Queue a URL. Input as README §6.3; `rights_confirmed` must be `true`. Returns `job_id`, or `busy` with `retry_after_sec` |
-| `get_status` | `status`, `stage`, `progress`, `message`, `eta_sec` |
+| `get_status` | `status`, `stage`, `progress`, `message`, `eta_sec`, `class_id`; `out_of_class` (no class fits, [classes.md](classes.md)) comes with `reason` and `expected_class` |
 | `get_result` | Class, title, description, hashtags, subtitles, narration, commentary, credits, review state and history; `video_url`, `thumbnail_url`, `media_expires_at` |
 | `cancel_job` | Stop a job and delete its files (marked destructive, so clients ask first) |
 | `list_options` | Languages, limits, request schema, SFX tags |

@@ -20,6 +20,7 @@ from lss.brain.job import (
 )
 from lss.brain.lang import language
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, obj, timings
+from lss.classes.model import job_edit, style_note
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
 
@@ -177,6 +178,7 @@ def select_highlight(job_dir: Path, slots: SlotManager | None, req: HighlightReq
         if slots is None:
             raise BrainError("highlight selection needs the text model")
         context = context_text(meta, top_comments(job_dir))
+        system = SYSTEM + style_note(job_edit(job_dir).prompts.highlight)
         candidates = []
         parts = windows(t.sentences)
 
@@ -198,7 +200,7 @@ def select_highlight(job_dir: Path, slots: SlotManager | None, req: HighlightReq
                 return [f"segment {s['start']}-{s['end']} is not inside the transcript" for s in bad]
 
             messages = [
-                {"role": "system", "content": SYSTEM},
+                {"role": "system", "content": system},
                 user_message(_prompt(part, req, context, n, len(parts))),
             ]
             try:

@@ -23,6 +23,7 @@ from orchestrator_fakes import FakeStages, make_runner, read, run_job
 LANES = {
     "fetch": ("net", "net"),
     "asr": ("gpu3", "asr"),
+    "classify": ("gpu2", "vlm"),
     "highlight": ("gpu1", "text_llm"),
     "reframe": ("gpu3", "reframe"),
     "scene": ("gpu2", "vlm"),

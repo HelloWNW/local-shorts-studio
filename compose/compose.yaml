@@ -35,6 +35,7 @@ services:
     environment:
       LSS_JOBS_DIR: /data/jobs
       LSS_LIBRARY_DIR: /library  # approved videos (docs/mcp.md)
+      LSS_CLASSES_DIR: /data/classes  # one JSON file per class (docs/classes.md)
       LSS_CONFIG: /config/config.yaml
       HOME: /tmp
       LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}  # empty = take no GPU leases

@@ -49,6 +49,8 @@ def build_result(job_dir: Path, job: dict) -> dict:
     script = read_json(job_dir / "narration" / "script.json")
     spoken = read_json(job_dir / "narration" / "narration.json")
     cues = read_json(job_dir / "subs" / "cues.json")
+    class_id = job.get("class_id")
+    class_version = read_json(job_dir / "classify" / "class_snapshot.json").get("version")
     render = read_json(job_dir / "out" / "render.json")
     # Render shows the speaker-labelled dialogue when there is one, else the plain translation (CONTRACTS).
     shown = script.get("dialogue") or cues.get("cues") or []
@@ -59,6 +61,7 @@ def build_result(job_dir: Path, job: dict) -> dict:
     clip = {
         "title": script.get("title") or segment.get("title") or meta.get("title"),
         "description": script.get("description"),
+        "hashtags": script.get("hashtags") or [],
         "duration_sec": duration,
         "file": "out/final.mp4",
         "thumbnail": "out/thumb.jpg" if (job_dir / "out" / "thumb.jpg").is_file() else None,
@@ -80,4 +83,11 @@ def build_result(job_dir: Path, job: dict) -> dict:
         "sfx": render.get("sfx") or [],
         "credits": credits_for(job_dir),
     }
-    return {"clips": [clip], "notes": "File paths are relative to the job folder.", "warnings": job["warnings"]}
+    return {
+        "class_id": class_id,
+        "class_version": class_version,
+        **{k: clip[k] for k in ("title", "description", "hashtags")},
+        "clips": [clip],
+        "notes": "File paths are relative to the job folder.",
+        "warnings": job["warnings"],
+    }

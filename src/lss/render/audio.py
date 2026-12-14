@@ -74,6 +74,11 @@ def schedule_voice(lines: Sequence[dict], clip_sec: float, hold_sec: float) -> t
     return out, hold, warnings
 
 
+def duck_gain(db: float | None) -> float:
+    """Volume factor of `db`, rounded so that -12 is exactly DUCK_GAIN. None: the default."""
+    return DUCK_GAIN if db is None else round(10 ** (db / 20), 2)
+
+
 def duck_expression(windows: Sequence[tuple[float, float]], gain: float = DUCK_GAIN) -> str | None:
     """`volume` expression (eval=frame): `gain` inside the windows with linear ramps around them, 1 elsewhere."""
     merged: list[list[float]] = []

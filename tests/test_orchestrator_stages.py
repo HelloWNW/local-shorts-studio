@@ -81,7 +81,14 @@ class FakeLibs(Libraries):
         slots = slots or Slots()
         FakeTts.voices = []
         self.dialogue = []
-        self.seen = SimpleNamespace(highlight=None, subs=None, script=None, shortened=[])
+        self.class_id = "cats"
+        self.seen = SimpleNamespace(highlight=None, subs=None, script=None, shortened=[], classes=None)
+
+        def classify(job, slots, classes):
+            self.seen.classes = [c.id for c in classes]
+            found = {"class_id": self.class_id, "classes_version": {c.id: c.version for c in classes}}
+            write_json(job / "classify" / "classify.json", found)
+            return {"model": "vision-model", **found}
 
         def highlight(job, slots, req):
             self.seen.highlight = req
@@ -120,6 +127,7 @@ class FakeLibs(Libraries):
         voices = {x: Settings(voice_caption=f"default {x}") for x in ("ja", "en")}
         super().__init__(
             open_slots=lambda cfg: slots,
+            classify=classify,
             highlight=highlight,
             highlight_request=lambda **kw: kw,
             scene=lambda job, slots, locate: {"model": "vision-model"},
@@ -243,7 +251,7 @@ def test_subtitles_in_the_result_are_the_ones_on_screen(tmp_path):
     libs.dialogue = [{"start": 0.0, "end": 1.0, "text": "punchier", "speaker": "man"}]
     with FakeServices(tmp_path) as services:
         run_job(pipeline(tmp_path, services, libs))
-    assert libs.seen.script["max_sfx"] == 4
+    assert libs.seen.script["max_sfx"] is None  # the class decides
     subtitles = read(tmp_path / "j1" / "result.json")["clips"][0]["subtitles"]
     assert "punchier" in subtitles and "hi" not in subtitles.split()
 
@@ -339,10 +347,11 @@ def test_a_stage_that_needs_no_model_does_not_queue_for_one(tmp_path):
     assert needs_model("tts") and needs_model("scene")
 
 
-def test_admission_needs_a_vision_slot_only_for_scene_description():
+def test_admission_needs_a_vision_slot_unless_neither_class_nor_scene_do():
     stages = PipelineStages(None, urls={}, libs=FakeLibs(Slots(llm_b=Client(healthy=False))))
     assert stages.admission(JobRequest()) == "vision_gpu_unavailable"
-    assert stages.admission(JobRequest(narration={"scene_description": False})) is None
+    assert stages.admission(JobRequest(narration={"scene_description": False})) == "vision_gpu_unavailable"
+    assert stages.admission(JobRequest(class_id="cats", narration={"scene_description": False})) is None
 
 
 def test_llm_is_unloaded_from_the_gpu_a_service_is_about_to_use(tmp_path):
@@ -425,6 +434,7 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
         "keywords": ["jump"],
         "title": "One jump",
         "description": "A cat.",
+        "hashtags": ["cats"],
     }
     request = JobRequest(target_lang="en", focus="the fall")
     ctx = JobContext("j1", job, request)

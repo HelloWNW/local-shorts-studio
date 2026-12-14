@@ -6,6 +6,10 @@
     GET  /jobs/<id>/timings {"job_id", "status", "timings": finished stages, "live": stages that wait or run now}
     GET  /jobs/<id>/result  result.json; 409 while the job is not finished
     POST /jobs/<id>/cancel  {"job_id", "status"}
+    POST /jobs/<id>/rerun   {"class_id"?}   run a finished job again from the choice of the class on
+    GET  /held              jobs that wait because no class fits their video
+    GET  /classes           all classes; POST adds one (docs/classes.md)
+    GET  /classes/<id>      one class; PATCH changes it (JSON merge patch)
     GET  /options           what a request may contain
     GET  /reviews, /system, /library/...; POST /jobs/<id>/review; GET /jobs/<id>/media/<file>   see lss.review.routes
     GET  /health            {"status": "ok", "queued", "active"}
@@ -31,10 +35,12 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from lss.classes import ClassError, ClassStore
 from lss.config import load_config
 from lss.gpu.client import URL_ENV, BrokerClient
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import BAD_INPUT, StageError
+from lss.orchestrator.held import UNCHANGED, NotPossible, decision, held_jobs, recheck, rerun
 from lss.orchestrator.http import FileReply, error, make_server
 from lss.orchestrator.leases import BrokerLeases
 from lss.orchestrator.request import TARGET_LANGS, JobRequest, SubmitRequest
@@ -49,6 +55,8 @@ from lss.review.system import SystemStatus
 DB_NAME = ".orchestrator.sqlite3"
 MAX_QUEUE = 20
 JOB_PATH = re.compile(r"^/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:/(result|cancel|timings))?$")
+RERUN_PATH = re.compile(r"^/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/rerun$")
+CLASS_PATH = re.compile(r"^/classes/([a-z][a-z0-9-]{1,31})$")
 
 
 def explain(e: ValidationError) -> str:
@@ -76,6 +84,7 @@ class Orchestrator:
         system: SystemStatus | None = None,
     ):
         self.store, self.runner = store, runner
+        self.classes: ClassStore = getattr(runner.stages, "classes", None) or ClassStore()
         self.max_queue, self.idle_sec = max_queue, idle_sec
         self.scheduler = Scheduler(runner, max_in_flight=max_queue)
         self.reviews = Reviews(store, runner.jobs_dir, Library(library_dir), log=log)
@@ -108,6 +117,7 @@ class Orchestrator:
             self._wake.clear()
             busy = False
             try:
+                self.recheck_held()
                 with one_job_at_a_time(self.runner.jobs_dir):
                     job = self.store.claim_next()
                     if job:
@@ -129,6 +139,8 @@ class Orchestrator:
                 "queued": self.store.count(st.QUEUED, *st.PARKED),
                 "active": self.store.count(*st.ACTIVE),
             }
+        if (answer := self.class_routes(method, path, body)) is not None:
+            return answer
         if (method, path) == ("GET", "/options"):
             return 200, self.options()
         if (method, path) == ("POST", "/jobs"):
@@ -142,11 +154,68 @@ class Orchestrator:
             return 404, error("job_not_found", BAD_INPUT, f"no job {m.group(1)}")
         return {None: self.status, "result": self.result, "cancel": self.cancel, "timings": self.timings}[action](job)
 
+    # ---------- classes ----------
+    def class_routes(self, method: str, path: str, body: object) -> tuple[int, dict] | None:
+        """Everything about classes and held jobs; None if the path is something else."""
+        one, again = CLASS_PATH.match(path), RERUN_PATH.match(path)
+        try:
+            if (method, path) == ("GET", "/classes"):
+                return 200, {"classes": [c.model_dump(exclude_none=True) for c in self.classes.all().values()]}
+            if (method, path) == ("POST", "/classes"):
+                return self._class_changed(201, self.classes.create(body).id)
+            if one and method == "GET":
+                return 200, self.classes.snapshot(self.classes.get(one.group(1)))
+            if one and method == "PATCH":
+                return self._class_changed(200, self.classes.patch(one.group(1), body).id)
+            if (method, path) == ("GET", "/held"):
+                return 200, {"held": held_jobs(self.store, self.runner.jobs_dir)}
+            if again and method == "POST":
+                return self.rerun(again.group(1), body)
+        except ValidationError as e:
+            return 400, error("bad_request", BAD_INPUT, explain(e))
+        except ClassError as e:
+            return 404 if e.code == "not_found" else 409, error(f"class_{e.code}", BAD_INPUT, str(e))
+        return None
+
+    def _class_changed(self, status: int, class_id: str) -> tuple[int, dict]:
+        """The answer to a change; `rechecking` = held jobs that now get another chance."""
+        queued = self.recheck_held()
+        return status, {**self.classes.snapshot(self.classes.get(class_id)), "rechecking": queued}
+
+    def recheck_held(self) -> list[str]:
+        queued = recheck(self.store, self.runner.jobs_dir, self.classes)
+        if queued:
+            log("recheck", job_ids=queued)
+            self._wake.set()
+        return queued
+
+    def rerun(self, job_id: str, body: object) -> tuple[int, dict]:
+        if not isinstance(body, dict) or set(body) - {"class_id"}:
+            return 400, error("bad_request", BAD_INPUT, "the body may only have class_id")
+        class_id = body.get("class_id", UNCHANGED)
+        if class_id not in (None, UNCHANGED) and (problem := self._unusable(class_id)):
+            return 400, error("unknown_class", BAD_INPUT, problem)
+        try:
+            job = rerun(self.store, self.runner.jobs_dir, job_id, class_id)
+        except KeyError:
+            return 404, error("job_not_found", BAD_INPUT, f"no job {job_id}")
+        except NotPossible as e:
+            return 409, error("not_possible", BAD_INPUT, str(e))
+        log("rerun", job_id=job_id, class_id=job["request"].get("class_id"))
+        self._wake.set()
+        return 202, {"job_id": job_id, "status": job["status"]}
+
+    def _unusable(self, class_id: object) -> str | None:
+        usable = [c.id for c in self.classes.candidates()]
+        return None if class_id in usable else f"class_id must be one of: {', '.join(usable) or '(no class is in use)'}"
+
     def submit(self, body: object) -> tuple[int, dict]:
         try:
             req = SubmitRequest.model_validate(body)
         except ValidationError as e:
             return 400, error("bad_request", BAD_INPUT, explain(e))
+        if req.class_id and (problem := self._unusable(req.class_id)):
+            return 400, error("unknown_class", BAD_INPUT, problem)
         if self.store.count(st.QUEUED, *st.ACTIVE, *st.PARKED) >= self.max_queue:
             return 200, {"status": "busy", "reason": "queue_full", "retry_after_sec": 300}
         try:
@@ -170,7 +239,10 @@ class Orchestrator:
             ahead = self.store.ahead_of(job)
             message = f"Waiting in the queue ({ahead} ahead)" if ahead else "Starting soon"
             eta = eta and eta * (ahead + 1)
-        out = {k: job[k] for k in ("job_id", "status", "stage")}
+        out = {k: job[k] for k in ("job_id", "status", "stage", "class_id")}
+        if job["status"] == st.OUT_OF_CLASS:
+            found = decision(self.runner.jobs_dir / job["job_id"])
+            out |= {k: found.get(k) for k in ("reason", "expected_class")}
         return 200, {
             **out,
             "progress": progress,

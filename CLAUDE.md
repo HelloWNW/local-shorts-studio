@@ -34,6 +34,7 @@ docker compose up -d tts                   # Narration voice on lss-internal (:8
 .venv/bin/lss tts <job_dir>                # narration/script.json -> narration/line_<i>.wav + narration.json (LSS_TTS_URL)
 docker compose up -d reframe               # Reframe service on lss-internal (:8092), see services/reframe/README.md
 docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
+docker compose exec orchestrator lss run <url> --class cats   # force a class instead of finding it (docs/classes.md)
 .venv/bin/lss highlight <job_dir>          # LLM stages on a job folder: highlight/segments.json
 .venv/bin/lss scene <job_dir>              # scene/scene.json (vision model, needs ffmpeg)
 .venv/bin/lss script <job_dir> --lang ja   # narration/script.json; LSS_LLM_TEXT_URL / LSS_LLM_VISION_URL override slot URLs
@@ -104,7 +105,7 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            system.py (nvidia-smi, broker), collector.py (shared cached reading), server.py, static/
   orchestrator/            store.py (SQLite queue), scheduler.py (lanes, what runs next), share.py (jobs on
                            one source share stages), leases.py (broker), runner.py (retries, cancel, resume), stages.py (the only
-                           module that knows the other packages' APIs), fit.py (TTS fit loop), result.py, service.py, cli.py
+                           module that knows the other packages' APIs), fit.py (TTS fit loop), held.py (out_of_class jobs, rerun), result.py, service.py, cli.py
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)
@@ -115,7 +116,8 @@ third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit
                            burned.py (burned-in text zones, repeated subtitles)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
 services/render/           render image (ffmpeg, libass, Noto fonts); sfx/ = CC0 sound effects + LICENSES.csv
-  brain/                   LLM stages: highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
+  classes/                 edit presets: model.py (class file, fallback to cats, job copy), store.py ($LSS_CLASSES_DIR, built-in cats)
+  brain/                   LLM stages: classify.py (frames -> class or "none fits"), highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
                            lang.py (per-language rates, limits, caption chunks), llm.py (schema calls, repair round), job.py
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
@@ -143,6 +145,7 @@ The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp co
 ## Key Files
 
 - `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
+- `docs/classes.md`: classes: file format, how classify decides, held jobs, HTTP API
 - `docs/fetch-platforms.md`: Phase 2 per-platform fetch results (works / needs cookies / fails)
 - `docs/research/comments-x-tiktok.md`: how to get X and TikTok comments with reply trees (#22)
 - `docs/security/session-login.md`: remote-browser login (#26): threat model, isolation controls, checks, Cloudflare Access setup
