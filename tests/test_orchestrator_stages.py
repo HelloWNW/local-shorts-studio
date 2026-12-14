@@ -387,7 +387,7 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
         check=True,
     )  # fmt: skip
     seen = {"setting": "a room", "people": "a cat", "action": "it falls", "objects": [], "overlay_text": []}
-    seen["frames"] = [f"frame {i}" for i in range(4)]
+    seen["frames"] = [f"frame {i}" for i in range(5)]
     plan = {"content_type": "situation", "angle": "a", "setup": "s", "twist": "t", "punchline": "p", "characters": []}
     written = {
         "hook_title_1": "One jump",

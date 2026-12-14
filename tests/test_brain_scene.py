@@ -7,7 +7,7 @@ import pytest
 from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, describe_scene
 from lss.brain.llm import STR, ask, obj, open_slots
-from lss.brain.scene import burned_in, frame_times
+from lss.brain.scene import burned_in, extract_frame, extract_frames, frame_times, shot_cuts
 from lss.cli import main
 from lss.config import Config, default_config_for
 from lss.gpus import parse_nvidia_smi_csv
@@ -29,14 +29,72 @@ def _video(path, seconds=9):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", src, str(path)], check=True)
 
 
+def _three_shots(path):
+    """4 s red, 1 s white, 4 s blue."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    src = [a for c, d in (("red", 4), ("white", 1), ("blue", 4)) for a in
+           ("-f", "lavfi", "-i", f"color={c}:size=180x320:rate=10:duration={d}")]  # fmt: skip
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *src, "-filter_complex", "concat=n=3", str(path)], check=True)
+
+
 def _reply(n, **extra):
     return {**REPLY, "frames": [f"frame {i}" for i in range(n)], **extra}
 
 
 def test_frame_times_are_spread_and_bounded():
-    assert frame_times(12) == [1.5, 4.5, 7.5, 10.5]
-    assert len(frame_times(2)) == 3 and len(frame_times(60)) == 6
+    assert frame_times(12) == [1.2, 3.6, 6.0, 8.4, 10.8]
+    assert len(frame_times(2)) == 3 and len(frame_times(18)) == 8 and len(frame_times(60)) == 12
     assert frame_times(60)[-1] < 60
+
+
+def test_every_shot_gets_a_frame():
+    times = frame_times(12, [7.77, 9.17])  # the short middle shot was missed without the cuts
+    assert len(times) == 5 and times == sorted(times)
+    assert [sum(a < t < b for t in times) for a, b in ((0, 7.77), (7.77, 9.17), (9.17, 12))] == [3, 1, 1]
+    assert len(frame_times(5, [1, 2, 3, 4])) == 5  # more shots than the length asks for
+
+
+def test_flashes_are_no_shots_and_many_cuts_stay_bounded():
+    assert frame_times(12, [0.1, 6.0, 6.1, 11.9]) == frame_times(12, [6.0])
+    many = frame_times(40, [float(i) for i in range(1, 37)])  # 36 shots of 1 s, then one of 4 s
+    assert len(many) == 12 and many[-1] == 38.0
+
+
+@needs_ffmpeg
+def test_shot_cuts_found_by_ffmpeg(tmp_path):
+    video = tmp_path / "src/video.mp4"
+    _three_shots(video)
+    assert shot_cuts(tmp_path, video, 0.0, 9.0) == pytest.approx([4.0, 5.0], abs=0.11)
+    assert shot_cuts(tmp_path, video, 3.0, 1.5) == pytest.approx([1.0], abs=0.11)  # relative to the segment
+
+
+@needs_ffmpeg
+def test_one_pass_takes_the_same_frames_as_single_seeks(tmp_path):
+    video = tmp_path / "video.mp4"
+    _three_shots(video)
+    times = [0.5, 2.05, 4.45, 8.85]  # the last one falls on the last frame
+    one = extract_frames(video, times, tmp_path)
+    assert len(one) == 4 and not (tmp_path / "frame_4.jpg").exists()
+    single = [extract_frame(video, t, tmp_path / "x.jpg") for t in times]
+    assert one == single and len(set(one)) == 3  # red twice, white, blue
+
+
+@needs_ffmpeg
+def test_frame_after_the_end_is_an_error(tmp_path):
+    video = tmp_path / "video.mp4"
+    _three_shots(video)
+    with pytest.raises(BrainError, match="frame at 20 s"):
+        extract_frames(video, [1.0, 20.0], tmp_path)
+
+
+def test_shot_cuts_reuse_the_reframe_detector(tmp_path):
+    scenes = [{"start": 0.0, "end": 3.2, "layout": "track"}, {"start": 3.2, "end": 9.0, "layout": "general"}]
+    job = make_job(tmp_path, transcript([]), reframe__reframe={"trajectory": {"scenes": scenes}})
+    assert shot_cuts(job, job / "reframe/clip.mp4", 0.0, 9.0) == [3.2]
+
+
+def test_unreadable_video_means_no_cuts(tmp_path):
+    assert shot_cuts(tmp_path, tmp_path / "nope.mp4", 0.0, 9.0) == []
 
 
 def test_burned_in_region_is_where_text_shows_most():
@@ -58,14 +116,17 @@ def test_burned_in_region_is_where_text_shows_most():
 def test_scene_from_the_reframed_clip(tmp_path):
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
-    with fake_slots(vision=[_reply(3)]) as (slots, fake):
+    (job / "scene").mkdir()
+    (job / "scene/frame_9.jpg").write_bytes(b"old")
+    with fake_slots(vision=[_reply(4)]) as (slots, fake):
         r = describe_scene(job, slots)
     assert json.loads((job / "scene/scene.json").read_text()) == r
-    assert [f["t"] for f in r["frames"]] == [1.5, 4.5, 7.5] and r["frames"][1]["description"] == "frame 1"
+    assert [f["t"] for f in r["frames"]] == [1.125, 3.375, 5.625, 7.875] and r["frames"][1]["description"] == "frame 1"
     assert all((job / f["path"]).read_bytes().startswith(b"\xff\xd8\xff") for f in r["frames"])
     assert r["burned_in_text"]["region"] == "bottom" and r["objects"] == ["sofa"] and r["model"] == "vlm"
     content = fake.calls("/v1/chat/completions")[0]["messages"][-1]["content"]
-    assert [p["type"] for p in content] == ["text"] + ["image_url"] * 3
+    assert [p["type"] for p in content] == ["text"] + ["image_url"] * 4
+    assert not (job / "scene/frame_9.jpg").exists()  # left by an earlier run
 
 
 @needs_ffmpeg

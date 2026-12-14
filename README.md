@@ -662,12 +662,12 @@ Built as the `reframe` service ([services/reframe/README.md](services/reframe/RE
 
 The voice is a **commentator** (reaction, opinion, the twist viewers point out in the comments), not a neutral description. Original speech is never dubbed, only subtitled. The code is in `src/lss/brain/`; the output language is `target_lang` (`ja` or `en` now; one entry in `lang.py` per language).
 
-1. Sample **3–6 low-res frames** across the clip.
+1. Sample **3–12 low-res frames**: about one per 2.5 s, evenly inside each shot, and at least one for every shot. Cuts come from the reframe stage's shot detector if it ran (landscape sources), else from ffmpeg's scene score.
 2. Vision model → `scene/scene.json`, in English: what happens in each frame, setting, people, action, objects, and **burned-in text** (position of every text block, plus the main `region`: `top`, `middle` or `bottom`). CLI: `lss scene <job_dir>`.
 3. Text LLM → `narration/script.json` in the target language, from subtitles + metadata + comments + scene description. CLI: `lss script <job_dir> --lang ja|en`. Two calls, three if somebody speaks:
    - **Plan:** the angle (setup, twist, punchline) and whether the speech or the event carries the video.
    - **Dialogue:** who says each line, and a localized version of it for the on-screen dialogue. If this fails, the plain translation from §7.7 is used.
-   - **Write:** voice lines, on-screen captions (inner voice, emphasis, reaction), sound effect times, the two-line hook title, and the upload title and description. Commenter names are never sent to the model.
+   - **Write:** voice lines, on-screen captions (inner voice, emphasis, reaction), sound effect times, the two-line hook title, and the upload title and description. Commenter names are never sent to the model. Markdown, emoji and stray quotation marks are removed from everything that is shown or spoken (`lang.plain`), and narration captions break only where the line rules of §7.7 allow it.
    - **How much voice** (`narration.voiceover`: `auto`, `none`, `minimal`, `full`): `auto` gives talking videos at most two short remarks, and tells the whole story for videos without meaningful speech and for clips cut from a much longer source.
    - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 9.5 characters/s for `ja`, 4 words/s for `en`, matching the default voice at speed 1.75). A closing remark may hold the last frame for up to 3 s.
    - Loop: synthesize → measure → shorten via LLM (`lss.brain.shorten`, max 2 rounds) → else time-stretch within ±10%.

@@ -50,6 +50,17 @@ def test_ja_no_short_clause_dangles_at_a_line_end():
     assert not any(x.endswith("で、") for x in lines)
 
 
+def test_ja_compound_words_stay_whole():
+    for word, cut in (("落ち着き", 2), ("使い方", 2), ("当たり前", 3)):
+        text = f"この{word}だ"
+        assert RULES["ja"].penalty(text, 2 + cut) > 20, word
+    assert RULES["ja"].penalty("家に帰る", 2) < 5  # に is a particle
+
+
+def test_symbols_without_a_glyph_are_removed():
+    assert clean_text("好き❤️✨☠ ★♪♥→ 5°C ™ ㊙ 1️⃣ 🇯🇵💀") == "好き♥ ★♪♥→ 5°C ™ ㊙ 1"
+
+
 def test_ja_keeps_latin_words_whole():
     text = " ".join(split_text("昨日の夜にMicrosoftの人たちと会った話をします", RULES["ja"])).replace("\n", " ")
     assert "Microsoft" in text
@@ -75,7 +86,7 @@ def test_a_new_sentence_starts_on_its_own_line():
 def test_short_empty_and_dirty_text():
     assert split_text("はい", RULES["ja"]) == ["はい"]
     assert split_text(" \n ", RULES["en"]) == []
-    assert clean_text("so  cute\n🐱​❤️ ") == "so cute ❤"
+    assert clean_text("so  cute\n🐱​❤️ ") == "so cute ♥"
 
 
 def test_unknown_language():

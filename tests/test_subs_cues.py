@@ -42,6 +42,14 @@ def test_cues_without_words():
     assert [(u.text, u.start, u.end, u.lang) for u in units] == [("two lines", 1.0, 3.0, "en")]
 
 
+def test_sounds_that_are_not_words_make_no_cue():
+    cues = [{"start": 0, "end": 2, "text": "hey"}, {"start": 3, "end": 9, "text": "..."}]
+    assert [u.text for u in units_in_clip({"language": "en", "cues": cues}, 0, 10)] == ["hey"]
+    words = [{"start": 3, "end": 9, "word": " ..."}]
+    t = {"language": "en", "words": words, "sentences": [{"start": 3, "end": 9, "text": "...", "words": [0, 1]}]}
+    assert units_in_clip(t, 0, 10) == []
+
+
 def test_speechless():
     assert units_in_clip({**TRANSCRIPT, "speechless": True}, 0, 20) == []
     assert build_cues([], [], RULES["ja"], 10) == []

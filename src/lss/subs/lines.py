@@ -26,11 +26,19 @@ NO_LINE_END = set("（(［[｛{〔〈《「『【“‘￥$#＃")
 _JA_STRONG = ("から", "まで", "ので", "けど", "たら", "なら", "って", "より", "のに", "ながら", "は", "が", "を", "に")
 _JA_WEAK = ("で", "と", "も", "へ", "て", "ね", "よ", "の", "か", "な", "た", "だ")
 
+# Kanji + okurigana + kanji is usually one word (落ち着く, 使い方, 飼い主, 当たり前), so a break there is a last resort.
+# に, て, で and ね are left out: they are particles far more often (家に帰る).
+_JA_OKURIGANA = re.compile(r"[一-鿿々](?:[いきしちみりぎじびえけせめれげべ]|[たわかがまさ]り)$")
+# These start a phrase even when hiragana comes before them (見てよ|この落ち着き).
+_JA_STARTERS = ("この", "その", "あの", "どの", "これ", "それ", "あれ", "どれ", "こんな", "そんな", "あんな", "どんな")
+
 _EN_BEFORE = set(
     "oh and but or so because that which who when where while if then than to of in on at for with from by as".split()
 )
+_EN_OBJECTS = set("it me him them us".split())  # usually belong to the verb before them
 _EN_NOT_AFTER = set(
-    "a an the my your his her its our their this these those to of in on at for with from by and or but is are".split()
+    "a an the my your his her its our their this these those to of in on at for with from by and or but is are "
+    "i he she we they".split()
 )
 
 
@@ -64,8 +72,12 @@ def ja_penalty(text: str, i: int) -> float:
         return FORBIDDEN if ka == kb == "latin" else 30.0
     if ka == "hira":
         strong, weak = text[:i].endswith(_JA_STRONG), text[:i].endswith(_JA_WEAK)
+        if kb == "kanji" and _JA_OKURIGANA.search(text[:i]):
+            return 25.0
         if kb != "hira":
             return 2.0 if strong else 3.0 if weak else 9.0
+        if weak and text.startswith(_JA_STARTERS, i):
+            return 4.0
         if a in "をは":
             return 3.0 if a == "を" else 10.0
         return 14.0 if text[:i].endswith(("から", "けど", "ので", "たら", "って")) else 30.0
@@ -91,6 +103,8 @@ def space_penalty(text: str, i: int) -> float:
         return 0.5
     if prev.lower() in _EN_NOT_AFTER:
         return 12.0
+    if nxt.lower().rstrip(".,!?") in _EN_OBJECTS:
+        return 8.0
     return 2.0 if nxt.lower() in _EN_BEFORE else 4.0
 
 
@@ -118,12 +132,25 @@ def rules_for(lang: str) -> LineRules:
         raise ValueError(f"no subtitle line rules for {lang!r} (have: {', '.join(sorted(RULES))})") from None
 
 
+def _drawable(c: str) -> bool:
+    """False for pictographs the subtitle fonts have no glyph for (✨ ☠); the symbols of the Japanese character set
+    (★ ♪ ♥ →) are all in Noto Sans CJK JP."""
+    if unicodedata.category(c) not in ("So", "Sk", "Cs", "Co", "Cn") or c == "™" or "㈀" <= c <= "㏿":
+        return True
+    return bool(c.encode("shift_jisx0213", "ignore"))
+
+
 def clean_text(text: str) -> str:
     """One line, single spaces, no control characters and no emoji (the subtitle fonts have no glyphs for them)."""
-    text = unicodedata.normalize("NFC", text)
-    text = re.sub(r"[\U0001F000-\U0001FAFF︎️​-‏⁠﻿]", "", text)
+    text = "".join(c for c in unicodedata.normalize("NFC", text).replace("❤", "♥") if _drawable(c))
+    text = re.sub(r"[\U0001F000-\U0001FAFF\U000E0020-\U000E007F\u20E3︎️​-‏⁠﻿]", "", text)
     text = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def has_words(text: str) -> bool:
+    """False for "...", "♪" and other text with nothing to read or say."""
+    return any(c.isalnum() for c in text)
 
 
 def split_text(text: str, rules: LineRules) -> list[str]:
