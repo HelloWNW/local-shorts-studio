@@ -28,7 +28,7 @@ from lss.brain.job import (
     write_json,
 )
 from lss.brain.lang import budget, foreign_bits, language, narration_captions, rate, units, wrong_language
-from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings
+from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings, traced_script
 from lss.config import Narration
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
@@ -447,6 +447,7 @@ def _speech_lines(job_dir: Path, t: Transcript, start: float, end: float) -> lis
             if s["end"] > start and s["start"] < end]  # fmt: skip
 
 
+@traced_script
 def write_script(
     job_dir: Path,
     slots: SlotManager,

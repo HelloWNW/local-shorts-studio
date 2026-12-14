@@ -34,7 +34,7 @@ CPU = Candidate("cpu", "cpu", None)
 def candidates_for(cfg: Config | None, device: str | None = None) -> list[Candidate]:
     """Devices to try, in order.
 
-    device=None walks `placement.reframe` (CPU is always the last resort); "cpu" forces CPU;
+    device=None walks `placement.reframe` (CPU last, only with `allow_cpu_fallback`); "cpu" forces CPU;
     a GPU name from `gpus` uses only that GPU.
     """
     if device == "cpu":
@@ -48,6 +48,8 @@ def candidates_for(cfg: Config | None, device: str | None = None) -> list[Candid
             raise ValueError(f"unknown device '{device}' (choose cpu or one of: {', '.join(cfg.gpus)})")
         return [Candidate(device, "cuda", cfg.gpus[device].uuid)]
     out = [CPU if n == "cpu" else Candidate(n, "cuda", cfg.gpus[n].uuid) for n in cfg.placement.reframe]
+    if not cfg.allow_cpu_fallback:  # wait for a GPU rather than load the CPU; `[cpu]` alone still means CPU
+        return [c for c in out if c != CPU] or out
     if CPU not in out:
         out.append(CPU)
     return out

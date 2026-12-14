@@ -45,7 +45,7 @@ flowchart LR
   subgraph nogpu["No GPU (CPU)"]
     cloudflared["cloudflared<br/>MCP tunnel"]
     gateway["mcp-gateway<br/>MCP endpoint"]
-    orchestrator["orchestrator<br/>job queue"]
+    orchestrator["orchestrator<br/>job queue, stage runner"]
     fetch["fetch<br/>download bundle"]
     translate["translate<br/>DeepL client"]
         uploader["uploader<br/>YouTube"]
@@ -82,7 +82,7 @@ flowchart LR
   sessioncheck -- "checks sessions still valid" --> store
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,gateway,orchestrator,translate,uploader planned
+  class cloudflared,gateway,translate,uploader planned
 ```
 
 | Container | GPU | Status |
@@ -90,13 +90,14 @@ flowchart LR
 | `llm-a` | GPU 1 | in repo |
 | `llm-b` | GPU 2 | in repo |
 | `llm-c` | GPU 3 (optional extra slot) | in repo |
-| `asr` | GPU 3, else the next free GPU, else CPU | in repo |
-| `reframe` | GPU 3 (shared with `asr`), else the next GPU, else CPU | in repo |
+| `asr` | GPU 3, else the next free GPU | in repo |
+| `reframe` | GPU 3 (shared with `asr`), else the next GPU | in repo |
 | `fetch` | none | in repo |
 | `session-login`, `egress-proxy`, `cloudflared-login`, `session-check` | none | in repo |
 | `render` | GPU 2 (NVENC, about 0.6 GB) | in repo |
-| `tts` | GPU 3, else the next GPU with enough free VRAM, else CPU | in repo |
-| `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | none | planned |
+| `tts` | GPU 3, else the next GPU with enough free VRAM | in repo |
+| `orchestrator` | none | in repo |
+| `mcp-gateway`, `translate`, `uploader`, `cloudflared` | none | planned |
 
 `translate` with `translate.backend: local_llm` uses the text LLM slot (`llm-a`) instead of DeepL.
 
@@ -343,7 +344,7 @@ flowchart LR
   fetch & reframe & asr & tts & uploader -.-> vol
 
   classDef planned stroke-dasharray: 5 5
-  class cloudflared,translate,uploader,gateway,orch planned
+  class cloudflared,translate,uploader,gateway planned
 ```
 
 | Service | Compose file | Network | GPU | Status |
@@ -351,14 +352,27 @@ flowchart LR
 | `llm-a` | `compose/compose.yaml` | `lss-internal` | `GPU_SLOT_A_UUID` | in repo |
 | `llm-b` | `compose/gpu2.yaml` | `lss-internal` | `GPU_SLOT_B_UUID` | in repo |
 | `llm-c` | `compose/gpu3.yaml` | `lss-internal` | `GPU_SLOT_C_UUID` | in repo |
-| `asr` | `compose/compose.yaml` | `lss-internal` | first free GPU in `placement.asr`, else CPU | in repo (`services/asr/`, `compose/compose.yaml`) |
-| `reframe` | `compose/compose.yaml` | `lss-internal` | first working GPU in `placement.reframe`, else CPU | in repo (`services/reframe/`): `POST /reframe` → vertical clip, port 8092 (not published) |
+| `asr` | `compose/compose.yaml` | `lss-internal` | first free GPU in `placement.asr` | in repo (`services/asr/`, `compose/compose.yaml`) |
+| `reframe` | `compose/compose.yaml` | `lss-internal` | first working GPU in `placement.reframe` | in repo (`services/reframe/`): `POST /reframe` → vertical clip, port 8092 (not published) |
 | `fetch` | `compose/compose.yaml` | `lss-internal` + `lss-egress` | — | in repo: `POST /fetch` → ingest bundle, `GET /health` on port 8090 (not published) |
 | `session-login`, `egress-proxy` (+ `cloudflared-login`, `session-check`) | `compose/session-login.yaml` (own project `lss-login`) | own internal networks; never `lss-internal`; out only through the allowlist proxy | — | in repo (#26); see [docs/security/session-login.md](docs/security/session-login.md) |
-| `tts` | `compose/compose.yaml` | `lss-internal` | first GPU in `placement.tts` with enough free VRAM, else CPU | in repo: OpenAI-compatible `POST /v1/audio/speech` on port 8093 (not published); see [services/tts](services/tts/README.md) |
-| `mcp-gateway`, `orchestrator`, `translate`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
+| `orchestrator` | `compose/compose.yaml` | `lss-internal` | — | in repo (`services/orchestrator/`): `POST /jobs`, `GET /jobs/<id>` on port 8095 (not published) |
+| `mcp-gateway`, `translate`, `uploader`, `cloudflared` | — | see map | — | planned (§14) |
 
 `compose/host-ports*.yaml` are debug overlays that publish slots on `127.0.0.1:18080+` for `lss slots check`; they attach the slot to a normal network, so leave them out in normal operation.
+
+#### Running a job
+
+```bash
+docker compose up -d                                                # all services of the chain
+docker compose exec orchestrator lss run <url> --lang ja            # one job, waits for the result
+```
+
+The finished video is `data/jobs/<job_id>/out/final.mp4`; `result.json` next to it has the texts, credits and warnings. The same over HTTP, from another container on `lss-internal`: `POST http://orchestrator:8095/jobs {"url": "…", "target_lang": "ja"}` → `job_id`, poll `GET /jobs/<job_id>`, then `GET /jobs/<job_id>/result`; `POST /jobs/<job_id>/cancel` stops a job and deletes its files.
+
+Built so far (prototype): queued jobs are in flight together. Each stage runs on the GPU its task prefers (one stage at a time per GPU), and a GPU finishes all queued work for its loaded model before it swaps (all transcriptions, then all scripts, ...); stages on different GPUs overlap, and each video is delivered when it finishes (`src/lss/orchestrator/scheduler.py`). With `LSS_GPU_BROKER_URL` set, the orchestrator holds the GPU leases (`docs/gpu-broker.md`). ASR, reframe and TTS wait for a GPU and never fall back to the CPU unless `allow_cpu_fallback: true`. Also built: retries, `deferred_gpu_busy`, cancel, resume after a restart (§5.4). Not built yet: the outside-workload policy of §5.2, the CPU-spill check (§5.3), the janitor (§9), MCP gateway and upload. The chain ends at `out/final.mp4`.
+
+Editing style: a source of up to 60 s is used whole. Speech is subtitled, never dubbed; the voice-over is commentary, also shown on screen, with a few sound effects. `narration.voiceover`, `captions.enabled` and `sfx` in the request control the parts.
 
 ### 4.2 When to split a service
 
@@ -512,9 +526,10 @@ Jobs take minutes, so the client submits and then polls. (The MCP spec now has e
   "clip_duration_sec": { "min": 20, "max": 60 },
   "focus": "punchline",                       // free-text hint
   "source_lang": "auto",                      // or an ISO code to force
-  "target_lang": "ja",                        // fixed to ja in v1; kept for future
+  "target_lang": "ja",                        // ja | en (prototype)
   "captions": { "enabled": true, "style": "standard", "position": "auto" },
-  "narration": { "enabled": true, "voice": "<speaker>", "speed": 1.1, "scene_description": true },
+  "narration": { "enabled": true, "voice": "<voice description>", "voiceover": "auto", "scene_description": true },
+                                              // voiceover: auto | none | minimal | full
   "sfx": { "enabled": true, "max": 4 },
   "priority": "fast"                          // fast | batch
 }
@@ -547,9 +562,14 @@ cancelled
       "source_range": { "start": 312.4, "end": 354.7 },
       "source_lang": "en",
       "highlight_reason": "…",
-      "subtitles_ja": "1\n00:00:00,000 --> …",  // full SRT text
-      "narration_script": "…",
-      "credits": ["Irodori-TTS (Aratako, MIT)"]
+      "subtitles": "1\n00:00:00,000 --> …",     // full SRT text of the translated speech (never dubbed)
+      "subtitles_lang": "ja",
+      "voiceover": "minimal",                 // none | minimal | full
+      "narration_script": "…",                // the spoken commentary
+      "hook_title": ["…", "…"],
+      "commentary": [{ "start": 3.1, "end": 4.6, "text": "…", "kind": "reaction", "speaker": null }],
+      "sfx": [{ "tag": "pop", "time_sec": 3.1 }],
+      "credits": ["Narration: Irodori-TTS (Aratako, MIT)", "Source: …"]
     }
   ],
   "notes": "…",
@@ -661,7 +681,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 | Gemma 4 E4B | ~6–10 GB | Multimodal; check runtime support ⚠️ |
 | SmolVLM2 2.2B | ~5 GB | Small |
 
-**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is described by a caption per target language (`tts.voices.<lang>`), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM, else on the CPU. The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
+**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is described by a caption per target language (`tts.voices.<lang>`), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM (on the CPU only with `allow_cpu_fallback: true`). The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
 
 ### 7.9 Sound effects
 

@@ -17,9 +17,10 @@ U1 = "GPU-00000000-0000-0000-0000-000000000001"
 U2 = "GPU-00000000-0000-0000-0000-000000000002"
 
 
-def three_gpu_config(asr=("gpu2", "gpu1", "cpu")):
+def three_gpu_config(asr=("gpu2", "gpu1", "cpu"), *, fallback=True):
     return Config.model_validate(
         {
+            "allow_cpu_fallback": fallback,
             "gpus": {
                 "gpu0": {"uuid": U0, "slot": "llm-a"},
                 "gpu1": {"uuid": U1, "slot": "llm-b"},
@@ -49,6 +50,11 @@ def test_candidates_follow_placement_order_with_uuids():
 def test_cpu_appended_when_placement_has_no_cpu():
     cands = candidates_for(three_gpu_config(asr=("gpu1",)))
     assert [c.name for c in cands] == ["gpu1", "cpu"]
+
+
+def test_without_cpu_fallback_only_the_gpus_are_tried():
+    assert [c.name for c in candidates_for(three_gpu_config(fallback=False))] == ["gpu2", "gpu1"]
+    assert [c.name for c in candidates_for(three_gpu_config(("cpu",), fallback=False))] == ["cpu"]
 
 
 def test_device_cpu_override_skips_gpus():

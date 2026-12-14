@@ -379,11 +379,6 @@ def cmd_tts(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    print("`lss run` is not implemented yet (README §14 phases 2-8)", file=sys.stderr)
-    return 2
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lss", description="Local Shorts Studio")
     sub = p.add_subparsers(dest="command", required=True)
@@ -491,9 +486,9 @@ def build_parser() -> argparse.ArgumentParser:
     register_sessions(sub)
     add_gpu_parser(sub)
 
-    r = sub.add_parser("run", help="process one video URL (not implemented yet)")
-    r.add_argument("url")
-    r.set_defaults(func=cmd_run)
+    from lss.orchestrator.cli import register as register_run
+
+    register_run(sub)
     return p
 
 

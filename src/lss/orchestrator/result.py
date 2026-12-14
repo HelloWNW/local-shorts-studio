@@ -1,0 +1,73 @@
+"""`result.json` (README §6.5) from the files the stages left in the job folder."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from lss.asr.srt import to_srt
+
+TTS_CREDIT = "Irodori-TTS (Aratako, MIT)"
+
+
+def read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def credits_for(job_dir: Path) -> list[str]:
+    """Narration engine and the source clip."""
+    out = []
+    if read_json(job_dir / "narration" / "narration.json").get("lines"):
+        out.append(f"Narration: {TTS_CREDIT}")
+    meta = read_json(job_dir / "src" / "meta.json")
+    url = meta.get("webpage_url") or meta.get("url")
+    if url:
+        out.append(f"Source: {meta['uploader']} - {url}" if meta.get("uploader") else f"Source: {url}")
+    return out
+
+
+def build_result(job_dir: Path, job: dict) -> dict:
+    req = job["request"]
+    meta = read_json(job_dir / "src" / "meta.json")
+    asr = read_json(job_dir / "asr" / "transcript.json")
+    highlight = read_json(job_dir / "highlight" / "segments.json")
+    segment = (highlight.get("segments") or [{}])[0]
+    script = read_json(job_dir / "narration" / "script.json")
+    spoken = read_json(job_dir / "narration" / "narration.json")
+    cues = read_json(job_dir / "subs" / "cues.json")
+    render = read_json(job_dir / "out" / "render.json")
+    # Render shows the speaker-labelled dialogue when there is one, else the plain translation (CONTRACTS).
+    shown = script.get("dialogue") or cues.get("cues") or []
+    start, end = segment.get("start"), segment.get("end")
+    duration = render.get("duration_sec") or render.get("duration")
+    if duration is None and start is not None and end is not None:
+        duration = round(end - start, 3)
+    clip = {
+        "title": script.get("title") or segment.get("title") or meta.get("title"),
+        "description": script.get("description"),
+        "duration_sec": duration,
+        "file": "out/final.mp4",
+        "thumbnail": "out/thumb.jpg" if (job_dir / "out" / "thumb.jpg").is_file() else None,
+        "source_url": meta.get("webpage_url") or meta.get("url") or req.get("url"),
+        "source_range": {"start": start, "end": end},
+        "source_lang": asr.get("language"),
+        "speechless": bool(highlight.get("speechless", asr.get("speechless"))),
+        "highlight_reason": segment.get("reason"),
+        "subtitles": to_srt(shown) if shown else "",
+        "subtitles_lang": cues.get("lang") or req["target_lang"],
+        "narration_script": "\n".join(x["text"] for x in spoken.get("lines") or []),
+        "voiceover": script.get("voiceover"),
+        "hook_title": script.get("hook_title") or [],
+        "commentary": [
+            {k: c.get(k) for k in ("start", "end", "text", "kind", "speaker")}
+            for c in script.get("captions") or []
+            if c.get("kind") != "narration"  # that text is narration_script
+        ],
+        "sfx": render.get("sfx") or [],
+        "credits": credits_for(job_dir),
+    }
+    return {"clips": [clip], "notes": "File paths are relative to the job folder.", "warnings": job["warnings"]}

@@ -25,6 +25,8 @@ docker compose up -d asr                   # ASR service on lss-internal (:8091)
 uv pip install -p .venv -e '.[fetch]'      # yt-dlp for the fetch stage
 .venv/bin/lss fetch <url> --meta-only      # Probe metadata + limits only
 .venv/bin/lss fetch <url> --out DIR --comments-top 20 --comments-depth 2   # Ingest bundle in DIR/src/
+docker compose up -d orchestrator          # Job queue + stage runner (POST /jobs, GET /jobs/<id> on lss-internal:8095); no GPU
+docker compose exec orchestrator lss run <url> --lang ja   # URL -> data/jobs/<id>/out/final.mp4 (needs the stage services)
 uv pip install -p .venv -e '.[reframe]'    # MediaPipe, TransNetV2, torch for `lss reframe`
 .venv/bin/lss reframe video.mp4 --start 30 --end 60   # Writes video.reframe.mp4 (9:16) + video.reframe.json
 docker compose up -d tts                   # Narration voice on lss-internal (:8093); model download: services/tts/README.md
@@ -89,6 +91,8 @@ compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
                            sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+  orchestrator/            store.py (SQLite queue), runner.py (stage order, retries, cancel, resume), stages.py (the only
+                           module that knows the other packages' APIs), fit.py (TTS fit loop), result.py, service.py, cli.py
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)
@@ -105,6 +109,7 @@ docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
 services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
 services/tts/              tts image (Irodori-TTS v5, torch cu126 for Pascal), pinned requirements, README
+services/orchestrator/     orchestrator image (CPU, ffmpeg)
 services/asr/              asr image (CUDA 12 + cuDNN 9, Python 3.12), pinned requirements, README
 services/reframe/          reframe image (torch cu126 on Debian 12, or CPU build), pinned requirements, README
 config/                    example configs (single GPU, three GPUs)

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from lss.config import Config
@@ -16,6 +20,9 @@ from lss.slots.manager import SlotManager
 
 TEXT_URL_ENV, VISION_URL_ENV = "LSS_LLM_TEXT_URL", "LSS_LLM_VISION_URL"
 TRANSPORT_TRIES = 3
+# Debugging aid: keep the exact messages and raw replies of one script, to try the same input on another model.
+TRACE_DIR_ENV, TRACE_LANG_ENV = "LSS_LLM_TRACE_DIR", "LSS_LLM_TRACE_LANG"  # language: ja unless set
+_trace: ContextVar[Path | None] = ContextVar("lss_llm_trace", default=None)
 Check = Callable[[Any], list[str]]
 
 
@@ -83,6 +90,51 @@ def _is_client_error(e: SlotError) -> bool:
     return ": HTTP 4" in str(e)  # the server refused the request itself: sending it again won't help
 
 
+def traced_script(write_script: Callable) -> Callable:
+    """With $LSS_LLM_TRACE_DIR set, record the first script written in $LSS_LLM_TRACE_LANG (one file, never more)."""
+
+    @functools.wraps(write_script)
+    def wrapper(job_dir, slots, lang, **options):
+        with _trace_to(Path(job_dir).name, lang):
+            return write_script(job_dir, slots, lang, **options)
+
+    return wrapper
+
+
+@contextlib.contextmanager
+def _trace_to(job: str, lang: str) -> Iterator[None]:
+    folder, path = os.environ.get(TRACE_DIR_ENV), None
+    if folder and lang == (os.environ.get(TRACE_LANG_ENV) or "ja"):
+        with contextlib.suppress(OSError):  # a trace that cannot be written must not fail the job
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            if not any(Path(folder).glob(f"*_{lang}_script.md")):
+                path = Path(folder) / f"{job}_{lang}_script.md"
+                path.write_text(f"# LLM input and raw replies: {lang} script of job {job}\n", encoding="utf-8")
+    token = _trace.set(path)
+    try:
+        yield
+    finally:
+        _trace.reset(token)
+
+
+def _record(step: str, round_: str, model: str, messages: list[dict], schema: dict, reply: str) -> None:
+    path = _trace.get()
+    if not path:
+        return
+
+    def text(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        return "\n".join(part.get("text") or "[image]" for part in content)
+
+    out = [f"\n## Step: {step} ({round_}), model {model}\n"]
+    out += [f"\n### {m['role']}\n\n~~~~text\n{text(m['content'])}\n~~~~\n" for m in messages]
+    out.append(f"\n### JSON schema the reply must follow\n\n~~~~json\n{json.dumps(schema, ensure_ascii=False)}\n~~~~\n")
+    out.append(f"\n### Raw reply\n\n~~~~text\n{reply}\n~~~~\n")
+    with contextlib.suppress(OSError), path.open("a", encoding="utf-8") as f:
+        f.write("".join(out))
+
+
 def ask(
     slots: SlotManager,
     task: str,
@@ -108,6 +160,7 @@ def ask(
     problems: list[str] = []
     for round_ in ("first", "repair"):
         result, model = _chat(slots, task, convo, schema, step, round_, calls, max_tokens, temperature, retry_wait)
+        _record(step, round_, model, convo, schema, result.content)
         try:
             data = result.json()
             problems = validate(data, schema) or (check(data) if check else [])

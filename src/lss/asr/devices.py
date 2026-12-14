@@ -40,7 +40,7 @@ def _gpu(cfg: Config, name: str) -> Candidate:
 def candidates_for(cfg: Config | None, device: str | None = None, *, task: str = "asr") -> list[Candidate]:
     """Devices to try, in order.
 
-    device=None walks `placement.<task>` (CPU is always the last resort); "cpu" forces CPU;
+    device=None walks `placement.<task>` (CPU last, only with `allow_cpu_fallback`); "cpu" forces CPU;
     a GPU name from `gpus` uses only that GPU.
     """
     if device == "cpu":
@@ -54,6 +54,8 @@ def candidates_for(cfg: Config | None, device: str | None = None, *, task: str =
             raise ValueError(f"unknown device '{device}' (choose cpu or one of: {', '.join(cfg.gpus)})")
         return [_gpu(cfg, device)]
     out = [CPU if name == "cpu" else _gpu(cfg, name) for name in getattr(cfg.placement, task)]
+    if not cfg.allow_cpu_fallback:  # wait for a GPU rather than load the CPU; `[cpu]` alone still means CPU
+        return [c for c in out if c.kind != "cpu"] or out
     if not any(c.kind == "cpu" for c in out):
         out.append(CPU)
     return out

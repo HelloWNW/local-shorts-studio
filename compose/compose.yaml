@@ -24,6 +24,41 @@ services:
           devices:
             - { driver: nvidia, device_ids: ["${GPU_SLOT_A_UUID}"], capabilities: [gpu] }
 
+  # orchestrator service: job queue and stage runner (README §4-§6). URL in, <job>/out/final.mp4 out.
+  # Only on lss-internal: it calls the other services by name and the LLM slots through lss.slots. No GPU, no internet.
+  # Run a job:  docker compose exec orchestrator lss run <url> --lang ja|en
+  # or over HTTP: POST http://orchestrator:8095/jobs {"url", "target_lang"}, then GET /jobs/<id>.
+  # Queue state is SQLite in the jobs folder, so a restart resumes an interrupted job after its last finished stage.
+  orchestrator:
+    build: { context: .., dockerfile: services/orchestrator/Dockerfile }
+    image: lss-orchestrator:local
+    environment:
+      LSS_JOBS_DIR: /data/jobs
+      LSS_CONFIG: /config/config.yaml
+      HOME: /tmp
+      LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}  # empty = take no GPU leases
+      LSS_LLM_TRACE_DIR: ${LSS_LLM_TRACE_DIR:-}  # debugging: e.g. /data/trace records one script's prompts and replies
+      LSS_STRATA_API_KEY: ${LSS_STRATA_API_KEY:-}  # only for slots.text_backend: strata
+    volumes:
+      - ${LSS_DATA_DIR:-../data}:/data
+      - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
+    networks: [lss-internal]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=${LSS_ORCHESTRATOR_TMP_SIZE:-512m},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: ${LSS_ORCHESTRATOR_PIDS_LIMIT:-256}
+    mem_limit: ${LSS_ORCHESTRATOR_MEM_LIMIT:-2g}
+    cpus: ${LSS_ORCHESTRATOR_CPUS:-2}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request as u; assert json.load(u.urlopen('http://localhost:8095/health', timeout=4))['status'] == 'ok'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # Fetch service (issue #21): URL -> ingest bundle in /data/jobs/<job_id>/src/. On lss-internal for the
   # orchestrator (http://fetch:8090) and on lss-egress for the internet. No published ports.
   # yt-dlp is pinned in docker/fetch/requirements.txt; bump it there and `docker compose build fetch`.
@@ -96,6 +131,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_ASR_PIDS_LIMIT:-256}
+    cpus: ${LSS_ASR_CPUS:-2}
     mem_limit: ${LSS_ASR_MEM_LIMIT:-8g}
     deploy:
       resources:
@@ -139,6 +175,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_REFRAME_PIDS_LIMIT:-512}
+    cpus: ${LSS_REFRAME_CPUS:-2}
     mem_limit: ${LSS_REFRAME_MEM_LIMIT:-6g}
     deploy:
       resources:
@@ -222,7 +259,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_TTS_PIDS_LIMIT:-512}
     mem_limit: ${LSS_TTS_MEM_LIMIT:-12g}
-    cpus: ${LSS_TTS_CPUS:-4}
+    cpus: ${LSS_TTS_CPUS:-2}
     deploy:
       resources:
         reservations:

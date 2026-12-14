@@ -137,8 +137,9 @@ def test_unknown_gpu_in_reframe_placement_rejected():
 def test_candidates():
     data = three_gpus()
     data["placement"]["reframe"] = ["gpu2", "gpu0"]
-    cfg = Config.model_validate(data)
-    assert candidates_for(cfg) == [GPU2, GPU0, CPU]  # CPU is always the last resort
+    assert candidates_for(Config.model_validate(data)) == [GPU2, GPU0]  # no CPU unless allowed
+    cfg = Config.model_validate({**data, "allow_cpu_fallback": True})
+    assert candidates_for(cfg) == [GPU2, GPU0, CPU]  # then CPU is the last resort
     assert candidates_for(cfg, "gpu0") == [GPU0]
     assert candidates_for(cfg, "cpu") == candidates_for(None) == [CPU]
     with pytest.raises(ValueError, match="unknown device"):
