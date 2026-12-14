@@ -100,14 +100,14 @@ def test_narrate_writes_the_contract_files(tmp_path, fake):
             "voice_caption": ja.voice_caption,
             "style_caption": ja.style_caption,
             "seed": ja.seed,
-            "reference": "bubbly",
+            "reference": "cute",
         },
     }
 
 
 def test_language_selects_the_voice(tmp_path, fake):
     narrate(job(tmp_path, "en"), TtsClient(fake.url), TtsSettings())
-    assert "American" in fake.requests[0]["irodori"]["voice_caption"]
+    assert "English speaker" in fake.requests[0]["irodori"]["voice_caption"]
     with pytest.raises(TtsError, match="no tts voice for language 'fr'"):
         narrate(tmp_path / "job1", TtsClient(fake.url), TtsSettings(), lang="fr")
 

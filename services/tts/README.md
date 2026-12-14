@@ -9,7 +9,7 @@ Japanese is the model's strong language; English quality is expected to be lower
 - **VRAM:** the model loads on the first request and stays loaded (`tts.idle_unload_sec: 0`), because loading takes far
   longer than a job's narration. `POST /unload` frees it.
 - **Voices:** `tts.voices.<lang>`, with a fixed seed. A voice is a caption (words) or a built-in `reference` clip. The
-  built-in `ja` and `en` voices are one young woman, bright and bubbly, from the reference `bubbly`.
+  built-in `ja` and `en` voices are one young woman with a cute, girlish voice, from the reference `cute` (`bubbly` is the earlier voice).
 - **Same voice on every line:** with a caption alone the voice changes from text to text, even with a fixed seed. A
   reference clip holds it. The clips in `src/lss/tts/voices/` are audio this project synthesized itself from a
   caption; they ship with the service. Audio or file paths sent by a client are refused: no cloning of real people.
