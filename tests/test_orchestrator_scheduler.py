@@ -142,6 +142,31 @@ class FakeBroker:
         return {"gpus": {g: {"leases": self.residents.get(g, [])} for g in ("gpu1", "gpu2", "gpu3")}}
 
 
+class NoRoomThenRoom(FakeBroker):
+    def __init__(self, refusals):
+        super().__init__()
+        self.refusals, self.bodies = refusals, []
+
+    def request(self, **body):
+        if self.refusals:
+            self.refusals -= 1
+            raise RuntimeError("not enough free VRAM")
+        self.bodies.append(body)
+        return super().request(**body)
+
+
+def test_tts_registers_as_resident_waits_for_room_and_is_only_marked_idle_afterwards():
+    broker, waited = NoRoomThenRoom(2), []
+    leases = broker_leases(broker, loaded=True)
+    leases.hold("gpu3", "tts", timeout=5, waiting=lambda: waited.append(True))
+    leases.release("gpu3")
+    (body,) = broker.bodies
+    assert body["owner"] == "tts" and body["ttl_sec"] == 0 and body["adopt"] is True
+    assert body["unload_url"] == "http://tts:8093/unload" and len(waited) == 2
+    assert [e[2] for e in broker.log if e[0] == "busy"] == [True, False]
+    assert not [e for e in broker.log if e[0] == "release"]
+
+
 class Slot:
     class cfg:
         gpus = {
@@ -156,21 +181,20 @@ class Slot:
         return type("C", (), {"loaded": lambda self: []})()
 
 
-def broker_leases(broker, unloaded):
-    return BrokerLeases(broker, slots=Slot, unload_tts=lambda: unloaded.append(True), poll=0.001)
+def broker_leases(broker, loaded=False):
+    return BrokerLeases(broker, slots=Slot, tts_url="http://tts:8093", tts_loaded=lambda: loaded, poll=0.001)
 
 
-def test_one_lease_per_batch_and_tts_unloads_before_giving_it_back(tmp_path):
+def test_one_lease_per_batch_and_tts_stays_a_resident(tmp_path):
     resident = {"id": "llm", "owner": "llm-a", "resident": True, "busy": False}
-    broker, unloaded = FakeBroker(residents={"gpu1": [resident]}), []
-    drain(tmp_path, Timeline(), leases=broker_leases(broker, unloaded))
+    broker = FakeBroker(residents={"gpu1": [resident]})
+    drain(tmp_path, Timeline(), leases=broker_leases(broker))
     asked = [(gpu, what) for op, gpu, what, _ in (e for e in broker.log if e[0] == "request")]
     assert asked.count(("gpu3", "tts")) == 1 and asked.count(("gpu3", "asr")) == 1
     assert ("gpu1", "text_llm") not in asked  # registered already: only marked busy, and unmarked after
     assert ("gpu2", "vlm") in asked
     marks = [e[2] for e in broker.log if e[0] == "busy" and e[1] == "llm"]
     assert marks and marks[0] is True and marks[-1] is False and len(marks) % 2 == 0
-    assert unloaded == [True]
     assert sum(e[0] == "release" for e in broker.log) == sum(not e[3] for e in broker.log if e[0] == "request")
 
 
@@ -179,7 +203,7 @@ def test_waiting_for_a_lease_shows_in_the_job_and_times_out(tmp_path, monkeypatc
 
     monkeypatch.setitem(rn.STAGES, "asr", rn.StageSpec(0.05, 1, "asr", gpu=True))
     broker = FakeBroker(queued=10**6)
-    rows = drain(tmp_path, Timeline(), jobs=("a",), leases=broker_leases(broker, []))
+    rows = drain(tmp_path, Timeline(), jobs=("a",), leases=broker_leases(broker))
     assert rows["a"]["status"] == st.DEFERRED and rows["a"]["error"]["code"] == "no_gpu_lease"
     assert broker.log[-1][0] == "release"  # the queued request does not stay behind
 
@@ -187,12 +211,12 @@ def test_waiting_for_a_lease_shows_in_the_job_and_times_out(tmp_path, monkeypatc
 def test_another_workers_busy_mark_is_left_alone(tmp_path):
     held = {"id": "llm", "owner": "llm-a", "resident": True, "busy": True}
     broker = FakeBroker(residents={"gpu1": [held]})
-    drain(tmp_path, Timeline(), jobs=("a",), leases=broker_leases(broker, []))
+    drain(tmp_path, Timeline(), jobs=("a",), leases=broker_leases(broker))
     assert not [e for e in broker.log if e[:2] == ("busy", "llm")]
 
 
 @pytest.mark.parametrize("lane", ["cpu", "net"])
 def test_no_lease_without_a_gpu_model(lane):
     broker = FakeBroker()
-    broker_leases(broker, []).hold(lane, "asr" if lane == "cpu" else "net", timeout=1, waiting=lambda: None)
+    broker_leases(broker).hold(lane, "asr" if lane == "cpu" else "net", timeout=1, waiting=lambda: None)
     assert broker.log == []

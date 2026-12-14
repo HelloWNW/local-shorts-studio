@@ -195,10 +195,15 @@ def broker_leases(stages) -> BrokerLeases | None:
     if not url:
         return None
 
-    def unload_tts() -> None:
-        stages.call("POST", stages.urls["tts"] + "/unload", {}, timeout=60)
+    def tts_loaded() -> bool:
+        try:
+            return bool(stages.call("GET", stages.urls["tts"] + "/health", None, timeout=15).get("loaded"))
+        except StageError:
+            return False
 
-    return BrokerLeases(BrokerClient(url), slots=lambda: stages.slots, unload_tts=unload_tts)
+    return BrokerLeases(
+        BrokerClient(url), slots=lambda: stages.slots, tts_url=stages.urls["tts"], tts_loaded=tts_loaded
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
