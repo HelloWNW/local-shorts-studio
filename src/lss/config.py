@@ -127,33 +127,38 @@ class SlotSettings(_Strict):
 
 
 class TtsVoice(_Strict):
-    """A voice described in words (no reference audio, so no cloning of real people)."""
+    """A voice described in words, or one of the built-in reference voices.
+
+    `reference` names a clip that ships with the service: audio this project synthesized itself, never a recording
+    of a person. With it every line is spoken in the same voice (a caption alone gives a different one per text),
+    and `voice_caption` is only a description: the model takes a caption or a reference, not both.
+    """
 
     voice_caption: str = Field(min_length=1)  # who speaks
     style_caption: str | None = None  # how it is spoken
     tag: str | None = None  # delivery tag put before every line, e.g. "[calm, measured narration]"
+    reference: Literal["bubbly"] | None = None  # built-in voice clip (lss/tts/voices/<name>.wav)
     seed: int = Field(default=20251213, ge=0)  # fixed: the same voice and audio on every run
     speed: float = Field(default=1.0, ge=0.5, le=2.0)  # speaking rate: the audio is time-stretched, pitch kept
 
 
-# The owner's choice: a young woman, "girl"-like and lively, speaking about twice as fast as a narrator.
+# The owner's choice: a young woman, bright and bubbly, speaking 1.75 times as fast as the model does. One built-in
+# reference clip keeps her voice the same from line to line, in every language.
 NARRATOR_SPEED = 1.75
 
 
 def _default_voices() -> dict[str, TtsVoice]:
+    shared = {"tag": "[excited, lively]", "reference": "bubbly", "speed": NARRATOR_SPEED}
     return {
         "ja": TtsVoice(
-            voice_caption="若い女の子らしい、可愛くて高めの声。ノリがよくて元気いっぱい。",
-            style_caption="ショート動画の実況のように、明るくツッコミを入れながら早口で話す。",
-            tag="[cute, playful, fast-paced]",
-            speed=NARRATOR_SPEED,
+            voice_caption="二十代の女性の、弾むように明るい声。声は高めで、とても元気。",
+            style_caption="友達に面白い話をするように、勢いよく楽しそうに話す。",
+            **shared,
         ),
         "en": TtsVoice(
-            voice_caption="A young woman with a cute, girlish, high-pitched voice, lively and playful, "
-            "a native English speaker.",
-            style_caption="Playful short-video commentary, quick and teasing, with clear pronunciation.",
-            tag="[cute, playful, fast-paced]",
-            speed=NARRATOR_SPEED,
+            voice_caption="A cheerful woman in her twenties with a bright, bubbly voice and an American accent.",
+            style_caption="Excited and playful, like telling a friend a funny story, speaking quickly.",
+            **shared,
         ),
     }
 

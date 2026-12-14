@@ -36,7 +36,7 @@ reframe:
 tts:
   min_free_vram_mb: 7500             # skip a GPU with less free VRAM (int8 model: 6000)
   idle_unload_sec: 0                 # 0 = keep loaded (loading takes longer than a job's narration)
-  # voices:                          # voice described in words, per target language (ja and en are built in)
+  # voices:                          # per target language; a voice described in words (ja and en are built in)
   #   en: {voice_caption: "A calm, warm adult male narrator.", style_caption: "Calm, clear narration.", seed: 7}
 # render:
 #   allow_cpu_fallback: false   # true: libx264 when no GPU lease is free or NVENC fails

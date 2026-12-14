@@ -8,8 +8,13 @@ Japanese is the model's strong language; English quality is expected to be lower
   process pinned to one GPU by UUID. A GPU with less than `tts.min_free_vram_mb` free is skipped.
 - **VRAM:** the model loads on the first request and stays loaded (`tts.idle_unload_sec: 0`), because loading takes far
   longer than a job's narration. `POST /unload` frees it.
-- **Voices:** described by captions (`tts.voices.<lang>`), with a fixed seed. Reference audio and voice uploads are
-  refused: no cloning of real people. The built-in `ja` and `en` voices are a young woman, lively and girlish.
+- **Voices:** `tts.voices.<lang>`, with a fixed seed. A voice is a caption (words) or a built-in `reference` clip. The
+  built-in `ja` and `en` voices are one young woman, bright and bubbly, from the reference `bubbly`.
+- **Same voice on every line:** with a caption alone the voice changes from text to text, even with a fixed seed. A
+  reference clip holds it. The clips in `src/lss/tts/voices/` are audio this project synthesized itself from a
+  caption; they ship with the service. Audio or file paths sent by a client are refused: no cloning of real people.
+- **No cut-off lines:** the model speaks into a predicted length. If a line is still loud at its very end, the service
+  generates it again with a longer one (at most twice).
 - **Speed:** `tts.voices.<lang>.speed` (built-in: 1.75; a voice you add: 1.0). The model speaks at its own pace and the
   service time-stretches the audio with ffmpeg `atempo`, pitch kept. After changing it, set
   `narration.units_per_sec` (the script's length budget) to match.
@@ -17,7 +22,7 @@ Japanese is the model's strong language; English quality is expected to be lower
 ## API (on `lss-internal`, `http://tts:8093`)
 
 ```
-POST /v1/audio/speech            OpenAI-compatible, voice "none" + irodori.voice_caption; header X-LSS-TTS-Device
+POST /v1/audio/speech            OpenAI-compatible, voice "none" + irodori.voice_caption or .reference; header X-LSS-TTS-Device
 POST /v1/audio/speech/duration   predicted length, without synthesizing
 POST /unload                     free the VRAM
 GET  /health
@@ -66,12 +71,17 @@ some Docker setups (we measured about 8 MB/s: the model then takes minutes to lo
 
 ### Speed: time stretch, not the model's rate control
 
-Error rate of speech recognition on 3 ja + 3 en lines of the default voice:
+Error rate of speech recognition on 3 ja + 3 en lines of a caption voice:
 
 | Speed | 1.0 | 1.5 | 1.75 | 2.0 |
 |---|---|---|---|---|
 | Model's own (`duration_scale`), ja / en | 0% / 0% | 2% / 11% | 31% / 11% | 52% / 37% |
 | ffmpeg `atempo`, ja / en | (same) | 0% / 0% | 0% / 0% | 0% / 5% |
+
+Use `speed` (the time stretch) to make a voice faster, never `irodori.duration_scale` below 1.
+
+Reference against caption alone (5 ja + 5 en lines, one of 2 characters to one of 50, normal speed): recognition error
+ja 5.4% / en 2.6% with the reference, 6.5% / 2.6% with the caption.
 
 - CPU fallback (only with `allow_cpu_fallback: true`): about 25-35x real time on a busy machine.
 - With the vision model (about 8.9 GB) on an 11 GB card, tts does not fit next to it.

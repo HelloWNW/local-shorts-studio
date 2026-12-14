@@ -10,7 +10,7 @@ import wave
 import pytest
 
 from lss.tts import service as svc
-from lss.tts.audio import StretchError, stretch
+from lss.tts.audio import StretchError, ends_abruptly, stretch
 from lss.tts.engine import Reply
 
 
@@ -71,3 +71,59 @@ def test_stretch_shortens_and_keeps_the_format():
     with wave.open(io.BytesIO(stretch(tone(2.0), 2.0))) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (48_000, 1, 2)
         assert w.getnframes() / 48_000 == pytest.approx(1.0, abs=0.05)
+
+
+class Replies(FakeEngine):
+    def __init__(self, *bodies):
+        super().__init__(None)
+        self.bodies = list(bodies)
+
+    def request(self, path, data):
+        self.body = self.bodies.pop(0)
+        return super().request(path, data)
+
+
+def quiet_end(wav):
+    with wave.open(io.BytesIO(wav)) as w:
+        params, frames = w.getparams(), w.readframes(w.getnframes())
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(frames + bytes(48_000 // 5))
+    return out.getvalue()
+
+
+def test_speech_cut_at_the_end_is_generated_again_with_a_longer_budget():
+    cut, whole = tone(0.3), quiet_end(tone(0.3))
+    assert ends_abruptly(cut) and not ends_abruptly(whole) and not ends_abruptly(b"not a wav")
+    engine = Replies(cut, whole)
+    assert svc.TtsService(engine).speech("/v1/audio/speech", {"input": "a"})[1] == whole
+    assert [r["irodori"].get("duration_scale") for r in engine.sent] == [None, 1.15]
+
+
+def test_the_retries_are_limited_and_a_length_chosen_by_the_client_is_kept():
+    engine = Replies(*[tone(0.3)] * 3)
+    assert svc.TtsService(engine).speech("/v1/audio/speech", {"input": "a"})[0] == 200
+    assert [r["irodori"].get("duration_scale") for r in engine.sent] == [None, 1.15, 1.3]
+    engine = Replies(tone(0.3))
+    svc.TtsService(engine).speech("/v1/audio/speech", {"input": "a", "irodori": {"seconds": 1.0}})
+    assert len(engine.sent) == 1
+
+
+def test_a_reference_voice_is_named_and_replaces_the_caption():
+    engine = FakeEngine(b"wav")
+    body = {"input": "a", "irodori": {"reference": "bubbly", "voice_caption": "x", "style_caption": "y"}}
+    assert svc.TtsService(engine).speech("/v1/audio/speech", body)[0] == 200
+    sent = engine.sent[0]["irodori"]
+    assert sent == {"style_caption": "y", "ref_wav": str(svc.REFERENCES["bubbly"])}
+    with wave.open(sent["ref_wav"]) as w:
+        assert w.getframerate() == 48_000
+
+
+@pytest.mark.parametrize(
+    "irodori", [{"reference": "../bubbly"}, {"reference": ["bubbly"]}, {"ref_wav": "/tmp/a.wav"}, {"ref_wavs": []}]
+)
+def test_clients_cannot_bring_their_own_reference_audio(irodori):
+    engine = FakeEngine(b"wav")
+    assert svc.TtsService(engine).speech("/v1/audio/speech", {"input": "a", "irodori": irodori})[0] == 400
+    assert engine.sent == []

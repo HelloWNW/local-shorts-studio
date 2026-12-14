@@ -8,8 +8,10 @@
     python -m lss.tts.service [--port 8093] [--config /config/config.yaml]
     python -m lss.tts.service download               model download into $HF_HOME (needs network)
 
-Voices are described by captions only. Reference audio (voice cloning), voice uploads, continuation and LoRA paths of
-the upstream server are refused here: the project does not clone real people's voices.
+Voices are described by captions, or by `irodori.reference`: the name of a clip that ships with this package (audio
+the project synthesized itself), so that every line has the same voice. Reference audio or paths from a client, voice
+uploads, continuation and LoRA paths of the upstream server are refused: the project does not clone real people's
+voices. A line whose speech runs into the end of its length budget is generated again with a longer one.
 Devices follow placement.tts with fallback, then CPU (lss.tts.engine). If LSS_TTS_API_KEY is set, POST requests need
 `Authorization: Bearer <key>`.
 """
@@ -28,7 +30,7 @@ from pathlib import Path
 
 from lss.asr.devices import candidates_for
 from lss.config import DEFAULT_TTS_CHECKPOINT, TTS_BASE_CHECKPOINT, Config, TtsSettings, load_config
-from lss.tts.audio import StretchError, stretch
+from lss.tts.audio import StretchError, ends_abruptly, stretch
 from lss.tts.engine import Engine, EngineError
 
 MAX_BODY = 64 * 1024
@@ -48,10 +50,13 @@ MODELS: dict[str, tuple[str, list[str] | None]] = {
         ["int8-weight-only/*", "tokenizer/*"],
     ),
 }
+REFERENCES = {p.stem: p for p in (Path(__file__).parent / "voices").glob("*.wav")}  # our own synthetic voices
+LONGER_BUDGETS = (1.15, 1.3)  # duration_scale factors for a line whose speech was cut at the end
 SPEECH_PATHS = ("/v1/audio/speech", "/v1/audio/speech/duration")
 TOP_FIELDS = {"model", "input", "voice", "response_format", "speed", "irodori"}
 IRODORI_FIELDS = {
     "voice_caption",
+    "reference",
     "style_caption",
     "seed",
     "num_steps",
@@ -93,6 +98,13 @@ def clean_request(body) -> dict:
         raise BadRequest("irodori must be a JSON object")
     if unknown := set(opts) - IRODORI_FIELDS:
         raise BadRequest(f"unsupported irodori option(s): {', '.join(sorted(unknown))}")
+    if "reference" in opts:
+        opts = dict(opts)
+        name = opts.pop("reference")
+        if not isinstance(name, str) or name not in REFERENCES:
+            raise BadRequest(f"irodori.reference must be one of: {', '.join(sorted(REFERENCES))}")
+        opts.pop("voice_caption", None)  # the model takes a caption or a reference, not both
+        opts["ref_wav"] = str(REFERENCES[name])
     speed = body.get("speed", 1.0)
     if not isinstance(speed, int | float) or not 0.5 <= speed <= 4.0:
         raise BadRequest("speed must be a number from 0.5 to 4.0")
@@ -122,7 +134,7 @@ class TtsService:
         if speed != 1.0:
             req["response_format"] = "wav"
         try:
-            r = self.engine.request(path, json.dumps(req, ensure_ascii=False).encode("utf-8"))
+            r = self._generate(path, req)
         except EngineError as e:
             return _json(503, {**_error("tts_failed", "retryable_device", str(e)), "attempts": e.attempts})
         data = r.body
@@ -132,6 +144,25 @@ class TtsService:
             except (StretchError, ValueError, KeyError, TypeError) as e:
                 return _json(500, _error("speed_failed", "internal", str(e)))
         return r.status, data, r.content_type, {**r.headers, "X-LSS-TTS-Device": r.device}
+
+    def _generate(self, path: str, req: dict):
+        """The child's answer. Speech that is still loud at the very end is generated again with a longer budget."""
+
+        def send(body: dict):
+            return self.engine.request(path, json.dumps(body, ensure_ascii=False).encode("utf-8"))
+
+        r = send(req)
+        opts = req["irodori"]
+        fixed = "seconds" in opts  # the client chose the length
+        if path.endswith("/duration") or fixed or req.get("response_format", "wav") != "wav":
+            return r
+        for factor in LONGER_BUDGETS:
+            if r.status != 200 or not ends_abruptly(r.body):
+                break
+            scale = float(opts.get("duration_scale", 1.0)) * factor
+            print(f"tts: speech cut at the end, again with duration_scale {scale:.2f}", file=sys.stderr, flush=True)
+            r = send({**req, "irodori": {**opts, "duration_scale": round(scale, 3)}})
+        return r
 
     def health(self) -> dict:
         e = self.engine

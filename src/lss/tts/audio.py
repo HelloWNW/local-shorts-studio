@@ -6,15 +6,39 @@ normal speech stays clear (services/tts/README.md has the measurements).
 
 from __future__ import annotations
 
+import array
 import io
+import math
 import subprocess
+import sys
 import wave
 
 SAMPLE_RATE = 48_000
+TAIL_SEC = 0.06
+TAIL_DBFS = -25.0  # speech that ends by itself has faded well below this; louder means it was cut off
 
 
 class StretchError(RuntimeError):
     pass
+
+
+def ends_abruptly(wav: bytes) -> bool:
+    """True when a 16-bit WAV is still loud in its last few milliseconds. False for anything unreadable."""
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as w:
+            if w.getsampwidth() != 2:
+                return False
+            n = min(w.getnframes(), int(w.getframerate() * TAIL_SEC))
+            w.setpos(w.getnframes() - n)
+            samples = array.array("h", w.readframes(n))
+    except (wave.Error, EOFError):
+        return False
+    if not samples:
+        return False
+    if sys.byteorder == "big":
+        samples.byteswap()
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768
+    return rms > 10 ** (TAIL_DBFS / 20)
 
 
 def stretch(wav: bytes, rate: float) -> bytes:
