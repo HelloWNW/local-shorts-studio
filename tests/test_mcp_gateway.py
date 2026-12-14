@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 
 from lss.mcp_gateway.auth import Authenticator, ConfigError
 from lss.mcp_gateway.server import orchestrator_client
-from lss.mcp_gateway.service import build_app, main
+from lss.mcp_gateway.service import build_app, main, parse_origins
 from lss.orchestrator.http import make_server
 from lss.sessions.access import AccessVerifier
 from mcp_fake_orchestrator import JOB_ID, FakeOrchestrator
@@ -115,6 +115,20 @@ def test_foreign_host_and_origin_are_refused(client, signer):
     assert rpc(client, "tools/list", token=token, headers={"Host": "evil.example"}).status_code == 421
     assert rpc(client, "tools/list", token=token, headers={"Origin": "https://evil.example"}).status_code == 403
     assert rpc(client, "tools/list", token=token, headers={"Origin": "https://claude.ai"}).status_code == 200
+
+
+def test_extra_origins_are_allowed(auth, signer):
+    app = build_app(auth, lambda *a: {}, PUBLIC, parse_origins(" https://agent.example , "))
+    with TestClient(app, base_url=f"https://{PUBLIC}") as c:
+        token = signer.token(time.time())
+        assert rpc(c, "tools/list", token=token, headers={"Origin": "https://agent.example"}).status_code == 200
+        assert rpc(c, "tools/list", token=token, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+@pytest.mark.parametrize("bad", ["http://agent.example", "https://*.example", "https://agent.example/path"])
+def test_bad_extra_origins_are_refused(bad):
+    with pytest.raises(ValueError):
+        parse_origins(bad)
 
 
 @pytest.mark.parametrize(

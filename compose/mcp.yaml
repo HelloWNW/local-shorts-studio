@@ -15,6 +15,7 @@ services:
       ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
       MCP_ACCESS_AUD: ${MCP_ACCESS_AUD:-}
       MCP_ALLOWED_EMAILS: ${MCP_ALLOWED_EMAILS:-}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}  # extra client origins, e.g. https://agent.meta.ai
       MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}  # optional fallback; empty = off
       LSS_EGRESS_PROXY: http://mcp-egress-proxy:3128
       HOME: /tmp
