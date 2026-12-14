@@ -62,6 +62,8 @@ CLOUDFLARE_TUNNEL_TOKEN=...
 ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
 MCP_ACCESS_AUD=...
 MCP_ALLOWED_EMAILS=you@example.com
+# MCP_ALLOWED_ORIGINS=https://agent.meta.ai   # extra Origin headers to accept (claude.ai is built in); a client
+#   whose Origin is not listed gets 403 "Invalid Origin header" even with a valid token
 ```
 
 ```bash
