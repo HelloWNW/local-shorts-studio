@@ -28,6 +28,7 @@ from pathlib import Path
 
 from lss.asr.devices import candidates_for
 from lss.config import DEFAULT_TTS_CHECKPOINT, TTS_BASE_CHECKPOINT, Config, TtsSettings, load_config
+from lss.tts.audio import StretchError, stretch
 from lss.tts.engine import Engine, EngineError
 
 MAX_BODY = 64 * 1024
@@ -92,6 +93,11 @@ def clean_request(body) -> dict:
         raise BadRequest("irodori must be a JSON object")
     if unknown := set(opts) - IRODORI_FIELDS:
         raise BadRequest(f"unsupported irodori option(s): {', '.join(sorted(unknown))}")
+    speed = body.get("speed", 1.0)
+    if not isinstance(speed, int | float) or not 0.5 <= speed <= 4.0:
+        raise BadRequest("speed must be a number from 0.5 to 4.0")
+    if speed != 1.0 and body.get("response_format", "wav") != "wav":
+        raise BadRequest("speed other than 1.0 needs response_format wav")
     return {**body, "model": "irodori-tts", "voice": "none", "irodori": opts}
 
 
@@ -111,11 +117,21 @@ class TtsService:
             req = clean_request(body)
         except BadRequest as e:
             return _json(400, _error("bad_request", "non_retryable_input", str(e)))
+        # The model always speaks at its own pace; the rate is applied to its audio (lss.tts.audio).
+        speed = float(req.pop("speed", 1.0))
+        if speed != 1.0:
+            req["response_format"] = "wav"
         try:
             r = self.engine.request(path, json.dumps(req, ensure_ascii=False).encode("utf-8"))
         except EngineError as e:
             return _json(503, {**_error("tts_failed", "retryable_device", str(e)), "attempts": e.attempts})
-        return r.status, r.body, r.content_type, {**r.headers, "X-LSS-TTS-Device": r.device}
+        data = r.body
+        if speed != 1.0 and r.status == 200:
+            try:
+                data = _at_speed(path, data, speed)
+            except (StretchError, ValueError, KeyError, TypeError) as e:
+                return _json(500, _error("speed_failed", "internal", str(e)))
+        return r.status, data, r.content_type, {**r.headers, "X-LSS-TTS-Device": r.device}
 
     def health(self) -> dict:
         e = self.engine
@@ -139,6 +155,14 @@ class TtsService:
             return {}
         refs = {r: self.hf_home / "hub" / f"models--{r.replace('/', '--')}" / "refs" / "main" for r in repos}
         return {r: p.is_file() for r, p in refs.items()}
+
+
+def _at_speed(path: str, data: bytes, speed: float) -> bytes:
+    """The child's answer, `speed` times as fast: audio is stretched, a predicted duration is divided."""
+    if path.endswith("/duration"):
+        answer = json.loads(data)
+        return json.dumps({**answer, "seconds": round(float(answer["seconds"]) / speed, 3)}).encode("utf-8")
+    return stretch(data, speed)
 
 
 def _json(status: int, payload: dict) -> tuple[int, bytes, str, dict[str, str]]:

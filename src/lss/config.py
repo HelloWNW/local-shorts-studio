@@ -13,8 +13,9 @@ from lss.gpus import DetectedGpu
 TASKS = ("text_llm", "vlm", "asr", "reframe", "tts", "render")
 CPU_TASKS = ("asr", "reframe", "tts")  # tasks whose placement list may contain "cpu"
 TTS_BASE_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small"  # fp32; what tts runs on CPU
-# int8 weights (bf16 compute, also on Pascal): same ASR error rate as fp32, 5.6 GB peak VRAM instead of 8.9
-DEFAULT_TTS_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only"
+# fp32 is the fastest and needs the least CPU (int8 dequantizes layer by layer: 2-4x slower on 2 CPUs), at about twice
+# the VRAM. "Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only" is the choice for a card with less than 8 GB free.
+DEFAULT_TTS_CHECKPOINT = TTS_BASE_CHECKPOINT
 MAX_SLOTS = 3
 STRATA_SLOT = "llm-a"  # the slot compose/strata-text.yaml replaces
 
@@ -132,20 +133,27 @@ class TtsVoice(_Strict):
     style_caption: str | None = None  # how it is spoken
     tag: str | None = None  # delivery tag put before every line, e.g. "[calm, measured narration]"
     seed: int = Field(default=20251213, ge=0)  # fixed: the same voice and audio on every run
-    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)  # speaking rate: the audio is time-stretched, pitch kept
+
+
+# The owner's choice: a young woman, "girl"-like and lively, speaking about twice as fast as a narrator.
+NARRATOR_SPEED = 1.75
 
 
 def _default_voices() -> dict[str, TtsVoice]:
     return {
         "ja": TtsVoice(
-            voice_caption="落ち着いた、温かみのある大人の男性ナレーターの声。",
-            style_caption="落ち着いた聞き取りやすいナレーション。自然な抑揚で、はっきりと話す。",
-            tag="[calm, engaging narration]",
+            voice_caption="若い女の子らしい、可愛くて高めの声。ノリがよくて元気いっぱい。",
+            style_caption="ショート動画の実況のように、明るくツッコミを入れながら早口で話す。",
+            tag="[cute, playful, fast-paced]",
+            speed=NARRATOR_SPEED,
         ),
         "en": TtsVoice(
-            voice_caption="A calm, warm adult male narrator with a clear voice, a native English speaker.",
-            style_caption="Calm, clear narration in English with natural intonation and crisp articulation.",
-            tag="[calm, engaging narration]",
+            voice_caption="A young woman with a cute, girlish, high-pitched voice, lively and playful, "
+            "a native English speaker.",
+            style_caption="Playful short-video commentary, quick and teasing, with clear pronunciation.",
+            tag="[cute, playful, fast-paced]",
+            speed=NARRATOR_SPEED,
         ),
     }
 
@@ -155,8 +163,8 @@ class TtsSettings(_Strict):
 
     url: str = "http://tts:8093"  # env LSS_TTS_URL overrides
     voices: dict[str, TtsVoice] = Field(default_factory=_default_voices)
-    min_free_vram_mb: int = Field(default=6000, ge=0)  # skip a GPU with less free VRAM (fp32: use 9000)
-    idle_unload_sec: int = Field(default=300, ge=0)  # free the VRAM after this idle time; 0 = keep loaded
+    min_free_vram_mb: int = Field(default=7500, ge=0)  # skip a GPU with less free VRAM (int8: 6000)
+    idle_unload_sec: int = Field(default=0, ge=0)  # free the VRAM after this idle time; 0 = keep loaded (load: minutes)
 
     @model_validator(mode="after")
     def _merge_voices(self) -> TtsSettings:

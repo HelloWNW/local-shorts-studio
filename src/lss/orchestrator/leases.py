@@ -16,7 +16,7 @@ from typing import Any
 from lss.orchestrator.errors import RETRYABLE_GPU, StageError
 
 # Peak VRAM in MB (docs/benchmarks.md, services/tts/README.md).
-VRAM_MB = {"asr": 3000, "reframe": 2000, "tts": 6000, "text_llm": 11000, "vlm": 9500}
+VRAM_MB = {"asr": 3000, "reframe": 2000, "tts": 7500, "text_llm": 11000, "vlm": 9500}
 RESIDENT = ("text_llm", "vlm")
 TTL_SEC = 90
 OWNER = "orchestrator"

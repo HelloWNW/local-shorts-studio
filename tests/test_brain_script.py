@@ -130,7 +130,7 @@ def test_caption_chunks():
 
 def test_narration_captions_follow_measured_durations():
     lines = [{"start": 1.0, "end": 5.0, "text": "one two three four five six seven eight"}]
-    est = narration_captions(lines, "en")
+    est = narration_captions(lines, "en", per_sec=2.5)  # 8 words in 3.2 s
     assert est[0]["start"] == 1.0 and est[-1]["end"] == pytest.approx(4.2)
     real = narration_captions(lines, "en", durations=[2.0])
     assert [c["end"] for c in real] == [2.0, 3.0] and {c["line"] for c in real} == {0}
