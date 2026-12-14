@@ -681,7 +681,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 | Gemma 4 E4B | ~6–10 GB | Multimodal; check runtime support ⚠️ |
 | SmolVLM2 2.2B | ~5 GB | Small |
 
-**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is described by a caption per target language (`tts.voices.<lang>`), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM (on the CPU only with `allow_cpu_fallback: true`). The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
+**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is set per target language (`tts.voices.<lang>`): a caption, or a built-in reference clip the project synthesized itself (the default, so every line sounds the same), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM (on the CPU only with `allow_cpu_fallback: true`). The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
 
 ### 7.9 Sound effects
 
