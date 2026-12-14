@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -16,6 +17,15 @@ def read_json(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def fingerprint(path: Path) -> dict:
+    """SHA-256 and size of the finished video, as the store keeps them."""
+    try:
+        with path.open("rb") as f:
+            return {"video_sha256": hashlib.file_digest(f, "sha256").hexdigest(), "video_size": path.stat().st_size}
+    except OSError:
+        return {"video_sha256": None, "video_size": None}
 
 
 def credits_for(job_dir: Path) -> list[str]:

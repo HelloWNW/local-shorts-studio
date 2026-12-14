@@ -96,8 +96,10 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
                            sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
-  mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), auth.py
+  mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), media.py (signed /m/ links), auth.py
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
+  review/                  approve -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,
+                           library.py, routes.py (reviews, media with Range, /system), youtube.py (mock); docs/mcp.md
   monitor/                 read-only web page of queue, GPUs and timeline (:8097, /monitor/): jobs.py (job folders),
                            system.py (nvidia-smi, broker), collector.py (shared cached reading), server.py, static/
   orchestrator/            store.py (SQLite queue), scheduler.py (lanes, what runs next), share.py (jobs on
@@ -172,6 +174,7 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `TOKEN_ENCRYPTION_KEY` | when built | Key for encrypting the refresh token (name inferred from the design) |
 | `SESSION_PUBLIC_KEY` / `SESSION_ENCRYPTION_KEY` | for session-login | Sealed-box key pair from `lss sessions keygen`; session-login gets only the public key |
 | `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | for session-login | Separate tunnel + Cloudflare Access app for the login host |
+| `MCP_MEDIA_KEY`, `LSS_LIBRARY_DIR` | no | Key for signed video links; host folder for approved videos |
 | `LSS_TTS_URL`, `LSS_TTS_API_KEY` | no | tts service address for `lss tts`; optional bearer token |
 | `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 

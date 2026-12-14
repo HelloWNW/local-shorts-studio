@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from lss.mcp_gateway.media import PREFIX
 from lss.sessions.access import AccessError, AccessVerifier
 
 MIN_BEARER_LEN = 32
@@ -68,10 +69,12 @@ class Authenticator:
 
 
 class AuthMiddleware:
-    """Pure ASGI, so it covers every path and method of the app behind it, streaming included."""
+    """Pure ASGI, so it covers every path and method of the app behind it, streaming included.
 
-    def __init__(self, app: ASGIApp, auth: Authenticator):
-        self.app, self.auth = app, auth
+    `media` serves /m/... and checks the signature of each link itself (media.py)."""
+
+    def __init__(self, app: ASGIApp, auth: Authenticator, media: ASGIApp | None = None):
+        self.app, self.auth, self.media = app, auth, media
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -81,6 +84,9 @@ class AuthMiddleware:
             return  # no websocket endpoint: the connection is never accepted
         if scope["path"] == HEALTH_PATH and scope["method"] == "GET":
             await _reply(send, 200, {"status": "ok"})
+            return
+        if self.media and scope["path"].startswith(PREFIX):
+            await self.media(scope, receive, send)
             return
         # JWKS refresh can block, so the check runs off the event loop.
         reason = await run_in_threadpool(self.auth.check, Headers(scope=scope))

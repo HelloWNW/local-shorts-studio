@@ -4,7 +4,9 @@
 
 Environment: LSS_ORCHESTRATOR_URL, LSS_MCP_PUBLIC_HOST (the public hostname, for the Host/Origin check),
 MCP_ALLOWED_ORIGINS (comma-separated extra https:// origins that clients send, e.g. https://agent.meta.ai),
-and the authentication variables of auth.py. GET /health is the only path that needs no authentication.
+MCP_MEDIA_KEY (32+ bytes: signs the /m/... links to videos; empty = no links), MCP_MONITOR_URL and MCP_SESSIONS_URL
+(optional https pages for link buttons), and the authentication variables of auth.py.
+Without authentication: GET /health, and /m/... with a valid signature (media.py).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import ASGIApp
 
 from lss.mcp_gateway.auth import Authenticator, AuthMiddleware, ConfigError
+from lss.mcp_gateway.media import MediaApp, MediaLinks
 from lss.mcp_gateway.server import Call, build_server, orchestrator_client
 
 MAX_BODY = 64 * 1024
@@ -47,24 +50,46 @@ def transport_security(public_host: str | None, extra_origins: Sequence[str] = (
 
 
 def build_app(
-    auth: Authenticator, call: Call, public_host: str | None = None, extra_origins: Sequence[str] = ()
+    auth: Authenticator,
+    call: Call,
+    public_host: str | None = None,
+    extra_origins: Sequence[str] = (),
+    *,
+    media: MediaApp | None = None,
+    pages: Mapping[str, str] | None = None,
 ) -> ASGIApp:
     # Stateless + JSON: no sessions to lose on a restart, and nothing long-lived through the tunnel.
-    app = build_server(call).streamable_http_app(
+    app = build_server(call, media.links if media else None, pages).streamable_http_app(
         streamable_http_path="/mcp",
         stateless_http=True,
         json_response=True,
         max_request_body_size=MAX_BODY,
         transport_security=transport_security(public_host, extra_origins),
     )
-    return AuthMiddleware(app, auth)
+    return AuthMiddleware(app, auth, media)
+
+
+def page_links(env: Mapping[str, str]) -> dict[str, str]:
+    """The owner's own web pages, for link buttons in a dashboard. They have their own sign-in."""
+    out = {}
+    for name in ("monitor", "sessions"):
+        value = env.get(f"MCP_{name.upper()}_URL", "").strip()
+        if value and not re.fullmatch(r"https://[^\s\"<>]+", value):
+            raise ValueError(f"MCP_{name.upper()}_URL: not an https URL")
+        if value:
+            out[name] = value
+    return out
 
 
 def from_env(env: Mapping[str, str]) -> ASGIApp:
-    call = orchestrator_client(env.get("LSS_ORCHESTRATOR_URL") or "http://orchestrator:8095")
+    url = env.get("LSS_ORCHESTRATOR_URL") or "http://orchestrator:8095"
+    call = orchestrator_client(url)
     public_host = env.get("LSS_MCP_PUBLIC_HOST", "").strip() or None
     origins = parse_origins(env.get("MCP_ALLOWED_ORIGINS", ""))
-    return build_app(Authenticator.from_env(env), call, public_host, origins)
+    key = env.get("MCP_MEDIA_KEY", "").strip()
+    media = MediaApp(MediaLinks(public_host or "", key), url) if key else None
+    pages = page_links(env)
+    return build_app(Authenticator.from_env(env), call, public_host, origins, media=media, pages=pages)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mcp-gateway: {e}", file=sys.stderr)
         return 2
     print(f"mcp-gateway: listening on {args.port}, auth: {', '.join(app.auth.modes)}", file=sys.stderr)
-    uvicorn.run(app, host=args.host, port=args.port, access_log=False, server_header=False, limit_concurrency=32)
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False, server_header=False, limit_concurrency=64)
     return 0
 
 

@@ -25,7 +25,7 @@ from lss.orchestrator.errors import (
 )
 from lss.orchestrator.leases import NoLeases
 from lss.orchestrator.request import JobRequest
-from lss.orchestrator.result import build_result
+from lss.orchestrator.result import build_result, fingerprint
 from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.share import copy_stage
 from lss.orchestrator.store import JobStore
@@ -202,8 +202,21 @@ class JobRunner:
                 self._check_cancel(ctx)
                 row = {**self.store.require(ctx.job_id), "request": ctx.request.model_dump()}  # with every default
                 write_json(ctx.dir / "result.json", build_result(ctx.dir, row))
+                video = fingerprint(ctx.dir / "out" / "final.mp4")
+                now = self.store.clock()
                 self._set(
-                    ctx, status=st.SUCCEEDED, stage=None, message="Done", error=None, finished_at=self.store.clock()
+                    ctx,
+                    status=st.SUCCEEDED,
+                    stage=None,
+                    message="Done",
+                    error=None,
+                    finished_at=now,
+                    review=st.PENDING,
+                    review_reason=None,
+                    reviewed_at=None,
+                    delivered_at=None,
+                    **video,
+                    history=[*row["history"], {"status": st.PENDING, "at": round(now, 2)}],
                 )
             elif isinstance(error, StageError):
                 self._stop(ctx, error)
@@ -392,7 +405,8 @@ class JobRunner:
         with self.store._lock:  # two stages may finish together; keep the file in step with the row
             row = self.store.require(ctx.job_id)
             keep = ("job_id", "status", "stage", "message", "request", "done", "timings", "live", "warnings", "error",
-                    "created_at", "updated_at", "finished_at")  # fmt: skip
+                    "created_at", "updated_at", "finished_at", "class_id", "review", "review_reason",
+                    "reviewed_at", "delivered_at")  # fmt: skip
             write_json(ctx.dir / "job.json", {k: row[k] for k in keep})
 
 

@@ -4,17 +4,54 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import re
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from lss.orchestrator.errors import BAD_INPUT, INTERNAL, RETRYABLE_NETWORK, StageError
 
 MAX_BODY = 64 * 1024
+CHUNK = 256 * 1024
+STALLED_SEC = 60  # a viewer who reads nothing for this long is disconnected; players ask again with a Range
+RANGE = re.compile(r"^bytes=(\d{0,18})-(\d{0,18})$")
+
+
+@dataclass(frozen=True)
+class FileReply:
+    """A route's payload when the answer is a file. The server handles Range and HEAD."""
+
+    path: Path
+    content_type: str
+
+
 # (method, path, body) -> (status, payload)
-Route = Callable[[str, str, object], tuple[int, dict]]
+Route = Callable[[str, str, object], tuple[int, dict | FileReply]]
+
+
+def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """(first, last) for one byte range; None = send all of it (no range, or a form we may ignore).
+
+    ValueError when the range is outside the file (416).
+    """
+    m = RANGE.match((header or "").strip())
+    if not m or m.group(0) == "bytes=-":
+        return None
+    first, last = m.groups()
+    if not first:  # the last n bytes
+        start, end = max(0, size - int(last)), size - 1
+    else:
+        start, end = int(first), min(int(last), size - 1) if last else size - 1
+        if last and int(last) < start:
+            return None
+    if start >= size:
+        raise ValueError("range outside the file")
+    return start, end
 
 
 def error(code: str, cls: str, message: str) -> dict:
@@ -58,13 +95,53 @@ def make_server(name: str, route: Route, host: str, port: int) -> ThreadingHTTPS
     class Handler(BaseHTTPRequestHandler):
         server_version = f"lss-{name}"
 
-        def _send(self, status: int, payload: dict) -> None:
+        def _send(self, status: int, payload: dict | FileReply) -> None:
+            if isinstance(payload, FileReply):
+                self._send_file(payload)
+                return
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def _send_file(self, file: FileReply) -> None:
+            try:
+                f = file.path.open("rb")
+            except OSError:
+                self._send(404, error("file_not_found", BAD_INPUT, "the file is not there"))
+                return
+            with f:
+                size = os.fstat(f.fileno()).st_size
+                try:
+                    part = byte_range(self.headers.get("Range"), size)
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                start, end = part or (0, size - 1)
+                self.send_response(206 if part else 200)
+                if part:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Type", file.content_type)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                if self.command == "HEAD":
+                    return
+                self.connection.settimeout(STALLED_SEC)
+                f.seek(start)
+                left = end - start + 1
+                try:
+                    while left and (data := f.read(min(CHUNK, left))):
+                        self.wfile.write(data)
+                        left -= len(data)
+                except OSError:  # the viewer went away or stalled
+                    self.close_connection = True
 
         def _route(self, method: str, body: object) -> None:
             try:
@@ -76,7 +153,16 @@ def make_server(name: str, route: Route, host: str, port: int) -> ThreadingHTTPS
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             self._route("GET", None)
 
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._route("GET", None)
+
         def do_POST(self) -> None:  # noqa: N802
+            self._with_body("POST")
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            self._with_body("PATCH")
+
+        def _with_body(self, method: str) -> None:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -89,7 +175,7 @@ def make_server(name: str, route: Route, host: str, port: int) -> ThreadingHTTPS
             except ValueError:
                 self._send(400, error("bad_json", BAD_INPUT, "body is not valid JSON"))
                 return
-            self._route("POST", body)
+            self._route(method, body)
 
         def log_message(self, fmt: str, *args) -> None:
             if "/health" not in self.path:

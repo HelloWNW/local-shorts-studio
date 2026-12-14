@@ -16,9 +16,10 @@ SUCCEEDED, FAILED, CANCELLED = "succeeded", "failed", "cancelled"
 
 ACTIVE = (RUNNING, WAITING_GPU)  # a runner owns the job
 PARKED = (DEFERRED,)  # resumes by itself at next_run_at
+PENDING, APPROVED, REJECTED = "pending", "approved", "rejected"  # the review of a succeeded job
 FINAL = (SUCCEEDED, FAILED, CANCELLED)
 
-_JSON = ("request", "done", "timings", "live", "warnings", "error")
+_JSON = ("request", "done", "timings", "live", "warnings", "error", "history")
 _COLUMNS = {
     "job_id": "TEXT PRIMARY KEY",
     "status": "TEXT NOT NULL",
@@ -37,6 +38,15 @@ _COLUMNS = {
     "created_at": "REAL NOT NULL",
     "updated_at": "REAL NOT NULL",
     "finished_at": "REAL",
+    "class_id": "TEXT",
+    "review": "TEXT",
+    "review_reason": "TEXT",
+    "reviewed_at": "REAL",
+    "library_path": "TEXT",  # "<class>/<folder>" once approved; the job folder is gone then
+    "video_sha256": "TEXT",
+    "video_size": "INTEGER",
+    "delivered_at": "REAL",  # the client has its own copy of this video
+    "history": "TEXT NOT NULL DEFAULT '[]'",  # [{"status", "at"[, "reason"]}], reviews and deliveries
 }
 
 
@@ -150,6 +160,60 @@ class JobStore:
             if job["status"] in (RUNNING, WAITING_GPU):
                 return self.update(job_id, cancel_requested=1)
             return job
+
+    # ---------- review ----------
+    def settle_review(self, seen: dict, review: str, *, reason: str | None = None, **fields: Any) -> dict | None:
+        """Write a review decision, unless the job was run again or reviewed since `seen` was read (then None)."""
+        with self._lock:
+            row = self.require(seen["job_id"])
+            same = all(row[k] == seen[k] for k in ("status", "finished_at", "review", "reviewed_at"))
+            if not same or row["status"] != SUCCEEDED:
+                return None
+            now = self.clock()
+            event = {"status": review, "at": round(now, 2)} | ({"reason": reason} if reason else {})
+            return self.update(
+                row["job_id"],
+                review=review,
+                review_reason=reason,
+                reviewed_at=now,
+                history=[*row["history"], event],
+                **fields,
+            )
+
+    def deliver(self, job_id: str, sha256: str) -> dict | None:
+        """Record that a client holds the finished video. None when that is not the video of this job."""
+        with self._lock:
+            row = self.require(job_id)
+            if row["status"] != SUCCEEDED or row["video_sha256"] != sha256:
+                return None
+            if row["delivered_at"] is not None:
+                return row
+            now = self.clock()
+            history = [*row["history"], {"status": "delivered", "at": round(now, 2)}]
+            return self.update(job_id, delivered_at=now, history=history)
+
+    def reviews(
+        self, status: str | None, class_id: str | None, *, limit: int, before: tuple[float, str] | None = None
+    ) -> tuple[list[dict], dict[str | None, int]]:
+        """Reviewed and waiting jobs, newest first, and how many match per class (all pages together)."""
+        where, args = "status = ? AND review IS NOT NULL", [SUCCEEDED]
+        for column, value in (("review", status), ("class_id", class_id)):
+            if value is not None:
+                where, args = f"{where} AND {column} = ?", [*args, value]
+        with self._lock:
+            found = self._db.execute(f"SELECT class_id, COUNT(*) FROM jobs WHERE {where} GROUP BY class_id", args)
+            counts = {r[0]: r[1] for r in found}
+            if before:
+                where, args = f"{where} AND (created_at, job_id) < (?, ?)", [*args, *before]
+            sql = f"SELECT * FROM jobs WHERE {where} ORDER BY created_at DESC, job_id DESC LIMIT ?"
+            return self._rows(sql, (*args, limit)), counts
+
+    def by_status(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
+
+    def with_status(self, *statuses: str) -> list[dict]:
+        return self._rows(f"SELECT * FROM jobs WHERE status IN ({_marks(statuses)}) ORDER BY created_at", statuses)
 
     def count(self, *statuses: str) -> int:
         with self._lock:

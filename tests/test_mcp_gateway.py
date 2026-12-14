@@ -64,7 +64,13 @@ def test_accepts_a_valid_access_token(client, signer):
     r = rpc(client, "tools/list", token=signer.token(time.time()))
     assert r.status_code == 200
     names = {t["name"] for t in r.json()["result"]["tools"]}
-    assert names == {"submit_job", "get_status", "get_result", "cancel_job", "list_options"}
+    assert names == {
+        "submit_job", "get_status", "get_result", "cancel_job", "list_options",
+        "list_classes", "get_class", "add_class", "update_class",
+        "list_reviews", "approve_video", "reject_video", "ack_delivery", "list_held", "rerun_job", "get_system_status",
+    }  # fmt: skip
+    destructive = {t["name"] for t in r.json()["result"]["tools"] if t["annotations"].get("destructiveHint")}
+    assert destructive == {"cancel_job", "approve_video"}
 
 
 @pytest.mark.parametrize(
@@ -177,7 +183,7 @@ def test_submit_job_requires_confirmed_rights(client, signer, fake):
 def test_status_result_cancel_options(client, signer, fake):
     assert call_tool(client, signer, "get_status", {"job_id": JOB_ID})["structuredContent"]["stage"] == "asr"
     result = call_tool(client, signer, "get_result", {"job_id": JOB_ID})["structuredContent"]
-    assert result["clips"][0]["file"] == "out/final.mp4" and "upload is not built" in result["notes"]
+    assert result["clips"][0]["file"] == "out/final.mp4" and "YouTube upload is a mock" in result["notes"]
     assert call_tool(client, signer, "cancel_job", {"job_id": JOB_ID})["structuredContent"]["status"] == "cancelled"
     assert fake.calls[-1][:2] == ("POST", f"/jobs/{JOB_ID}/cancel")
     options = call_tool(client, signer, "list_options")["structuredContent"]
