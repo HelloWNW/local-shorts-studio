@@ -23,7 +23,27 @@ What decides it:
 
 ## What the orchestrator does
 
-It keeps all queued jobs in flight and runs their stages as they become ready: one stage at a time per GPU, batched by model, different GPUs at once, and every video delivered as soon as it is done. `job.json` records `start`, `end` and the GPU (`lane`) of every stage, which gives the measured timeline of a batch. The charts below and in the per-layout pages are the earlier estimates for a different workload; see *Measured* for the first real batch.
+It keeps all queued jobs in flight and runs their stages as they become ready; every video is delivered as soon as it is done.
+
+- **A GPU whose models all fit on it at once** (asked of the broker, which knows the card's capacity): each model serves its own queue, oldest job first. Nothing is swapped, so there is no reason to batch.
+- **A GPU whose models do not fit together:** one stage at a time, batched by model, to keep swaps rare.
+- **Jobs on the same source** (the same URL in two languages) share download, ASR, reframe and scene description. The second job copies the files of the first. Results are kept in memory for 6 hours, and a restart forgets them.
+- **A stage that needs no model for this job** (a short video is not searched for highlights, subtitles already in the target language, lines that fit) does not queue for a GPU.
+- **Renders** run `render.concurrency` (2) at a time.
+
+`job.json` `timings` has for every finished stage:
+
+| Field | Meaning |
+|---|---|
+| `queued_at` | its inputs were ready |
+| `start`, `end`, `seconds` | the run, after the GPU lease was granted |
+| `wait_sec` | waiting between `queued_at` and `end`: for its turn, a lease, a busy service or a retry |
+| `work_sec` | `seconds` without the waits inside the stage |
+| `gpu_wait_sec` | the part of `wait_sec` spent on a GPU lease |
+| `lane` | the GPU, or `net`, `local`, `render` |
+| `shared_from` | the job it was copied from |
+
+`live` lists the stages that wait (`queued_at`) or run (`queued_at`, `start`, `lane`) right now. `GET /jobs/<id>/timings` returns both. The charts below and in the per-layout pages are the earlier estimates for a different workload; see *Measured* for the first real batch.
 
 ## Measured: first end-to-end batch
 

@@ -11,6 +11,7 @@ OUT_W, OUT_H = 1080, 1920  # pad canvas
 # (pad; a 9:16 crop would cut a third or more of a frame that was composed tight), anything wider is tracked.
 VERTICAL_MAX = 0.65
 PAD_MAX = 1.2
+WHOLE_TOLERANCE_SEC = 0.05  # this close to the end is the end: the caller rounds the duration too
 END_TOLERANCE_SEC = 0.5  # containers round durations; a range may end this much past the probed end
 MAX_KEYFRAMES = 200
 
@@ -64,7 +65,9 @@ def clip_range(start: float | None, end: float | None, duration: float) -> tuple
     e = min(e, duration)
     if not (math.isfinite(s) and math.isfinite(e)) or s < 0 or e <= s:
         raise ValueError(f"bad range {start}..{end}: need 0 <= start < end")
-    return s, e, s == 0 and e == duration
+    if s == 0 and duration - e <= WHOLE_TOLERANCE_SEC:
+        return s, duration, True
+    return s, e, False
 
 
 def pad_graph(backdrop: str) -> str:

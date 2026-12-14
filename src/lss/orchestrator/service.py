@@ -3,6 +3,7 @@
     POST /jobs              {"url", "target_lang": "ja"|"en", ...}   the job request (README §6.3)
         202 {"job_id", "status": "queued"}        200 {"status": "busy", "reason", "retry_after_sec"}
     GET  /jobs/<id>         {"job_id", "status", "stage", "progress", "message", "eta_sec", "warnings", "error"}
+    GET  /jobs/<id>/timings {"job_id", "status", "timings": finished stages, "live": stages that wait or run now}
     GET  /jobs/<id>/result  result.json; 409 while the job is not finished
     POST /jobs/<id>/cancel  {"job_id", "status"}
     GET  /options           what a request may contain
@@ -10,7 +11,7 @@
 
     python -m lss.orchestrator.service [--port 8095] [--jobs-dir /data/jobs] [--config /config/config.yaml]
 
-Queued jobs are in flight together; their stages are batched per GPU and model (scheduler.py).
+Queued jobs are in flight together (scheduler.py).
 The state is in SQLite on the jobs volume, so a restart
 resumes an interrupted job after its last finished stage.
 """
@@ -43,7 +44,7 @@ from lss.orchestrator.store import JobStore
 
 DB_NAME = ".orchestrator.sqlite3"
 MAX_QUEUE = 20
-JOB_PATH = re.compile(r"^/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:/(result|cancel))?$")
+JOB_PATH = re.compile(r"^/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:/(result|cancel|timings))?$")
 
 
 def explain(e: ValidationError) -> str:
@@ -115,7 +116,7 @@ class Orchestrator:
         job = self.store.get(m.group(1))
         if job is None:
             return 404, error("job_not_found", BAD_INPUT, f"no job {m.group(1)}")
-        return {None: self.status, "result": self.result, "cancel": self.cancel}[action](job)
+        return {None: self.status, "result": self.result, "cancel": self.cancel, "timings": self.timings}[action](job)
 
     def submit(self, body: object) -> tuple[int, dict]:
         try:
@@ -155,6 +156,9 @@ class Orchestrator:
             "error": job["error"],
         }
 
+    def timings(self, job: dict) -> tuple[int, dict]:
+        return 200, {k: job[k] for k in ("job_id", "status", "timings", "live")}
+
     def result(self, job: dict) -> tuple[int, dict]:
         if job["status"] != st.SUCCEEDED:
             return 409, error("not_ready", BAD_INPUT, f"job is {job['status']}")
@@ -186,7 +190,9 @@ def build(jobs_dir: str | Path, config: str | Path | None) -> tuple[JobStore, Jo
     cfg = load_config(config) if config else None
     store = JobStore(jobs_dir / DB_NAME)
     stages = PipelineStages(cfg)
-    return store, JobRunner(store, stages, jobs_dir, leases=broker_leases(stages))
+    leases = broker_leases(stages)
+    stages.brokered = leases is not None
+    return store, JobRunner(store, stages, jobs_dir, leases=leases)
 
 
 def broker_leases(stages) -> BrokerLeases | None:
@@ -195,15 +201,13 @@ def broker_leases(stages) -> BrokerLeases | None:
     if not url:
         return None
 
-    def tts_loaded() -> bool:
+    def loaded(service: str) -> bool:
         try:
-            return bool(stages.call("GET", stages.urls["tts"] + "/health", None, timeout=15).get("loaded"))
+            return bool(stages.call("GET", stages.urls[service] + "/health", None, timeout=15).get("loaded"))
         except StageError:
             return False
 
-    return BrokerLeases(
-        BrokerClient(url), slots=lambda: stages.slots, tts_url=stages.urls["tts"], tts_loaded=tts_loaded
-    )
+    return BrokerLeases(BrokerClient(url), slots=lambda: stages.slots, urls=stages.urls, loaded=loaded)
 
 
 def main(argv: list[str] | None = None) -> int:

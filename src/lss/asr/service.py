@@ -1,12 +1,14 @@
 """asr service: a small HTTP API on lss-internal (issue #23). Stdlib only (plus faster-whisper in the workers).
 
     POST /transcribe  {"job_id": "..."} or {"path": "<job_id>/src/video.mp4"},
-                      optional "language" (force), "model" (one model for every device), "device" (cpu or a GPU name)
+                      optional "language" (force), "model" (one model for every device), "device" (cpu or a GPU name),
+                      "keep_loaded" (true: leave the model on the GPU for the next request; default false)
         200 {"job_id", "source", "language", "speechless", "device", "model", "timings", "warnings",
              "files": {"srt", "vtt", "transcript"}, "srt", "vtt", ...}
             outputs written to <jobs_dir>/<job_id>/asr/{source.srt, source.vtt, transcript.json}
         4xx/5xx {"error": {"code", "class", "message"}}
-    GET  /health      200 {"status": "ok"|"degraded", "busy", "devices", "models", "cuda_devices", ...}
+    POST /unload      200 {"unloaded": true|false}   free a kept model (the GPU broker calls this)
+    GET  /health      200 {"status": "ok"|"degraded", "busy", "loaded", "devices", "models", "cuda_devices", ...}
 
     python -m lss.asr.service [--port 8091] [--jobs-dir /data/jobs] [--config /config/config.yaml]
     python -m lss.asr.service download <model>...     explicit model download into $HF_HOME (needs network)
@@ -82,6 +84,7 @@ class AsrService:
         self.jobs_dir = Path(jobs_dir).resolve()
         self.cfg = cfg
         self.run_asr = run_asr
+        self.worker = runner.ResidentWorker()
         self.gpu_model = gpu_model or (cfg.models.asr if cfg else DEFAULT_GPU_MODEL)
         self.cpu_model = cpu_model or (cfg.models.asr_cpu if cfg else DEFAULT_CPU_MODEL)
         self._lock = threading.Lock()
@@ -97,7 +100,7 @@ class AsrService:
     def parse(self, body) -> dict:
         if not isinstance(body, dict):
             raise BadRequest("body must be a JSON object")
-        unknown = set(body) - {"job_id", "path", "language", "model", "device"}
+        unknown = set(body) - {"job_id", "path", "language", "model", "device", "keep_loaded"}
         if unknown:
             raise BadRequest(f"unknown field(s): {', '.join(sorted(unknown))}")
         job_id, path = body.get("job_id"), body.get("path")
@@ -134,7 +137,11 @@ class AsrService:
         device = body.get("device")
         if device is not None and (not isinstance(device, str) or not DEVICE_RE.match(device)):
             raise BadRequest("device must be cpu or a GPU name from config")
+        keep = body.get("keep_loaded", False)
+        if not isinstance(keep, bool):
+            raise BadRequest("keep_loaded must be true or false")
         return {
+            "keep_loaded": keep,
             "job_id": job_id,
             "job_dir": job_dir,
             "media": media,
@@ -194,8 +201,13 @@ class AsrService:
         except Exception as e:  # noqa: BLE001  one bad job must not kill the service
             return 500, _error("internal", "non_retryable_internal", f"{type(e).__name__}: {e}")
         finally:
+            if not req["keep_loaded"]:
+                self.worker.stop()
             with self._lock:
                 self._busy = False
+
+    def unload(self) -> dict:
+        return {"unloaded": self.worker.stop()}
 
     def _transcribe(self, req: dict) -> tuple[int, dict]:
         try:
@@ -223,6 +235,7 @@ class AsrService:
                 platform_tracks=[{k: t[k] for k in ("file", "lang", "cues")} for t in manual]
                 if policy == "prefer_manual"
                 else None,
+                spawn=self.worker,
             )
             rec = res.to_dict()
         except runner.AsrError as e:
@@ -318,7 +331,11 @@ class AsrService:
 
     # ---------- health ----------
     def health(self) -> dict:
-        info: dict = {"busy": self._busy, "jobs_dir_ok": self.jobs_dir.is_dir()}
+        info: dict = {
+            "busy": self._busy,
+            "loaded": self.worker.device is not None,
+            "jobs_dir_ok": self.jobs_dir.is_dir(),
+        }
         try:
             info["devices"] = [c.name for c in candidates_for(self.cfg)]
         except ValueError as e:
@@ -371,6 +388,9 @@ def make_handler(service: AsrService) -> type[BaseHTTPRequestHandler]:
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
 
         def do_POST(self) -> None:  # noqa: N802
+            if self.path == "/unload":
+                self._send(200, service.unload())
+                return
             if self.path != "/transcribe":
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
                 return

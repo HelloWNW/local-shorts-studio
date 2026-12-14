@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lss.config import Config
+from lss.config import Config, RenderSettings
 from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, StageError
-from lss.orchestrator.fit import fit_lines, retime_captions
+from lss.orchestrator.fit import fit_lines, retime_captions, too_long
 from lss.orchestrator.http import call_json
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.result import read_json
@@ -108,6 +108,9 @@ class PipelineStages:
         self.libs = libs or Libraries()
         self.call = call
         self._slots: Any = None
+        self.brokered = False  # GPU leases are in use: the broker unloads an idle model when its room is needed
+        self.separate: frozenset[str] = frozenset()
+        self.render_slots = cfg.render.concurrency if cfg else RenderSettings().concurrency
 
     @property
     def slots(self) -> Any:
@@ -126,14 +129,33 @@ class PipelineStages:
                 raise StageError(f"{name}_failed", RETRYABLE_GPU, str(e)) from e
             raise
 
-    def lane(self, name: str) -> tuple[str, str]:
-        """Where a stage runs and which model it needs there: the first GPU of the task's placement list."""
+    def lane(self, name: str, ctx: JobContext | None = None) -> tuple[str, str]:
+        """Where a stage runs and which model it needs there: the first GPU of the task's placement list.
+        With a `ctx`, a stage that turns out to need no model for this job does not queue for one."""
         task = TASK_OF.get(name)
+        if ctx and not self._needs_model(name, ctx):
+            return "local", "local"
         if not task:
             queue = "net" if name == "fetch" else name
             return queue, queue
         order = getattr(self.cfg.placement, task) if self.cfg else (DEFAULT_GPU[task],)
         return order[0], task
+
+    def _needs_model(self, name: str, ctx: JobContext) -> bool:
+        if name == "highlight":
+            t = read_json(ctx.dir / "asr" / "transcript.json")
+            duration = t.get("duration_sec")
+            limit = max(SHORT_SEC, ctx.request.clip_duration_sec.max) if ctx.request.mode == "auto" else None
+            short = limit is not None and duration is not None and duration <= limit
+            return not (ctx.request.mode == "whole" or t.get("speechless") or short)
+        if name == "subs":
+            t = read_json(ctx.dir / "asr" / "transcript.json")
+            langs = {t.get("language"), *(r.get("language") for r in t.get("language_runs") or [])}
+            silent = not t or t.get("speechless")
+            return ctx.request.captions.enabled and not silent and langs != {ctx.request.target_lang}
+        if name == "fit":
+            return any(map(too_long, read_json(ctx.dir / "narration" / "narration.json").get("lines") or []))
+        return True
 
     def admission(self, req: JobRequest) -> str | None:
         """Reason not to accept a job now (README §5.1): vision is needed and no vision slot answers."""
@@ -162,7 +184,8 @@ class PipelineStages:
 
     def _asr(self, ctx: JobContext) -> dict:
         self._make_room("asr")
-        body = {"job_id": ctx.job_id}
+        # A lease with the broker frees a kept model when its room is needed; without one nobody would.
+        body: dict[str, Any] = {"job_id": ctx.job_id} | ({"keep_loaded": True} if self.brokered else {})
         if ctx.request.source_lang != "auto":
             body["language"] = ctx.request.source_lang
         return self._post("asr", "/transcribe", body, "asr")
@@ -182,7 +205,7 @@ class PipelineStages:
     def _make_room(self, task: str) -> None:
         """Unload the LLM from the GPU this task prefers (README §5.5), so both fit on a shared card."""
         order = getattr(self.cfg.placement, task, None) if self.cfg else None
-        if not order or order[0] == "cpu":
+        if not order or order[0] == "cpu" or order[0] in self.separate:
             return
         slot = self.cfg.gpus[order[0]].slot
         try:

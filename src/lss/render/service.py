@@ -24,6 +24,7 @@ from pathlib import Path
 
 from lss.config import load_config
 from lss.render.audio import load_sfx
+from lss.render.encoder import settings_from
 from lss.render.stage import RenderError, run_render, sfx_dir
 from lss.subs.ass import FONTS
 
@@ -62,10 +63,13 @@ def _fonts_ok() -> dict[str, bool]:
 
 
 class RenderService:
-    def __init__(self, jobs_dir: str | Path, *, render: Callable[[Path], dict] = run_render):
+    def __init__(self, jobs_dir: str | Path, *, render: Callable[[Path], dict] = run_render, concurrency: int = 1):
         self.jobs_dir = Path(jobs_dir).resolve()
         self._render = render
+        self.concurrency = concurrency
+        self._slots = threading.BoundedSemaphore(concurrency)
         self._lock = threading.Lock()
+        self._running: set[str] = set()
         self._static: dict | None = None  # ffmpeg and fonts do not change while the container runs
 
     def health(self) -> dict:
@@ -73,7 +77,12 @@ class RenderService:
             self._static = {"ffmpeg": _ffmpeg_ok(), "fonts": _fonts_ok(), "sfx": sorted(load_sfx(sfx_dir()))}
         s = self._static
         ok = s["ffmpeg"] and all(s["fonts"].values()) and self.jobs_dir.is_dir()
-        return {"status": "ok" if ok else "degraded", "busy": self._lock.locked(), **s}
+        return {
+            "status": "ok" if ok else "degraded",
+            "busy": len(self._running) >= self.concurrency,
+            "running": len(self._running),
+            **s,
+        }
 
     def render(self, body) -> tuple[int, dict]:
         if not isinstance(body, dict) or set(body) != {"job_id"}:
@@ -84,8 +93,10 @@ class RenderService:
         job_dir = (self.jobs_dir / job_id).resolve()
         if job_dir.parent != self.jobs_dir or not job_dir.is_dir():
             return 404, _error("input_not_found", "non_retryable_input", f"no job {job_id}")
-        if not self._lock.acquire(blocking=False):
-            return 503, _error("busy", "busy", "another render is running; retry later")
+        with self._lock:
+            if job_id in self._running or not self._slots.acquire(blocking=False):
+                return 503, _error("busy", "busy", f"{len(self._running)} render(s) running; retry later")
+            self._running.add(job_id)
         try:
             return 200, {"job_id": job_id, **self._render(job_dir)}
         except RenderError as e:
@@ -94,7 +105,9 @@ class RenderService:
         except Exception as e:  # noqa: BLE001  one bad job must not kill the service
             return 500, _error("internal", "non_retryable_internal", f"{type(e).__name__}: {e}")
         finally:
-            self._lock.release()
+            with self._lock:
+                self._running.discard(job_id)
+                self._slots.release()
 
 
 def make_handler(service: RenderService) -> type[BaseHTTPRequestHandler]:
@@ -147,7 +160,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     path = Path(os.environ.get("LSS_CONFIG", "/config/config.yaml"))
     cfg = load_config(path) if path.is_file() else None
-    service = RenderService(args.jobs_dir, render=functools.partial(run_render, cfg=cfg))
+    service = RenderService(
+        args.jobs_dir, render=functools.partial(run_render, cfg=cfg), concurrency=settings_from(cfg).concurrency
+    )
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(service))
     print(f"render service on :{args.port}, {service.health()}", file=sys.stderr, flush=True)
     srv.serve_forever()

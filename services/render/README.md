@@ -17,6 +17,9 @@ on the CPU, at low priority (`nice`) and within the container's `cpus` limit. Wi
 `render.gpu_wait_sec` the service answers 503 `gpu_unavailable` (retryable). libx264 is used only with
 `render.allow_cpu_fallback: true`, `LSS_RENDER_ALLOW_CPU_FALLBACK=1` or `lss render --cpu`.
 
+`render.concurrency` (default 2) renders run at once; a further request gets `503 busy`. They share the container's
+`cpus` limit, and each takes its own lease, on another card when the first has no room left.
+
 Sound effects come from `sfx/`; only files listed in `sfx/LICENSES.csv` are used.
 
 ## NVENC against libx264

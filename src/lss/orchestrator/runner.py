@@ -27,6 +27,7 @@ from lss.orchestrator.leases import NoLeases
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.result import build_result
 from lss.orchestrator.scheduler import Scheduler
+from lss.orchestrator.share import copy_stage
 from lss.orchestrator.store import JobStore
 
 
@@ -75,8 +76,12 @@ class JobContext:
 
 
 class Stages(Protocol):
+    render_slots: int  # renders at once
+    separate: frozenset[str]  # set by the runner: GPUs where no model has to make room for another
+
     def run(self, name: str, ctx: JobContext) -> dict: ...
-    def lane(self, name: str) -> tuple[str, str]: ...  # (GPU or queue it runs on, model it needs there)
+    # (GPU or queue it runs on, model it needs there). With a ctx whose inputs exist: for that job.
+    def lane(self, name: str, ctx: JobContext | None = None) -> tuple[str, str]: ...
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,22 @@ class JobRunner:
         self._sleep = sleep
         self.leases = leases or NoLeases()
 
+    # ---------- lanes ----------
+    def separate_gpus(self) -> frozenset[str]:
+        """GPUs that hold all the models placed on them at once, so that their stages need not take turns."""
+        models: dict[str, set[str]] = {}
+        for name, spec in STAGES.items():
+            if spec.gpu:
+                gpu, model = self.stages.lane(name)
+                models.setdefault(gpu, set()).add(model)
+        found = frozenset(gpu for gpu, used in models.items() if self.leases.fits(gpu, used))
+        self.stages.separate = found
+        return found
+
+    def capacity(self, lane: str) -> int:
+        """Stages that may run at once on a lane."""
+        return self.stages.render_slots if lane == "render" else 1
+
     # ---------- one job ----------
     def run(self, job: dict) -> dict:
         """Run a claimed job to a final or parked state and return its row."""
@@ -138,9 +159,31 @@ class JobRunner:
             stage_started_at=self.store.clock(),
         )
 
-    def run_stage(self, ctx: JobContext, name: str, lane: str, model: str) -> None:
+    def queued(self, ctx: JobContext, name: str) -> float:
+        """The stage has everything it needs; from now on it waits for its turn. Returns the time."""
+        now = round(self.store.clock(), 2)
+        self.store.set_live(ctx.job_id, name, queued_at=now)
+        self._write_job(ctx)
+        return now
+
+    def copy_shared(self, ctx: JobContext, name: str, donor: str, queued_at: float) -> bool:
+        """Take the stage's output from another job on the same source. False: it is gone, run the stage."""
+        self._check_cancel(ctx)
+        start = self.store.clock()
+        try:
+            copy_stage(name, self.jobs_dir / donor, ctx.dir)
+        except (OSError, ValueError) as e:
+            log("share_failed", job_id=ctx.job_id, stage=name, donor=donor, error=f"{type(e).__name__}: {e}")
+            return False
+        seconds = round(self.store.clock() - start, 2)
+        timing = {"seconds": seconds, "attempts": 1, "shared_from": donor, "lane": "local"}
+        self._finish_stage(ctx, name, timing, queued_at=queued_at, waited=0.0, gpu_wait=0.0, warnings=[])
+        return True
+
+    def run_stage(self, ctx: JobContext, name: str, lane: str, model: str, *, queued_at: float | None = None) -> None:
         """One stage of one job, with the GPU lease of its lane."""
         self._check_cancel(ctx)
+        asked = time.monotonic()
 
         def waiting() -> None:
             self._check_cancel(ctx)
@@ -149,9 +192,10 @@ class JobRunner:
         self.leases.hold(lane, model, timeout=STAGES[name].timeout, waiting=waiting)
         if self.store.require(ctx.job_id)["status"] == st.WAITING_GPU:
             self._set(ctx, status=st.RUNNING, message=STAGES[name].says)
-        self._stage(ctx, name)
+        self._stage(ctx, name, lane.split("/")[0], queued_at=queued_at, lease_wait=time.monotonic() - asked)
 
     def finish(self, ctx: JobContext, error: BaseException | None) -> None:
+        self.store.update(ctx.job_id, live={})
         try:
             if error is None:
                 self._check_cancel(ctx)
@@ -175,10 +219,12 @@ class JobRunner:
         log("job", job_id=ctx.job_id, status=row["status"], error=row["error"])
 
     # ---------- one stage ----------
-    def _stage(self, ctx: JobContext, name: str) -> None:
+    def _stage(self, ctx: JobContext, name: str, lane: str, *, queued_at: float | None, lease_wait: float) -> None:
         spec, policy = STAGES[name], self.policy
         start = time.monotonic()
-        attempt, busy_since = 1, None
+        attempt, busy_since, waited = 1, None, 0.0
+        self.store.set_live(ctx.job_id, name, start=round(self.store.clock(), 2), lane=lane)
+        self._write_job(ctx)
         while True:
             self._check_cancel(ctx)
             try:
@@ -206,15 +252,51 @@ class JobRunner:
                     raise self._tag(e, name) from e
                 if spec.gpu:
                     self._set(ctx, status=st.WAITING_GPU, message=f"Waiting for a free GPU ({name})")
+                pause = time.monotonic()
                 self._wait(ctx, delay)
+                waited += time.monotonic() - pause
                 if spec.gpu:
                     self._set(ctx, status=st.RUNNING, message=spec.says)
-        # start/end (wall clock) make the timeline of a batch of videos.
-        timing = {"seconds": round(time.monotonic() - start, 2), "attempts": attempt}
-        timing |= {"start": round(self.store.clock() - timing["seconds"], 2), "end": round(self.store.clock(), 2)}
-        timing["lane"] = self.stages.lane(name)[0]
-        timing |= {k: out[k] for k in ("device", "model", "backend", "engine") if out.get(k)}
-        self.store.finish_stage(ctx.job_id, name, timing, [str(w) for w in out.get("warnings") or []])
+        timing = {"seconds": round(time.monotonic() - start, 2), "attempts": attempt, "lane": lane}
+        timing |= {k: out[k] for k in ("device", "model", "backend", "engine", "gpu") if out.get(k)}
+        # render takes its own lease
+        inside = (out.get("timings") or {}).get("gpu_wait_sec")
+        inside = inside if isinstance(inside, int | float) else 0.0
+        self._finish_stage(
+            ctx,
+            name,
+            timing,
+            queued_at=queued_at,
+            waited=waited + inside,
+            gpu_wait=lease_wait + inside,
+            warnings=[str(w) for w in out.get("warnings") or []],
+        )
+
+    def _finish_stage(
+        self,
+        ctx: JobContext,
+        name: str,
+        timing: dict,
+        *,
+        queued_at: float | None,
+        waited: float,
+        gpu_wait: float,
+        warnings: list[str],
+    ) -> None:
+        """Record the stage. `start`/`end` (wall clock) make the timeline of a batch; between `queued_at` and `end` it
+        was either waiting (its turn, a GPU lease, a busy service, a retry) or working."""
+        end = self.store.clock()
+        start = end - timing["seconds"]
+        queued_at = min(start, queued_at if queued_at is not None else start)
+        timing |= {
+            "queued_at": round(queued_at, 2),
+            "start": round(start, 2),
+            "end": round(end, 2),
+            "wait_sec": round(start - queued_at + waited, 2),
+            "work_sec": round(max(0.0, timing["seconds"] - waited), 2),
+            "gpu_wait_sec": round(gpu_wait, 2),
+        }
+        self.store.finish_stage(ctx.job_id, name, timing, warnings)
         self._write_job(ctx)
         log("stage", job_id=ctx.job_id, stage=name, **timing)
 
@@ -308,7 +390,7 @@ class JobRunner:
     def _write_job(self, ctx: JobContext) -> None:
         with self.store._lock:  # two stages may finish together; keep the file in step with the row
             row = self.store.require(ctx.job_id)
-            keep = ("job_id", "status", "stage", "message", "request", "done", "timings", "warnings", "error",
+            keep = ("job_id", "status", "stage", "message", "request", "done", "timings", "live", "warnings", "error",
                     "created_at", "updated_at", "finished_at")  # fmt: skip
             write_json(ctx.dir / "job.json", {k: row[k] for k in keep})
 

@@ -9,8 +9,9 @@ placement:
   text_llm: [gpu0, gpu1, gpu2]
   vlm: [gpu1, gpu2, gpu0]
   asr: [gpu2, gpu0, gpu1, cpu]
-  reframe: [gpu2, gpu0, gpu1, cpu]   # shares gpu2 with asr
+  reframe: [gpu1, gpu2, gpu0, cpu]   # small enough to sit next to the vision model; gpu2 has asr and tts
   tts: [gpu2, gpu1, gpu0, cpu]
+  render: [gpu1, gpu2]               # two renders at once: the second one takes the next card with room
 models:
   text_llm: {file: text-llm/model.gguf}
   vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}

@@ -316,6 +316,28 @@ def test_stages_are_put_on_the_gpu_their_task_prefers():
     assert {used[s][0] for s in ("asr", "highlight", "scene", "tts")} == {"gpu0"}  # one GPU: one stage at a time
 
 
+def test_a_stage_that_needs_no_model_does_not_queue_for_one(tmp_path):
+    stages = PipelineStages(None, urls={}, libs=FakeLibs())
+    ctx = JobContext("j1", tmp_path, JobRequest(target_lang="en"))
+
+    def needs_model(name, transcript=None, lines=None):
+        if transcript is not None:
+            write_json(tmp_path / "asr" / "transcript.json", transcript)
+        if lines is not None:
+            write_json(tmp_path / "narration" / "narration.json", {"lines": lines})
+        return stages.lane(name, ctx) != ("local", "local")
+
+    speech = {"language": "en", "duration_sec": 18.0}
+    assert not needs_model("highlight", speech) and needs_model("highlight", {**speech, "duration_sec": 400.0})
+    assert not needs_model("highlight", {**speech, "duration_sec": 400.0, "speechless": True})
+    assert not needs_model("subs", speech) and needs_model("subs", {**speech, "language": "tr"})
+    assert needs_model("subs", {**speech, "language_runs": [{"language": "en"}, {"language": "tr"}]})
+    assert not needs_model("subs", {**speech, "language": None, "speechless": True})
+    assert not needs_model("fit", lines=[{"start": 0, "end": 3, "duration": 2.5}])
+    assert needs_model("fit", lines=[{"start": 0, "end": 3, "duration": 3.5}])
+    assert needs_model("tts") and needs_model("scene")
+
+
 def test_admission_needs_a_vision_slot_only_for_scene_description():
     stages = PipelineStages(None, urls={}, libs=FakeLibs(Slots(llm_b=Client(healthy=False))))
     assert stages.admission(JobRequest()) == "vision_gpu_unavailable"
@@ -335,6 +357,10 @@ def test_llm_is_unloaded_from_the_gpu_a_service_is_about_to_use(tmp_path):
     )
     a, b = Client(models=["text"]), Client(models=["vision"])
     stages = PipelineStages(cfg, urls={}, libs=FakeLibs(Slots(llm_a=a, llm_b=b)))
+    stages.separate = frozenset({"gpu1"})  # asr fits next to the vision model
+    stages._make_room("asr")
+    assert b.models == ["vision"]
+    stages.separate = frozenset()
     stages._make_room("asr")
     assert a.models == ["text"] and b.models == []
 

@@ -56,6 +56,9 @@ def test_submit_poll_result(api, tmp_path):
     assert job["status"] == "succeeded" and job["progress"] == 1.0 and job["error"] is None
     status, result = call(base, f"/jobs/{out['job_id']}/result")
     assert status == 200 and result["clips"][0]["subtitles_lang"] == "en"
+    assert "timings" not in job  # the MCP gateway hands this answer to a model: keep it short
+    status, times = call(base, f"/jobs/{out['job_id']}/timings")
+    assert status == 200 and times["live"] == {} and times["timings"]["render"]["work_sec"] >= 0
     assert call(base, "/health") == (200, {"status": "ok", "queued": 0, "active": 0})
 
 

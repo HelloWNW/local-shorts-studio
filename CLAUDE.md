@@ -100,7 +100,8 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
   monitor/                 read-only web page of queue, GPUs and timeline (:8097, /monitor/): jobs.py (job folders),
                            system.py (nvidia-smi, broker), collector.py (shared cached reading), server.py, static/
-  orchestrator/            store.py (SQLite queue), runner.py (stage order, retries, cancel, resume), stages.py (the only
+  orchestrator/            store.py (SQLite queue), scheduler.py (lanes, what runs next), share.py (jobs on
+                           one source share stages), leases.py (broker), runner.py (retries, cancel, resume), stages.py (the only
                            module that knows the other packages' APIs), fit.py (TTS fit loop), result.py, service.py, cli.py
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),

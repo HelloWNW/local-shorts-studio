@@ -6,6 +6,9 @@ Choices and their evidence: [docs/decisions/subtitle-approach.md](../../docs/dec
 - **Engine:** faster-whisper `large-v3-turbo` int8 on GPU, `small` int8 on CPU (`models.asr`, `models.asr_cpu`).
 - **Devices:** `placement.asr` from `config.yaml`, with fallback down the list, then CPU. Each attempt runs in a
   worker process pinned to one GPU by UUID.
+- **The model stays loaded** between requests when the caller asks for it (`keep_loaded`). The orchestrator does so when
+  a GPU broker is in use: it registers asr as a resident (1.9 GB), and the broker calls `/unload` when it needs the
+  room. Loading can take far longer than transcribing a short clip (46-52 s against 8 s from a slow disk).
 - **Uploaded platform subtitles in the spoken language** replace ASR when they pass the quality checks
   (`asr.platform_subtitles: prefer_manual | never`).
 - **Language:** detected per 30 s chunk of speech. Audio that switches language is split and each part is
@@ -18,8 +21,10 @@ Choices and their evidence: [docs/decisions/subtitle-approach.md](../../docs/dec
 
 ```
 POST /transcribe   {"job_id": "<id>"}  or  {"path": "<id>/src/video.mp4"}
-                   optional: "language": "en" (force), "model": "small" (all devices), "device": "cpu" | "<gpu name>"
-GET  /health       {"status": "ok" | "degraded", "busy", "devices", "cuda_devices", "models": {..., "present"}}
+                   optional: "language": "en" (force), "model": "small" (all devices), "device": "cpu" | "<gpu name>",
+                             "keep_loaded": true (leave the model on the GPU for the next request)
+POST /unload       {"unloaded": true | false}   free a kept model
+GET  /health       {"status": "ok" | "degraded", "busy", "loaded", "devices", "cuda_devices", "models": {..., "present"}}
 ```
 
 One transcription runs at a time; a second request gets `503 busy`. Errors use

@@ -30,6 +30,9 @@ key frames). The response is the same JSON. One job runs at a time; a second req
 `placement.reframe` in `config.yaml`, default the same list as `asr`; the two can share a card. Each attempt runs in a
 worker process pinned to one GPU by UUID. If it fails, the next entry is tried, then CPU.
 
+A vertical source that is used whole is stream-copied: no GPU work, no quality loss, about a second. torch is only
+imported for tracking, since that alone takes 10-20 s.
+
 The GPU does video decoding, encoding (NVENC) and shot detection. **MediaPipe face detection always runs on the CPU.**
 If NVDEC or NVENC is not usable, that step runs on the CPU; `encoder`, `gpu_decode` and `warnings` in `reframe.json`
 show it.

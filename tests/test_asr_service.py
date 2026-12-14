@@ -305,3 +305,33 @@ def test_health_needs_gpu_model_when_a_gpu_is_placed(jobs):
     assert s.health()["status"] == "degraded"
     s._models_present = lambda: {"large-v3-turbo": True, "small": True}
     assert s.health()["status"] == "ok"
+
+
+# --- resident model ---------------------------------------------------------
+
+
+class FakeWorker:
+    device = None
+
+    def stop(self):
+        was, self.device = self.device, None
+        return was is not None
+
+
+def test_model_stays_loaded_only_when_asked_and_unload_frees_it(jobs):
+    run = FakeRun()
+    s = svc(jobs, run)
+    s.worker = worker = FakeWorker()
+    worker.device = "gpu0"
+    assert s.transcribe({"job_id": "job1", "keep_loaded": True})[0] == 200
+    assert run.calls[0]["spawn"] is worker and s.health()["loaded"] is True
+    assert s.unload() == {"unloaded": True} and s.unload() == {"unloaded": False}
+    worker.device = "gpu0"
+    assert s.transcribe({"job_id": "job1"})[0] == 200 and s.health()["loaded"] is False
+    assert s.transcribe({"job_id": "job1", "keep_loaded": "yes"})[0] == 400
+
+
+def test_http_unload(server):
+    req = urllib.request.Request(server + "/unload", data=b"{}", method="POST")
+    with urllib.request.urlopen(req) as r:
+        assert json.loads(r.read()) == {"unloaded": False}

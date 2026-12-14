@@ -216,6 +216,7 @@ services:
     pids_limit: ${LSS_RENDER_PIDS_LIMIT:-256}
     mem_limit: ${LSS_RENDER_MEM_LIMIT:-4g}
     cpus: ${LSS_RENDER_CPUS:-2}
+    cpu_shares: 256  # a quarter of the default weight: on a busy machine the text model goes first
     deploy:
       resources:
         reservations:

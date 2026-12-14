@@ -156,10 +156,13 @@ def reframe(src: str, dst: str, work_dir: str, *, start: float | None, end: floa
     except ValueError as err:
         raise InputError(str(err)) from err
     on_gpu = device == "cuda"
-    if on_gpu:
-        _require_cuda()
     add_to_path()
     import ffmpeg_utils
+
+    # Importing torch takes 10-20 s, and only tracking uses it. A copy needs no GPU; for a plain encode, a working
+    # NVENC is proof enough that the card is there.
+    if on_gpu and not (mode == "trim" and whole) and (mode == "track" or not ffmpeg_utils.nvenc_available()):
+        _require_cuda()
 
     timings: dict[str, float] = {}
     info: dict = {"trajectory": None, "detector": None, "scene_engine": None}
