@@ -8,10 +8,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from lss.classes.model import job_edit
 from lss.config import Config
 from lss.render import encoder as enc
 from lss.render import ffmpeg as ff
-from lss.render.audio import load_sfx, pick_sfx, schedule_voice
+from lss.render.audio import duck_gain, load_sfx, pick_sfx, schedule_voice
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import burned_in_zones, split_repeated
 from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
@@ -99,6 +100,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     narration = read_json(job_dir / "narration" / "narration.json") or {}
     scene = read_json(job_dir / "scene" / "scene.json")
     request = (read_json(job_dir / "job.json") or {}).get("request") or {}
+    edit = job_edit(job_dir)
     options, sfx_options = request.get("captions") or {}, request.get("sfx") or {}
     title = [t for t in map(clean_text, script.get("hook_title") or []) if t][:2]
     layout = Layout(top=TITLE_BAND, bottom=BOTTOM_BAND) if title else Layout()
@@ -114,7 +116,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         (script.get("sfx") or []) if sfx_options.get("enabled", True) else [],
         load_sfx(sfx_dir()),
         total,
-        max_count=int(sfx_options.get("max", 5)),
+        max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
     )
     warnings += sfx_warnings
     caption_lang = script.get("lang") or lang
@@ -135,6 +137,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         credit=uploader,
         characters=script.get("characters") or [],
         keywords=[w for w in map(clean_text, script.get("keywords") or []) if w],
+        look=edit.subtitles,
     )
 
     out = job_dir / "out"
@@ -154,6 +157,8 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             voices=voices,
             voice_gains=gains,
             effects=effects,
+            duck_gain=duck_gain(edit.sound.duck_db),
+            sfx_volume=1.0 if edit.sound.sfx_volume is None else edit.sound.sfx_volume,
         )
         inputs = [clip, *(wavs[v.wav] for v in voices), *(e.path for e in effects)]
         args = [a for p in inputs for a in ("-i", str(p))]

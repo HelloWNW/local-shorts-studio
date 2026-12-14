@@ -75,7 +75,7 @@ Four queued jobs on 3 GPUs (RTX 3060 12 GB: text LLM; GTX 1080 Ti: vision; GTX 1
 
 **Measured since** (the charts below still use the 2 GB estimate): the TTS model (fp32) needs about 7 GB (9 GB for long lines), so it does not fit next to the 8B vision model on an 11 GB card. It runs on the ASR card by default and stays loaded between jobs ([services/tts](../../services/tts/README.md)).
 
-Per video: fetch → ASR → highlight → (reframe, translate, describe frames) → script → TTS → render → upload.
+Per video: fetch → ASR → classify → highlight → (reframe, translate, describe frames) → script → TTS → render → upload.
 
 ## Assumptions
 

@@ -21,7 +21,7 @@ SMI = [
 ]
 ROLES = {"text_llm": "text", "vlm": "vision", "asr": "speech", "reframe": "crop", "tts": "voice"}
 STAGE_TASK = {
-    "asr": "asr", "highlight": "text_llm", "subs": "text_llm", "reframe": "reframe", "scene": "vlm",
+    "asr": "asr", "classify": "vlm", "highlight": "text_llm", "subs": "text_llm", "reframe": "reframe", "scene": "vlm",
     "locate": "vlm", "script": "text_llm", "tts": "tts", "fit": "tts",
 }  # fmt: skip
 

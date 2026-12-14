@@ -31,5 +31,9 @@ class StageError(RuntimeError):
         return {"stage": self.stage, "code": self.code, "class": self.error_class, "message": str(self)[:1000]}
 
 
+class OutOfClass(Exception):
+    """No class fits the video: the job stops and is held. Not a failure."""
+
+
 class Cancelled(Exception):
     """The job was cancelled while a stage was pending or running."""

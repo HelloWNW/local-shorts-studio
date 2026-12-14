@@ -21,11 +21,12 @@ from lss.orchestrator.errors import (
     RETRYABLE,
     RETRYABLE_GPU,
     Cancelled,
+    OutOfClass,
     StageError,
 )
 from lss.orchestrator.leases import NoLeases
 from lss.orchestrator.request import JobRequest
-from lss.orchestrator.result import build_result, fingerprint
+from lss.orchestrator.result import build_result, fingerprint, read_json
 from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.share import copy_stage
 from lss.orchestrator.store import JobStore
@@ -42,6 +43,7 @@ class StageSpec:
 STAGES: dict[str, StageSpec] = {
     "fetch": StageSpec(900, 20, "Downloading the video"),
     "asr": StageSpec(1800, 20, "Transcribing the speech", gpu=True),
+    "classify": StageSpec(900, 10, "Finding the class of the video", gpu=True),
     "highlight": StageSpec(1200, 30, "Choosing the best part", gpu=True),
     "reframe": StageSpec(1800, 40, "Cutting and reframing to 9:16", gpu=True),
     "scene": StageSpec(900, 30, "Describing the scene", gpu=True),
@@ -55,7 +57,7 @@ STAGES: dict[str, StageSpec] = {
 # The plan and the order stages are listed in; what really runs side by side follows scheduler.NEEDS and the lanes.
 # The chain ends at out/final.mp4. Delivery (YouTube upload) is added here later as one more stage after render.
 PLAN: tuple[tuple[str, ...], ...] = (
-    ("fetch",), ("asr",), ("highlight",), ("reframe",), ("scene", "subs"), ("locate",),
+    ("fetch",), ("asr",), ("classify",), ("highlight",), ("reframe",), ("scene", "subs"), ("locate",),
     ("script",), ("tts",), ("fit",), ("render",),
 )  # fmt: skip
 
@@ -150,6 +152,13 @@ class JobRunner:
         ctx.dir.mkdir(parents=True, exist_ok=True)
         return ctx
 
+    def blocked(self, ctx: JobContext) -> OutOfClass | None:
+        """A job that was interrupted between "no class fits" and its end must not go on without a class."""
+        if "classify" not in self.store.require(ctx.job_id)["done"]:
+            return None
+        found = read_json(ctx.dir / "classify" / "classify.json")
+        return OutOfClass() if "class_id" in found and found["class_id"] is None else None
+
     def started(self, ctx: JobContext, running: set[str]) -> None:
         names = sorted(running, key=list(STAGES).index)
         self._set(
@@ -218,6 +227,9 @@ class JobRunner:
                     **video,
                     history=[*row["history"], {"status": st.PENDING, "at": round(now, 2)}],
                 )
+            elif isinstance(error, OutOfClass):
+                self._check_cancel(ctx)
+                self._hold(ctx)
             elif isinstance(error, StageError):
                 self._stop(ctx, error)
             else:
@@ -273,6 +285,8 @@ class JobRunner:
                     self._set(ctx, status=st.RUNNING, message=spec.says)
         timing = {"seconds": round(time.monotonic() - start, 2), "attempts": attempt, "lane": lane}
         timing |= {k: out[k] for k in ("device", "model", "backend", "engine", "gpu") if out.get(k)}
+        if name == "classify":
+            self.store.update(ctx.job_id, class_id=out.get("class_id"))
         # render takes its own lease
         inside = (out.get("timings") or {}).get("gpu_wait_sec")
         inside = inside if isinstance(inside, int | float) else 0.0
@@ -285,6 +299,8 @@ class JobRunner:
             gpu_wait=lease_wait + inside,
             warnings=[str(w) for w in out.get("warnings") or []],
         )
+        if name == "classify" and "class_id" in out and out["class_id"] is None:
+            raise OutOfClass
 
     def _finish_stage(
         self,
@@ -366,6 +382,14 @@ class JobRunner:
             )
         else:
             self._set(ctx, status=st.FAILED, message=f"{e.stage} failed: {e}"[:500], finished_at=now, **common)
+
+    def _hold(self, ctx: JobContext) -> None:
+        found = read_json(ctx.dir / "classify" / "classify.json")
+        expected = (found.get("expected_class") or {}).get("name")
+        message = "No class fits this video" + (f"; it needs the class {expected!r}" if expected else "")
+        message += f". {found['reason']}" if found.get("reason") else ""
+        now = self.store.clock()
+        self._set(ctx, status=st.OUT_OF_CLASS, stage=None, message=message[:500], error=None, finished_at=now)
 
     def _clean_up(self, ctx: JobContext) -> None:
         """Remove a cancelled job's files, after any call that is still writing them has returned."""

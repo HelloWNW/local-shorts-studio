@@ -15,9 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lss.config import Config, RenderSettings
+from lss.classes import ClassStore, job_edit
+from lss.classes.model import SNAPSHOT
+from lss.config import Config, Narration, RenderSettings, TtsSettings
 from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, StageError
 from lss.orchestrator.fit import fit_lines, retime_captions, too_long
+from lss.orchestrator.held import RECORD, forced
 from lss.orchestrator.http import call_json
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.result import read_json
@@ -25,8 +28,8 @@ from lss.orchestrator.runner import STAGES, JobContext, write_json
 from lss.slots.client import SlotError
 
 # fit records shortened lines with the tts model (and asks the text LLM, which stays resident).
-TASK_OF = {"asr": "asr", "highlight": "text_llm", "reframe": "reframe", "scene": "vlm", "locate": "vlm",
-           "subs": "text_llm", "script": "text_llm", "tts": "tts", "fit": "tts"}  # fmt: skip
+TASK_OF = {"asr": "asr", "classify": "vlm", "highlight": "text_llm", "reframe": "reframe", "scene": "vlm",
+           "locate": "vlm", "subs": "text_llm", "script": "text_llm", "tts": "tts", "fit": "tts"}  # fmt: skip
 DEFAULT_GPU = {"text_llm": "gpu1", "vlm": "gpu2", "asr": "gpu3", "reframe": "gpu3", "tts": "gpu3"}  # 3-GPU layout
 SHORT_SEC = 60.0  # a source this short is never cut, unless the request says mode "highlight"
 SERVICES = {"fetch": 8090, "asr": 8091, "reframe": 8092, "tts": 8093, "render": 8094}
@@ -46,6 +49,7 @@ class Libraries:
     """The in-process stages, replaceable in tests. Defaults import the real packages on first use."""
 
     open_slots: Callable[..., Any] | None = None
+    classify: Callable[..., dict] | None = None
     highlight: Callable[..., dict] | None = None
     highlight_request: Callable[..., Any] | None = None
     scene: Callable[..., dict] | None = None
@@ -60,6 +64,7 @@ class Libraries:
 
     _SOURCES = {
         "open_slots": ("lss.brain", "open_slots"),
+        "classify": ("lss.brain", "classify_video"),
         "highlight": ("lss.brain", "select_highlight"),
         "highlight_request": ("lss.brain", "HighlightRequest"),
         "scene": ("lss.brain", "describe_scene"),
@@ -104,8 +109,10 @@ class PipelineStages:
         urls: Mapping[str, str] | None = None,
         libs: Libraries | None = None,
         call: Callable[..., dict] = call_json,
+        classes: ClassStore | None = None,
     ):
         self.cfg = cfg
+        self.classes = classes or ClassStore(voices=cfg.tts.voices if cfg else None)
         self.urls = dict(urls or service_urls())
         self.libs = libs or Libraries()
         self.call = call
@@ -144,6 +151,8 @@ class PipelineStages:
         return order[0], task
 
     def _needs_model(self, name: str, ctx: JobContext) -> bool:
+        if name == "classify":
+            return ctx.request.class_id is None
         if name == "highlight":
             t = read_json(ctx.dir / "asr" / "transcript.json")
             duration = t.get("duration_sec")
@@ -164,7 +173,7 @@ class PipelineStages:
 
     def admission(self, req: JobRequest) -> str | None:
         """Reason not to accept a job now (README §5.1): vision is needed and no vision slot answers."""
-        if not req.narration.scene_description:
+        if req.class_id and not req.narration.scene_description:
             return None
         if any(self.slots.client(s).health() for s in self.slots.candidates("vlm")):
             return None
@@ -222,6 +231,20 @@ class PipelineStages:
             pass  # no such slot running: nothing to free. If VRAM is short the service falls back or reports it.
 
     # ---------- libraries ----------
+    def _classify(self, ctx: JobContext) -> dict:
+        """The class, and a copy of it for the stages after this one."""
+        if ctx.request.class_id:
+            found = forced(self.classes, ctx.request.class_id)
+            write_json(ctx.dir / RECORD, found)
+            cls = self.classes.get(ctx.request.class_id)
+        else:
+            classes = self.classes.candidates()
+            found = self.libs.use("classify")(ctx.dir, self.slots, classes)
+            cls = next((c for c in classes if c.id == found["class_id"]), None)
+        if cls:
+            write_json(ctx.dir / SNAPSHOT, self.classes.snapshot(cls))
+        return found
+
     def _highlight(self, ctx: JobContext) -> dict:
         r = ctx.request
         duration = read_json(ctx.dir / "asr" / "transcript.json").get("duration_sec")
@@ -264,10 +287,10 @@ class PipelineStages:
             ctx.dir,
             self.slots,
             r.target_lang,
-            settings=getattr(self.cfg, "narration", None),
+            settings=self._pace(ctx),
             voiceover=None if level == "auto" else level,  # None: whatever config.yaml says
             focus=r.focus or "",
-            max_sfx=r.sfx.max if r.sfx.enabled else 0,
+            max_sfx=r.sfx.max if r.sfx.enabled else 0,  # None: what the class says
         )
         if not r.captions.enabled and out.get("dialogue"):
             # The script holds a second, speaker-labelled version of the subtitles, which render would show.
@@ -275,10 +298,25 @@ class PipelineStages:
             write_json(path, {**read_json(path), "dialogue": []})
         return out
 
+    def _pace(self, ctx: JobContext) -> Any:
+        """The narration settings with the speaking rate of the class's voice: known rates are for the default one."""
+        settings, lang = getattr(self.cfg, "narration", None), ctx.request.target_lang
+        usual = (self.cfg.tts if self.cfg else TtsSettings()).voices.get(lang)
+        voice = getattr(job_edit(ctx.dir).voice, lang, None)
+        if not voice or not usual or voice.speed == usual.speed:
+            return settings
+        from lss.brain.lang import rate
+
+        settings = settings or Narration()
+        per_sec = rate(lang, settings.units_per_sec) * voice.speed / usual.speed
+        return settings.model_copy(update={"units_per_sec": {**settings.units_per_sec, lang: per_sec}})
+
     def _voice(self, ctx: JobContext) -> tuple[Any, Any]:
-        """(tts client, tts settings with the voice this job asked for)."""
+        """(tts client, tts settings with the voice of the class, described by the request if it does that)."""
         settings = getattr(self.cfg, "tts", None) or self.libs.use("tts_settings")()
         lang, caption = ctx.request.target_lang, ctx.request.narration.voice
+        if chosen := getattr(job_edit(ctx.dir).voice, lang, None):
+            settings = settings.model_copy(update={"voices": {**settings.voices, lang: chosen}})
         if caption and lang in settings.voices:
             voice = settings.voices[lang].model_copy(update={"voice_caption": caption})
             settings = settings.model_copy(update={"voices": {**settings.voices, lang: voice}})
@@ -297,6 +335,8 @@ class PipelineStages:
         if not record.get("lines"):
             return {}
         client, settings = self._voice(ctx)
+        prompts = job_edit(ctx.dir).prompts
+        persona = {"persona": prompts.persona} if prompts.persona else {}
 
         def synthesize(text: str, lang: str, wav: Path) -> float:
             self._make_room("tts")
@@ -307,7 +347,7 @@ class PipelineStages:
 
         def shorten(text: str, max_sec: float, lang: str, measured: float) -> str:
             self._free_tts()
-            return self.libs.use("shorten")(self.slots, text, max_sec, lang, measured_sec=measured)
+            return self.libs.use("shorten")(self.slots, text, max_sec, lang, measured_sec=measured, **persona)
 
         fitted, warnings = fit_lines(ctx.dir, record, shorten=shorten, synthesize=synthesize)
         write_json(path, fitted)

@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from lss.classes.model import SubtitleLook
 from lss.subs.lines import clean_text
 
 WIDTH, HEIGHT = 1080, 1920
@@ -32,6 +33,19 @@ FONTS = {
     "ja": Font("Noto Sans CJK JP", 1.0, 1.448, 0.60),
     "en": Font("Noto Sans", 0.84, 1.362, 0.60),
 }
+# The fonts a class can choose: the family it names, and the one of the same kind for each language.
+FAMILIES = {
+    "Noto Sans CJK JP": FONTS,
+    "Noto Serif CJK JP": {
+        "ja": Font("Noto Serif CJK JP", 1.0, 1.437, 0.60),
+        "en": Font("Noto Serif", 0.84, 1.362, 0.62),
+    },
+}
+# What the colours of a class change. The rest of a style file (boxes, borders, pops) stays.
+PRIMARY_STYLES = ("Dialogue", "Narration", "Title2")
+ACCENT_STYLES = ("Title1", "Reaction")
+FIXED_OUTLINE = ("Emphasis", "Credit")
+FIXED_SIZE = ("Title1", "Title2", "Credit")  # the title band and the credit corner do not grow with the text
 
 
 @dataclass(frozen=True)
@@ -141,18 +155,40 @@ def color_words(text: str, words: Sequence[str], colour: str) -> str:
     return "".join(f"{{\\c{colour}}}{ass_escape(p)}{{\\c}}" if i % 2 else ass_escape(p) for i, p in enumerate(parts))
 
 
-def highlight(text: str, n: int) -> str:
+def highlight(text: str, n: int, colours: Sequence[str] = KEYWORD_COLOURS) -> str:
     """Without keywords from the script: colour the most prominent word of a narration chunk (longest kanji/katakana
     run, or longest Latin word)."""
     runs = list(re.finditer(r"[一-鿿々]{2,}|[゠-ヿ]{2,}|[^\W\d_ぁ-鿿]{5,}", text))
     if not runs:
         return ass_escape(text)
     word = max(runs, key=lambda m: len(m.group())).group()
-    return color_words(text, [word], KEYWORD_COLOURS[n % len(KEYWORD_COLOURS)])
+    return color_words(text, [word], colours[n % len(colours)])
 
 
-def _load_styles(style: str, font: Font) -> tuple[str, dict[str, float]]:
-    """Style file with the language's font applied, and the font size of each style."""
+def _bgr(colour: str) -> str:
+    """#RRGGBB -> BBGGRR."""
+    return (colour[5:7] + colour[3:5] + colour[1:3]).upper()
+
+
+def _recoloured(row: dict[str, str], look: SubtitleLook) -> dict[str, str]:
+    """A style row with the colours of a class; each colour keeps the transparency of the style file."""
+
+    def dye(colour: str, *fields: str) -> dict[str, str]:
+        return {f: row[f][:4] + _bgr(colour) for f in fields}
+
+    name, out = row["Name"], dict(row)
+    if look.primary and name in PRIMARY_STYLES:
+        out |= dye(look.primary, "PrimaryColour", "SecondaryColour")
+    if look.accent and name in ACCENT_STYLES:
+        out |= dye(look.accent, "PrimaryColour", "SecondaryColour")
+    if look.outline and name not in FIXED_OUTLINE:
+        boxed = row["BorderStyle"] == "3"  # the box is drawn in the outline colour
+        out |= dye(look.outline, "OutlineColour", *(("BackColour",) if boxed else ()))
+    return out
+
+
+def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[str, float]]:
+    """Style file with the language's font and the class's look applied, and the font size of each style."""
     sizes: dict[str, float] = {}
     fields: list[str] = []
     out = []
@@ -162,7 +198,9 @@ def _load_styles(style: str, font: Font) -> tuple[str, dict[str, float]]:
             fields = [f.strip() for f in rest.split(",")]
         elif key == "Style":
             row = dict(zip(fields, rest.strip().split(","), strict=True))
-            size = round(float(row["Fontsize"]) * font.scale)
+            scale = 1.0 if row["Name"] in FIXED_SIZE else look.size_scale or 1.0
+            size = round(float(row["Fontsize"]) * font.scale * scale)
+            row = _recoloured(row, look)
             row |= {"Fontname": font.family, "Fontsize": str(size)}
             sizes[row["Name"]] = size
             line = "Style: " + ",".join(row[f] for f in fields)
@@ -184,20 +222,24 @@ def build_ass(
     credit: str = "",
     characters: Sequence[str] = (),
     keywords: Sequence[str] = (),
+    look: SubtitleLook | None = None,
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
     A `speaker` on a cue or caption becomes a coloured label above it; `characters` fixes the colour of each speaker.
     `keywords` are coloured in the title and in the narration captions. `zones` = burned-in text to keep clear of.
-    Each kind of text gets one place for the whole clip; only a text that would cover something there moves."""
+    Each kind of text gets one place for the whole clip; only a text that would cover something there moves.
+    `look` = fonts, colours and size of the job's class; without it, everything is as in the style file."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
         raise ValueError(f"position must be one of {', '.join(POSITIONS)}, not {position!r}")
     if lang not in FONTS:
         raise ValueError(f"no subtitle font for {lang!r} (have: {', '.join(sorted(FONTS))})")
-    font, layout = FONTS[lang], layout or Layout()
-    header, sizes = _load_styles(style, font)
+    look = look or SubtitleLook()
+    font, layout = FAMILIES[look.font or "Noto Sans CJK JP"][lang], layout or Layout()
+    header, sizes = _load_styles(style, font, look)
+    accents = (f"&H{_bgr(look.accent)}&",) if look.accent else KEYWORD_COLOURS
 
     def fit(lines: Sequence[str], name: str) -> tuple[float, str]:
         """Font size that keeps every line inside TEXT_WIDTH, and the override tag when it is not the style's own."""
@@ -245,8 +287,8 @@ def build_ass(
         placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
         tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
         if c["kind"] == "narration":
-            colour = KEYWORD_COLOURS[narrated % len(KEYWORD_COLOURS)]
-            body = color_words(c["text"], keywords, colour) if keywords else highlight(c["text"], narrated)
+            colour = accents[narrated % len(accents)]
+            body = color_words(c["text"], keywords, colour) if keywords else highlight(c["text"], narrated, accents)
             narrated += 1
         else:
             body = ass_escape(c["text"])

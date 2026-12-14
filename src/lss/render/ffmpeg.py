@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from lss.render.audio import MAX_STRETCH, Effect, Voice, duck_expression
+from lss.render.audio import DUCK_GAIN, MAX_STRETCH, Effect, Voice, duck_expression
 from lss.subs.ass import HEIGHT, WIDTH, Layout
 
 TARGET_LUFS, TRUE_PEAK, LRA = -14.0, -1.5, 11.0
@@ -122,12 +122,14 @@ def mix_graph(
     voices: Sequence[Voice] = (),
     voice_gains: Sequence[float] = (),
     effects: Sequence[Effect] = (),
+    duck_gain: float = DUCK_GAIN,
+    sfx_volume: float = 1.0,
 ) -> str:
     """Input 0 = clip, then one input per voice line, then one per effect. Output label: [mix]."""
     parts = []
     if has_audio:
         chain = [AFMT, f"volume={original_gain:.2f}dB"]
-        duck = duck_expression([(v.start, v.end) for v in voices])
+        duck = duck_expression([(v.start, v.end) for v in voices], duck_gain)
         if duck:
             chain.append(f"volume='{duck}':eval=frame")
         parts.append(f"[0:a:0]{','.join(chain)},apad,atrim=0:{total:.3f}[orig]")
@@ -142,7 +144,7 @@ def mix_graph(
         )
         labels.append(f"[v{n}]")
     for n, e in enumerate(effects, start=1 + len(voices)):
-        parts.append(f"[{n}:a:0]{AFMT},volume={SFX_GAIN},adelay={round(e.time * 1000)}:all=1[s{n}]")
+        parts.append(f"[{n}:a:0]{AFMT},volume={SFX_GAIN * sfx_volume:.3g},adelay={round(e.time * 1000)}:all=1[s{n}]")
         labels.append(f"[s{n}]")
     parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0[mix]")
     return ";\n".join(parts)

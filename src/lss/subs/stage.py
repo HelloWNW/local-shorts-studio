@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from lss.asr.srt import to_srt
+from lss.classes.model import job_edit
 from lss.config import Config
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import burned_in_zones, split_repeated
@@ -108,7 +109,11 @@ def run_subs(
     scene = read_json(job_dir / "scene" / "scene.json")
     zones = burned_in_zones(scene, layout)
     shown, _ = split_repeated(cues, scene)
-    ass = build_ass(shown, lang, end - start, style=style, position=position, layout=layout, zones=zones)
+    try:
+        look = job_edit(job_dir).subtitles
+    except ValueError as e:
+        raise SubsError(f"unusable class of the job: {e}") from e
+    ass = build_ass(shown, lang, end - start, style=style, position=position, layout=layout, zones=zones, look=look)
     result = {
         "lang": lang,
         "source_lang": transcript.get("language"),

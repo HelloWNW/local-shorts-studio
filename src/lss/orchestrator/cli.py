@@ -28,6 +28,7 @@ def register(sub) -> None:
     r.add_argument("--config", help="config.yaml (default: $LSS_CONFIG, then ./config.yaml if present)")
     r.add_argument("--mode", choices=("auto", "highlight", "whole"), default="auto")
     r.add_argument("--focus", help="hint for choosing the highlight, e.g. 'punchline'")
+    r.add_argument("--class", dest="class_id", help="use this class instead of finding the one that fits")
     r.add_argument("--voiceover", choices=("auto", "none", "minimal", "full"), default="auto")
     r.add_argument("--from", dest="from_stage", choices=tuple(STAGES), help="job folder only: keep earlier stages")
     r.set_defaults(func=cmd_run)
@@ -59,7 +60,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     config = args.config or os.environ.get("LSS_CONFIG") or ("config.yaml" if Path("config.yaml").is_file() else None)
     try:
         req = JobRequest(
-            url=url, mode=args.mode, focus=args.focus, target_lang=args.lang, narration={"voiceover": args.voiceover}
+            url=url,
+            mode=args.mode,
+            focus=args.focus,
+            target_lang=args.lang,
+            class_id=args.class_id,
+            narration={"voiceover": args.voiceover},
         )
         store, runner = build(jobs_dir, config)
     except ValidationError as e:

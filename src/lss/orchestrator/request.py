@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from lss.classes.model import ID_PATTERN
+
 TARGET_LANGS = ("ja", "en")  # prototype; every language-specific rule is keyed by target_lang
 TargetLang = Literal["ja", "en"]
 MAX_URL = 2048
@@ -42,7 +44,7 @@ class Narration(_Strict):
 
 class Sfx(_Strict):
     enabled: bool = True
-    max: int = Field(default=4, ge=0, le=5)
+    max: int | None = Field(default=None, ge=0, le=5, description="default: what the class of the video says")
 
 
 class JobRequest(_Strict):
@@ -55,6 +57,9 @@ class JobRequest(_Strict):
     focus: str | None = Field(default=None, max_length=500, description="free-text hint, e.g. 'punchline'")
     source_lang: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
     target_lang: TargetLang = "ja"
+    class_id: str | None = Field(
+        default=None, pattern=ID_PATTERN, description="use this class; null: find the one that fits"
+    )
     captions: Captions = Captions()
     narration: Narration = Narration()
     sfx: Sfx = Sfx()

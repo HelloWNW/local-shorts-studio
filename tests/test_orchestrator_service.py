@@ -87,12 +87,23 @@ def test_unknown_paths_and_jobs(api):
     assert call(base, "/jobs/nope/cancel", {})[0] == 404
 
 
-def test_one_job_at_a_time_and_cancel(api, tmp_path):
+def test_one_job_at_a_time_and_cancel(api, monkeypatch):
     base, runner = api
     release = threading.Event()
     runner.stages.plan["fetch"] = [lambda ctx: release.wait(5) and None]
+    claim, claimed = runner.store.claim_next, []
+
+    def claim_one():  # else it depends on timing whether the second job is taken along
+        if not claimed and (job := claim()):
+            claimed.append(job)
+            return job
+
+    monkeypatch.setattr(runner.store, "claim_next", claim_one)
     first = call(base, "/jobs", {"url": URL})[1]["job_id"]
     wait_for(base, first, "running")
+    monkeypatch.setattr(
+        runner.store, "claim_next", lambda: None
+    )  # else it depends on timing whether the next one is taken
     second = call(base, "/jobs", {"url": URL})[1]["job_id"]
     waiting = call(base, f"/jobs/{second}")[1]
     assert waiting["status"] == "queued" and "1 ahead" in waiting["message"]

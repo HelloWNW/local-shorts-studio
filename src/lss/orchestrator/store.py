@@ -13,11 +13,12 @@ from typing import Any
 QUEUED, RUNNING = "queued", "running"
 WAITING_GPU, DEFERRED = "waiting_gpu", "deferred_gpu_busy"
 SUCCEEDED, FAILED, CANCELLED = "succeeded", "failed", "cancelled"
+OUT_OF_CLASS = "out_of_class"  # no class fits the video: held with its files until one does
 
 ACTIVE = (RUNNING, WAITING_GPU)  # a runner owns the job
 PARKED = (DEFERRED,)  # resumes by itself at next_run_at
 PENDING, APPROVED, REJECTED = "pending", "approved", "rejected"  # the review of a succeeded job
-FINAL = (SUCCEEDED, FAILED, CANCELLED)
+FINAL = (SUCCEEDED, FAILED, CANCELLED, OUT_OF_CLASS)
 
 _JSON = ("request", "done", "timings", "live", "warnings", "error", "history")
 _COLUMNS = {
@@ -152,10 +153,10 @@ class JobStore:
         return ids
 
     def request_cancel(self, job_id: str) -> dict:
-        """Waiting jobs are cancelled at once; a running one stops at the runner's next check."""
+        """Waiting and held jobs are cancelled at once; a running one stops at the runner's next check."""
         with self._lock:
             job = self.require(job_id)
-            if job["status"] in (QUEUED, *PARKED):
+            if job["status"] in (QUEUED, *PARKED, OUT_OF_CLASS):
                 return self.update(job_id, status=CANCELLED, cancel_requested=1, finished_at=self.clock())
             if job["status"] in (RUNNING, WAITING_GPU):
                 return self.update(job_id, cancel_requested=1)

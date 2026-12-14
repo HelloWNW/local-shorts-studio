@@ -165,3 +165,12 @@ def test_top_comments_rank_dedupe_and_drop_names(tmp_path):
         {"text": "The lid is backwards", "likes": 50, "reply": "lol true"},
         {"text": "low", "likes": 1, "reply": None},
     ]
+
+
+def test_the_class_says_what_makes_a_good_moment(tmp_path):
+    copy = {"id": "dogs", "effective": {"prompts": {"highlight": "Prefer splashes.", "script": "not for this stage"}}}
+    job = make_job(tmp_path, transcript(TALK, duration=300), classify__class_snapshot=copy)
+    with fake_slots([{"segments": [_segment(10, 40)]}]) as (slots, fake):
+        select_highlight(job, slots)
+    system = fake.calls("/v1/chat/completions")[0]["messages"][0]["content"]
+    assert system.endswith("Prefer splashes.")

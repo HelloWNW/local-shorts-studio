@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from lss.orchestrator import store as st
-from lss.orchestrator.errors import INTERNAL, Cancelled, StageError
+from lss.orchestrator.errors import INTERNAL, Cancelled, OutOfClass, StageError
 from lss.orchestrator.share import Shared, share_key
 
 if TYPE_CHECKING:
@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 NEEDS: dict[str, tuple[str, ...]] = {
     "fetch": (),
     "asr": ("fetch",),
-    "highlight": ("asr",),
+    "classify": ("asr",),
+    "highlight": ("classify",),
     "reframe": ("highlight",),
     "scene": ("reframe",),
     "subs": ("highlight",),
@@ -116,7 +117,7 @@ class Scheduler:
         self.store.update(ctx.job_id, live={})
         self._count += 1
         stages = tuple(s for group in plan_for(ctx.request) for s in group)
-        self.jobs[ctx.job_id] = _Job(ctx, stages, self._count)
+        self.jobs[ctx.job_id] = _Job(ctx, stages, self._count, error=self.runner.blocked(ctx))
 
     # ---------- what can run ----------
     def _done(self, job: _Job) -> set[str]:
@@ -266,7 +267,7 @@ class Scheduler:
         try:
             work()
             return None
-        except (Cancelled, StageError) as e:
+        except (Cancelled, OutOfClass, StageError) as e:
             error = e
         except Exception as e:  # noqa: BLE001  a bug in one job must not stop the queue
             error = StageError("internal", INTERNAL, f"{type(e).__name__}: {e}")
