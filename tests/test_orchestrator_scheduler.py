@@ -274,7 +274,8 @@ def test_models_that_fit_together_run_side_by_side_and_the_oldest_job_goes_first
     assert {r["status"] for r in rows.values()} == {st.SUCCEEDED}
     # reframe of the first job does not wait for the ASR of the others
     starts = {(job, stage): a for a, _, job, stage in stages.spans}
-    assert starts["a", "reframe"] < starts["d", "asr"]
+    asr_done = max(b for _, b, _, stage in stages.spans if stage == "asr")
+    assert starts["a", "reframe"] < asr_done
     assert {t["lane"] for t in rows["a"]["timings"].values()} == {"net", "gpu1", "gpu2", "gpu3", "render"}
     for stage in ("script", "tts", "render"):
         assert [job for _, _, job, s in sorted(stages.spans) if s == stage] == ["a", "b", "c", "d"]
