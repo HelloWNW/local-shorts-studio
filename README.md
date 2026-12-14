@@ -672,7 +672,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
    - **Dialogue:** who says each line, and a localized version of it for the on-screen dialogue. If this fails, the plain translation from §7.7 is used.
    - **Write:** voice lines, on-screen captions (inner voice, emphasis, reaction), sound effect times, the two-line hook title, and the upload title and description. Commenter names are never sent to the model. Markdown, emoji and stray quotation marks are removed from everything that is shown or spoken (`lang.plain`), and narration captions break only where the line rules of §7.7 allow it.
    - **How much voice** (`narration.voiceover`: `auto`, `none`, `minimal`, `full`): `auto` gives talking videos at most two short remarks, and tells the whole story for videos without meaningful speech and for clips cut from a much longer source.
-   - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 9.5 characters/s for `ja`, 4 words/s for `en`, matching the default voice at speed 1.75). A closing remark may hold the last frame for up to 3 s.
+   - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 7.6 characters/s for `ja`, 3.2 words/s for `en`, matching the default voice at speed 1.4). A closing remark may hold the last frame for up to 3 s.
    - Loop: synthesize → measure → shorten via LLM (`lss.brain.shorten`, max 2 rounds) → else time-stretch within ±10%.
 4. tts → ffmpeg mix with **ducking** (original audio lowered under narration).
 

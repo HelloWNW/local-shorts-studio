@@ -143,9 +143,9 @@ class TtsVoice(_Strict):
     speed: float = Field(default=1.0, ge=0.5, le=2.0)  # speaking rate: the audio is time-stretched, pitch kept
 
 
-# The owner's choice: a young woman with a cute, girlish voice, speaking 1.75 times as fast as the model does. One
+# The owner's choice: a young woman with a cute, girlish voice, speaking 1.4 times as fast as the model does. One
 # built-in reference clip keeps her voice the same from line to line, in every language.
-NARRATOR_SPEED = 1.75
+NARRATOR_SPEED = 1.4
 
 
 def _default_voices() -> dict[str, TtsVoice]:

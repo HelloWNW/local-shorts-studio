@@ -25,13 +25,13 @@ class Language:
 
 LANGUAGES: dict[str, Language] = {
     "ja": Language(
-        "Japanese", "Jpan", "chars", 9.5, 13, 16, 8,
+        "Japanese", "Jpan", "chars", 7.6, 13, 16, 8,
         "casual spoken Japanese of a popular Shorts narrator (short sentences, plain form or light です/ます). "
         "Write only Japanese kana and Japanese kanji: never simplified Chinese characters or English words "
         "(開封, not 开箱)",
     ),
     "en": Language(
-        "English", "Latn", "words", 4.0, 24, 30, 4,
+        "English", "Latn", "words", 3.2, 24, 30, 4,
         "casual spoken English of a popular Shorts narrator (short punchy sentences, contractions)",
     ),
 }  # fmt: skip
