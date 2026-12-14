@@ -1,0 +1,2 @@
+# Cloudflare Access public keys (gateway JWT check)
+.cloudflareaccess.com

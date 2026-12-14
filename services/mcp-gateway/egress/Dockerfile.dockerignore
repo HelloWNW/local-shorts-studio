@@ -1,0 +1,3 @@
+*
+!services/session-login/egress/squid.conf
+!services/mcp-gateway/egress/allowlist.txt

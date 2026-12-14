@@ -1,0 +1,77 @@
+# MCP gateway (README §6, docs/mcp.md). An overlay on compose.yaml:
+#   COMPOSE_FILE=compose/compose.yaml:...:compose/mcp.yaml
+#   docker compose up -d --build mcp-gateway                        # gateway + its key proxy
+#   docker compose --profile mcp-tunnel up -d --build               # ... and the Cloudflare Tunnel
+# No ports are published. The gateway reaches the orchestrator over lss-internal and, through a one-domain proxy,
+# the Access public keys. cloudflared reaches only the gateway and never joins lss-internal.
+services:
+  mcp-gateway:
+    build: { context: .., dockerfile: services/mcp-gateway/Dockerfile }
+    image: lss-mcp-gateway:local
+    user: "10001:10001"
+    environment:
+      LSS_ORCHESTRATOR_URL: http://orchestrator:8095
+      LSS_MCP_PUBLIC_HOST: ${PUBLIC_DOMAIN:-}  # the tunnel hostname, e.g. mcp.example.com
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      MCP_ACCESS_AUD: ${MCP_ACCESS_AUD:-}
+      MCP_ALLOWED_EMAILS: ${MCP_ALLOWED_EMAILS:-}
+      MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}  # optional fallback; empty = off
+      LSS_EGRESS_PROXY: http://mcp-egress-proxy:3128
+      HOME: /tmp
+    networks: [lss-internal, lss-mcp, lss-mcp-keys]
+    depends_on: [mcp-egress-proxy]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: ${LSS_MCP_CPUS:-1}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8096/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  mcp-egress-proxy:
+    build: { context: .., dockerfile: services/mcp-gateway/egress/Dockerfile }
+    image: lss-mcp-egress:local
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/squid:size=16m,mode=1777
+      - /var/run/squid:size=1m,mode=1777
+    ulimits: { nofile: 1024 }  # squid sizes its tables by this limit
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    networks: [lss-mcp-keys, lss-mcp-egress]
+    restart: unless-stopped
+
+  cloudflared-mcp:
+    profiles: [mcp-tunnel]
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    networks: [lss-mcp, lss-mcp-tunnel]
+    depends_on: [mcp-gateway]
+    restart: unless-stopped
+
+networks:
+  lss-internal: { internal: true }
+  lss-mcp: { internal: true }
+  lss-mcp-keys: { internal: true }
+  lss-mcp-egress: {}
+  lss-mcp-tunnel: {}
