@@ -138,27 +138,29 @@ class TtsVoice(_Strict):
     voice_caption: str = Field(min_length=1)  # who speaks
     style_caption: str | None = None  # how it is spoken
     tag: str | None = None  # delivery tag put before every line, e.g. "[calm, measured narration]"
-    reference: Literal["bubbly"] | None = None  # built-in voice clip (lss/tts/voices/<name>.wav)
+    reference: Literal["bubbly", "cute"] | None = None  # built-in voice clip (lss/tts/voices/<name>.wav)
     seed: int = Field(default=20251213, ge=0)  # fixed: the same voice and audio on every run
     speed: float = Field(default=1.0, ge=0.5, le=2.0)  # speaking rate: the audio is time-stretched, pitch kept
 
 
-# The owner's choice: a young woman, bright and bubbly, speaking 1.75 times as fast as the model does. One built-in
-# reference clip keeps her voice the same from line to line, in every language.
+# The owner's choice: a young woman with a cute, girlish voice, speaking 1.75 times as fast as the model does. One
+# built-in reference clip keeps her voice the same from line to line, in every language.
 NARRATOR_SPEED = 1.75
 
 
 def _default_voices() -> dict[str, TtsVoice]:
-    shared = {"tag": "[excited, lively]", "reference": "bubbly", "speed": NARRATOR_SPEED}
+    shared = {"tag": "[cute, playful, fast-paced]", "reference": "cute", "speed": NARRATOR_SPEED}
     return {
         "ja": TtsVoice(
-            voice_caption="二十代の女性の、弾むように明るい声。声は高めで、とても元気。",
-            style_caption="友達に面白い話をするように、勢いよく楽しそうに話す。",
+            voice_caption="若い女の子らしい、可愛くて高めの声。ノリがよくて元気いっぱい。",
+            style_caption="ショート動画の実況のように、明るくツッコミを入れながら早口で話す。",
             **shared,
         ),
         "en": TtsVoice(
-            voice_caption="A cheerful woman in her twenties with a bright, bubbly voice and an American accent.",
-            style_caption="Excited and playful, like telling a friend a funny story, speaking quickly.",
+            voice_caption=(
+                "A young woman with a cute, girlish, high-pitched voice, lively and playful, a native English speaker."
+            ),
+            style_caption="Playful short-video commentary, quick and teasing, with clear pronunciation.",
             **shared,
         ),
     }
