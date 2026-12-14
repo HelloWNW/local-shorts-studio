@@ -193,7 +193,7 @@ def test_config_placement_tts_defaults_to_asr_order():
 
 def test_default_voices_are_fast_and_custom_voices_are_normal_speed():
     voices = TtsSettings().voices
-    assert all(1.5 <= v.speed <= 2.0 and v.seed == voices["ja"].seed for v in voices.values())
+    assert all(1.2 <= v.speed <= 2.0 and v.seed == voices["ja"].seed for v in voices.values())
     assert TtsSettings(voices={"fr": {"voice_caption": "x"}}).voices["fr"].speed == 1.0
 
 

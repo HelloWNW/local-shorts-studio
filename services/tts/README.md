@@ -15,7 +15,7 @@ Japanese is the model's strong language; English quality is expected to be lower
   caption; they ship with the service. Audio or file paths sent by a client are refused: no cloning of real people.
 - **No cut-off lines:** the model speaks into a predicted length. If a line is still loud at its very end, the service
   generates it again with a longer one (at most twice).
-- **Speed:** `tts.voices.<lang>.speed` (built-in: 1.75; a voice you add: 1.0). The model speaks at its own pace and the
+- **Speed:** `tts.voices.<lang>.speed` (built-in: 1.4; a voice you add: 1.0). The model speaks at its own pace and the
   service time-stretches the audio with ffmpeg `atempo`, pitch kept. After changing it, set
   `narration.units_per_sec` (the script's length budget) to match.
 
