@@ -1,0 +1,48 @@
+# Text slot (llm-a) on PolyStrata with Gemma 4 26B-A4B. Put it after the GPU overlays:
+#   COMPOSE_FILE=compose/compose.yaml:compose/gpu2.yaml:compose/polystrata-text.yaml
+# and set `slots.text_backend: strata` with `slots.strata_model: gemma-4-26b-a4b` in config.yaml, plus
+# LSS_STRATA_API_KEY in .env. Text only, so vision needs a second GPU. Model files, checks and the llama.cpp
+# fallback: docs/polystrata-text.md.
+#
+# The GPU pinning comes from compose.yaml; the entrypoint turns the UUID into the index the server understands.
+services:
+  llm-a:
+    build: { context: ../services/polystrata }
+    image: lss-polystrata:poly14
+    entrypoint: ["/opt/poly/.venv/bin/python", "/opt/poly/entrypoint.py"]
+    command: []
+    environment:
+      POLY_MODEL: ${LSS_POLYSTRATA_MODEL:-gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf}
+      POLY_DRAFT_MODEL: ${LSS_POLYSTRATA_DRAFT-MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf}  # empty = no drafter
+      POLY_MODEL_NAME: gemma-4-26b-a4b
+      POLY_CONTEXT: "${LSS_CTX:-16384}"
+      POLY_THREADS: "${LSS_POLYSTRATA_THREADS:-4}"
+      STRATA_API_KEY: "${LSS_STRATA_API_KEY:?set LSS_STRATA_API_KEY in .env (openssl rand -hex 24)}"
+    volumes: !override
+      - type: volume
+        source: polystrata-models
+        target: /models
+        read_only: true
+        volume: { subpath: "${LSS_POLYSTRATA_DIR:-gemma4-26b-qat}" }
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777  # tokenizer, run config, engine log and the expert use counts
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    shm_size: 2g
+    ulimits:
+      memlock: -1  # the experts that do not fit on the card are locked in RAM
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 8m  # loads the model before it answers (about 4 minutes)
+
+volumes:
+  polystrata-models:
+    external: true
+    name: ${LSS_POLYSTRATA_VOLUME:-lss-polystrata-models}

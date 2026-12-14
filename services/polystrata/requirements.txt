@@ -1,0 +1,22 @@
+# Runtime packages of the PolyStrata server: upstream terminal/requirements.txt at the pinned commit, plus
+# jsonschema (without it the server only checks that a reply is a JSON object, not that it matches the schema).
+numpy==2.5.3
+jinja2==3.1.6
+regex==2026.9.10
+pyyaml==6.0.3
+tqdm==4.70.1
+requests==2.34.2
+pillow==13.0.0
+psutil==7.2.2
+markupsafe==3.0.3
+certifi==2026.10.19
+truststore==0.10.5
+charset-normalizer==3.5.1
+idna==3.20
+urllib3==2.8.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+referencing==0.37.0
+rpds-py==2026.9.1
+attrs==26.1.0
+typing_extensions==4.16.0

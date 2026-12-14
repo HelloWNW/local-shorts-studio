@@ -125,14 +125,15 @@ class BrokerLeases:
         slot = slots.cfg.gpus[lane].slot
         found = self._find_resident(lane, slot)
         if found is None:
-            name = slots.model_for(model)
+            name = slots.model_on(slot, model)
+            unload = "/v1/unload" if slots.is_strata(slot) else "/models/unload"
             found = self.client.request(
                 gpu=lane,
                 vram_mb=VRAM_MB[model],
                 owner=slot,
                 purpose=name,
                 ttl_sec=0,
-                unload_url=f"http://{slot}:8080/models/unload",
+                unload_url=f"http://{slot}:8080{unload}",
                 unload_body={"model": name},
                 adopt=name in slots.client(slot).loaded() or None,
                 wait=False,

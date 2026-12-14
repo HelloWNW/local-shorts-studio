@@ -1,5 +1,7 @@
 # Strata as the text slot (optional)
 
+The preferred text engine is now PolyStrata with Gemma 4 ([polystrata-text.md](polystrata-text.md)), which uses the same client. This page is the older Qwen4 overlay.
+
 [Strata](https://github.com/Niko1221/Strata) can run the `text_llm` task instead of llama.cpp. It was about 4x faster in the benchmark ([benchmarks.md](benchmarks.md)). **llama.cpp stays the default, and is the right choice for Japanese output.**
 
 ## Read this first
@@ -33,6 +35,8 @@ Speed and load time on the 3060 come from the benchmark runs, not from this over
    ```
    COMPOSE_FILE=compose/compose.yaml:compose/gpu2.yaml:compose/strata-text.yaml
    ```
+
+   Also set `LSS_STRATA_GPU` to the number `nvidia-smi` gives the llm-a card if it is not 0: Strata cannot read a GPU UUID.
 
 4. In `config.yaml`:
 

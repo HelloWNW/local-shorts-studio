@@ -174,8 +174,13 @@ class Slot:
             "gpu2": type("G", (), {"slot": "llm-b"}),
         }
 
-    def model_for(self, task):
-        return task
+    strata = False
+
+    def is_strata(self, slot):
+        return self.strata and slot == "llm-a"
+
+    def model_on(self, slot, task):
+        return "gemma" if self.is_strata(slot) else task
 
     def client(self, slot):
         return type("C", (), {"loaded": lambda self: []})()
@@ -220,3 +225,16 @@ def test_no_lease_without_a_gpu_model(lane):
     broker = FakeBroker()
     broker_leases(broker).hold(lane, "asr" if lane == "cpu" else "net", timeout=1, waiting=lambda: None)
     assert broker.log == []
+
+
+@pytest.mark.parametrize(
+    ("strata", "url", "name"),
+    [(False, "http://llm-a:8080/models/unload", "text_llm"), (True, "http://llm-a:8080/v1/unload", "gemma")],
+)
+def test_text_resident_registers_the_unload_call_of_its_server(monkeypatch, strata, url, name):
+    monkeypatch.setattr(Slot, "strata", strata)
+    sent = {}
+    broker = FakeBroker()
+    monkeypatch.setattr(broker, "request", lambda **body: sent.update(body) or {"id": "l1", "state": "active"})
+    broker_leases(broker, []).hold("gpu1", "text_llm", timeout=1, waiting=lambda: None)
+    assert (sent["unload_url"], sent["unload_body"], sent["owner"]) == (url, {"model": name}, "llm-a")

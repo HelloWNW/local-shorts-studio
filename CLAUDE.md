@@ -18,6 +18,7 @@ uv venv .venv --python 3.12 && uv pip install -p .venv -e '.[dev]'   # Python pa
 .venv/bin/lss init                         # Write config.yaml + .env (GPU UUIDs, COMPOSE_FILE) for the detected GPUs
 docker compose up -d                       # Start one llama.cpp slot (llm-a, llm-b, ...) per GPU; models in ./models
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
+# Text slot on PolyStrata (3 GPUs): add compose/polystrata-text.yaml to COMPOSE_FILE, see docs/polystrata-text.md
 uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
 lss gpu status                             # GPU leases (LSS_GPU_BROKER_URL); lss gpu run -- <cmd>, docs/gpu-broker.md
@@ -79,7 +80,9 @@ src/lss/
   slots/check.py           `lss slots check` smoke test (schema-valid JSON, test-image description)
   slots/compose.py         COMPOSE_FILE for the GPU count
 compose/                   compose.yaml (llm-a, asr, reframe, fetch) + gpu2.yaml / gpu3.yaml overlays; host-ports*.yaml debug overlays;
-                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU); strata-text*.yaml optional text backend (docs/strata-text.md)
+                           asr-cpu.yaml, reframe-cpu.yaml (without a GPU); polystrata-text.yaml (Gemma 4 text slot,
+                           docs/polystrata-text.md), strata-text*.yaml older text backend (docs/strata-text.md)
+services/polystrata/       image of the Gemma 4 text engine, built from a pinned upstream commit
   gpu/                     GPU broker: broker.py (leases, queue, eviction), server.py (:8098), client.py (`lease()`),
                            cli.py (`lss gpu`), forward.py (loopback port); docs/gpu-broker.md
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),

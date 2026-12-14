@@ -13,6 +13,7 @@ the broker calls that URL on the least recently used idle residents and frees th
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sqlite3
 import subprocess
@@ -25,7 +26,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from lss.config import Config
+from lss.config import STRATA_SLOT, Config
+from lss.slots.strata import API_KEY_ENV
 
 SMI_QUERY = [
     "nvidia-smi",
@@ -72,7 +74,11 @@ def parse_smi(text: str) -> dict[str, Sample]:
 def post_unload(url: str, body: dict | None) -> str:
     """Ask a resident to unload. "ok", "gone" (nothing is listening) or "refused"."""
     data = json.dumps(body or {}).encode()
-    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    key = os.environ.get(API_KEY_ENV, "")
+    if key and urlsplit(url).hostname == STRATA_SLOT:  # a Strata-family server refuses a request without its key
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(url, data=data, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=UNLOAD_TIMEOUT_SEC):
             return "ok"
