@@ -6,9 +6,13 @@ Japanese is the model's strong language; English quality is expected to be lower
 
 - **Devices:** `placement.tts` from `config.yaml` (default: same order as `asr`), then CPU. The model runs in a child
   process pinned to one GPU by UUID. A GPU with less than `tts.min_free_vram_mb` free is skipped.
-- **VRAM:** the model loads on the first request and unloads after `tts.idle_unload_sec`, or on `POST /unload`.
+- **VRAM:** the model loads on the first request and stays loaded (`tts.idle_unload_sec: 0`), because loading takes far
+  longer than a job's narration. `POST /unload` frees it.
 - **Voices:** described by captions (`tts.voices.<lang>`), with a fixed seed. Reference audio and voice uploads are
-  refused: no cloning of real people.
+  refused: no cloning of real people. The built-in `ja` and `en` voices are a young woman, lively and girlish.
+- **Speed:** `tts.voices.<lang>.speed` (built-in: 1.75; a voice you add: 1.0). The model speaks at its own pace and the
+  service time-stretches the audio with ffmpeg `atempo`, pitch kept. After changing it, set
+  `narration.units_per_sec` (the script's length budget) to match.
 
 ## API (on `lss-internal`, `http://tts:8093`)
 
@@ -22,8 +26,8 @@ GET  /health
 If `LSS_TTS_API_KEY` is set, POST requests need `Authorization: Bearer <key>`.
 
 GPU leases ([docs/gpu-broker.md](../../docs/gpu-broker.md)): the service does not take one itself. Whoever uses it on a
-shared machine takes a lease (6000 MB for int8) and may register `POST http://tts:8093/unload` as its unload URL.
-The broker sends no token, so that only works with `LSS_TTS_API_KEY` unset.
+shared machine registers it as a resident (7500 MB; int8: 6000) with `POST http://tts:8093/unload` as its unload URL;
+the orchestrator does this. The broker sends no token, so that only works with `LSS_TTS_API_KEY` unset.
 
 ## Models (explicit download; the service is offline)
 
@@ -38,22 +42,36 @@ docker run --rm -e HF_HOME=/models/hf -v "$PWD/models:/models" lss-tts:local pyt
 | `Aratako/Semantic-DACVAE-Japanese-32dim` (codec) | MIT |
 | `sony/silentcipher` (inaudible watermark) | code MIT; the model page states no license |
 
-The default checkpoint is `Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only` (MIT). The fp32
-`Irodori-TTS-v5-Small` is also downloaded: the CPU fallback uses it. Override with `models.tts` or `LSS_TTS_MODEL`.
+The default checkpoint is `Aratako/Irodori-TTS-v5-Small` (fp32). `models.tts` or `LSS_TTS_MODEL` can select
+`Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only` (MIT) for a card with less than 8 GB free; set
+`tts.min_free_vram_mb: 6000` with it.
 
-## Measured (GTX 1080 Ti, 10 ja + 10 en narration lines of 5-9 s audio, 40 steps)
+**Keep the model files where the container reads them fast.** A bind-mounted model folder can be very slow to read in
+some Docker setups (we measured about 8 MB/s: the model then takes minutes to load). If loading is slow, copy
+`hf/` into a named volume and mount that at `/models`.
 
-| | int8 (default) | fp32 |
-|---|---|---|
-| VRAM loaded / synthesis peak | 2.2 / 5.6 GB | 5.4 / 8.9 GB |
-| First request (model load) | 75 s | 120 s |
-| Real-time factor, ja (min / mean / max) | 0.89 / 1.13 / 1.25 | 0.84 / 1.08 / 1.34 |
-| Real-time factor, en (min / mean / max) | 1.31 / 1.55 / 1.86 | 0.93 / 1.21 / 1.87 |
-| ASR character error rate, ja | 2.0% | 2.0% |
-| ASR word error rate, en | 0.5% | 0.5% |
+## Measured (GTX 1080 Ti, 2 CPUs, other load on the machine, narration lines of 3-4 s)
 
-- Intelligibility check: each wav transcribed with faster-whisper `large-v3-turbo` and compared with the text. The few
-  differences are spelling variants (e.g. 30分 for 三十分). Nobody has judged naturalness by this table.
-- 16-33% of each line is silence (pauses); at most one full-scale sample per line. Same seed, same audio.
-- CPU fallback (fp32): about 25-35x real time on a busy host. Usable only for a line or two.
-- With the vision model (about 8.9 GB) on an 11 GB card, neither variant fits next to it.
+| | fp32 (default) | bf16 | int8 |
+|---|---|---|---|
+| Seconds per line, 40 steps | 6 | 5-14 | 8-23 |
+| Peak VRAM | 6.9 GB (8.9 GB with 9 s lines) | 5.0 GB | 3.6 GB (5.6 GB with 9 s lines) |
+| Model load from a named volume | 80-115 s | 80 s | 40-175 s |
+
+- int8 is CPU-bound (weights are dequantized layer by layer), so it suffers most when CPU is scarce. The server does
+  not offer fp16.
+- With the model loaded, a 3-4 line job takes about 25 s. 16 steps with `t_schedule_mode: sway` halves that again; it
+  is not the default because nobody has compared the sound.
+- ASR character/word error rate on 10 ja + 10 en lines (fp32 and int8 alike, normal speed): 2.0% / 0.5%.
+
+### Speed: time stretch, not the model's rate control
+
+Error rate of speech recognition on 3 ja + 3 en lines of the default voice:
+
+| Speed | 1.0 | 1.5 | 1.75 | 2.0 |
+|---|---|---|---|---|
+| Model's own (`duration_scale`), ja / en | 0% / 0% | 2% / 11% | 31% / 11% | 52% / 37% |
+| ffmpeg `atempo`, ja / en | (same) | 0% / 0% | 0% / 0% | 0% / 5% |
+
+- CPU fallback (only with `allow_cpu_fallback: true`): about 25-35x real time on a busy machine.
+- With the vision model (about 8.9 GB) on an 11 GB card, tts does not fit next to it.
