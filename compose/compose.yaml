@@ -283,6 +283,7 @@ services:
       HOME: /tmp
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: utility
+      LSS_STRATA_API_KEY: ${LSS_STRATA_API_KEY:-}  # sent with the unload call to llm-a when it runs a Strata-family server
     volumes:
       - lss-broker:/var/lib/lss-broker
       - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro

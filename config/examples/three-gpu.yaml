@@ -1,4 +1,6 @@
 # Three-GPU example: each task leads on its own GPU and falls back down its list.
+# The text slot runs Gemma 4 on PolyStrata: add compose/polystrata-text.yaml (docs/polystrata-text.md).
+# For llama.cpp instead, remove the `slots:` block and that overlay.
 gpus:
   gpu0: {uuid: GPU-00000000-0000-0000-0000-000000000000, slot: llm-a}   # 12 GB
   gpu1: {uuid: GPU-00000000-0000-0000-0000-000000000001, slot: llm-b}   # 11 GB
@@ -16,3 +18,6 @@ models:
 translate:
   backend: deepl
 max_concurrent_jobs: 1
+slots:
+  text_backend: strata             # a Strata-family server in llm-a (compose/polystrata-text.yaml)
+  strata_model: gemma-4-26b-a4b
