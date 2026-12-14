@@ -13,7 +13,7 @@ from lss.monitor.server import Auth, build_auth, make_server, nicknames
 from lss.sessions.access import AccessVerifier, OneTimeTokens
 from sessions_jwt import AUD, TEAM, Signer
 
-U1, U2 = "GPU-11111111-1111-1111-1111-111111111111", "GPU-22222222-2222-2222-2222-222222222222"
+U1, U2 = "GPU-00000000-0000-0000-0000-000000000001", "GPU-00000000-0000-0000-0000-000000000002"
 SMI = (
     f"{U2}, NVIDIA GeForce GTX 1080 Ti, 80, 5000, 11264, 60, 200.4, 250.00, 3, 3, 1\n"
     f"{U1}, NVIDIA GeForce RTX 3060, [N/A], 100, 12288, 40, [N/A], 170.00, 3, 1, 16\n"
