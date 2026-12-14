@@ -15,7 +15,7 @@ class Language:
     name: str  # as written in the (English) prompts
     script: str  # expected script, as returned by lss.asr.core.detect_script
     unit: Literal["chars", "words"]
-    per_sec: float  # narration speed in units per second; override with narration.units_per_sec
+    per_sec: float  # units/s of the default tts voice at its speed; override with narration.units_per_sec
     title_line: int  # max characters in one hook-title line
     caption: int  # max characters in one on-screen caption
     chunk: int  # max units in one narration-caption chunk
@@ -24,13 +24,13 @@ class Language:
 
 LANGUAGES: dict[str, Language] = {
     "ja": Language(
-        "Japanese", "Jpan", "chars", 7.5, 13, 16, 8,
+        "Japanese", "Jpan", "chars", 9.5, 13, 16, 8,
         "casual spoken Japanese of a popular Shorts narrator (short sentences, plain form or light です/ます). "
         "Write only Japanese kana and Japanese kanji: never simplified Chinese characters or English words "
         "(開封, not 开箱)",
     ),
     "en": Language(
-        "English", "Latn", "words", 2.5, 24, 30, 4,
+        "English", "Latn", "words", 4.0, 24, 30, 4,
         "casual spoken English of a popular Shorts narrator (short punchy sentences, contractions)",
     ),
 }  # fmt: skip

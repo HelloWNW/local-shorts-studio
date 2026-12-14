@@ -13,8 +13,9 @@ from lss.gpus import DetectedGpu
 TASKS = ("text_llm", "vlm", "asr", "reframe", "tts", "render")
 CPU_TASKS = ("asr", "reframe", "tts")  # tasks whose placement list may contain "cpu"
 TTS_BASE_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small"  # fp32; what tts runs on CPU
-# int8 weights (bf16 compute, also on Pascal): same ASR error rate as fp32, 5.6 GB peak VRAM instead of 8.9
-DEFAULT_TTS_CHECKPOINT = "Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only"
+# fp32 is the fastest and needs the least CPU (int8 dequantizes layer by layer: 2-4x slower on 2 CPUs), at about twice
+# the VRAM. "Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only" is the choice for a card with less than 8 GB free.
+DEFAULT_TTS_CHECKPOINT = TTS_BASE_CHECKPOINT
 MAX_SLOTS = 3
 STRATA_SLOT = "llm-a"  # the slot compose/strata-text.yaml replaces
 
@@ -126,26 +127,38 @@ class SlotSettings(_Strict):
 
 
 class TtsVoice(_Strict):
-    """A voice described in words (no reference audio, so no cloning of real people)."""
+    """A voice described in words, or one of the built-in reference voices.
+
+    `reference` names a clip that ships with the service: audio this project synthesized itself, never a recording
+    of a person. With it every line is spoken in the same voice (a caption alone gives a different one per text),
+    and `voice_caption` is only a description: the model takes a caption or a reference, not both.
+    """
 
     voice_caption: str = Field(min_length=1)  # who speaks
     style_caption: str | None = None  # how it is spoken
     tag: str | None = None  # delivery tag put before every line, e.g. "[calm, measured narration]"
+    reference: Literal["bubbly"] | None = None  # built-in voice clip (lss/tts/voices/<name>.wav)
     seed: int = Field(default=20251213, ge=0)  # fixed: the same voice and audio on every run
-    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)  # speaking rate: the audio is time-stretched, pitch kept
+
+
+# The owner's choice: a young woman, bright and bubbly, speaking 1.75 times as fast as the model does. One built-in
+# reference clip keeps her voice the same from line to line, in every language.
+NARRATOR_SPEED = 1.75
 
 
 def _default_voices() -> dict[str, TtsVoice]:
+    shared = {"tag": "[excited, lively]", "reference": "bubbly", "speed": NARRATOR_SPEED}
     return {
         "ja": TtsVoice(
-            voice_caption="落ち着いた、温かみのある大人の男性ナレーターの声。",
-            style_caption="落ち着いた聞き取りやすいナレーション。自然な抑揚で、はっきりと話す。",
-            tag="[calm, engaging narration]",
+            voice_caption="二十代の女性の、弾むように明るい声。声は高めで、とても元気。",
+            style_caption="友達に面白い話をするように、勢いよく楽しそうに話す。",
+            **shared,
         ),
         "en": TtsVoice(
-            voice_caption="A calm, warm adult male narrator with a clear voice, a native English speaker.",
-            style_caption="Calm, clear narration in English with natural intonation and crisp articulation.",
-            tag="[calm, engaging narration]",
+            voice_caption="A cheerful woman in her twenties with a bright, bubbly voice and an American accent.",
+            style_caption="Excited and playful, like telling a friend a funny story, speaking quickly.",
+            **shared,
         ),
     }
 
@@ -155,8 +168,8 @@ class TtsSettings(_Strict):
 
     url: str = "http://tts:8093"  # env LSS_TTS_URL overrides
     voices: dict[str, TtsVoice] = Field(default_factory=_default_voices)
-    min_free_vram_mb: int = Field(default=6000, ge=0)  # skip a GPU with less free VRAM (fp32: use 9000)
-    idle_unload_sec: int = Field(default=300, ge=0)  # free the VRAM after this idle time; 0 = keep loaded
+    min_free_vram_mb: int = Field(default=7500, ge=0)  # skip a GPU with less free VRAM (int8: 6000)
+    idle_unload_sec: int = Field(default=0, ge=0)  # free the VRAM after this idle time; 0 = keep loaded (load: minutes)
 
     @model_validator(mode="after")
     def _merge_voices(self) -> TtsSettings:

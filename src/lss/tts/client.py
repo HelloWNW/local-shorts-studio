@@ -75,6 +75,7 @@ class TtsClient:
     @staticmethod
     def payload(text: str, voice: TtsVoice) -> dict:
         irodori = {"voice_caption": voice.voice_caption, "style_caption": voice.style_caption, "seed": voice.seed}
+        irodori["reference"] = voice.reference
         return {
             "model": "irodori-tts",
             "input": (voice.tag or "") + text,

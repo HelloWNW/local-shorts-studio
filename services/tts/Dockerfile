@@ -6,7 +6,7 @@ FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 
 ARG UV_VERSION=0.11.28
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3-pip ca-certificates libsndfile1 \
+    && apt-get install -y --no-install-recommends python3-pip ca-certificates libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && pip3 install --no-cache-dir "uv==${UV_VERSION}"
 

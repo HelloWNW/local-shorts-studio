@@ -95,14 +95,19 @@ def test_narrate_writes_the_contract_files(tmp_path, fake):
         "input": f"{ja.tag}最初の行です。",
         "voice": "none",
         "response_format": "wav",
-        "speed": 1.0,
-        "irodori": {"voice_caption": ja.voice_caption, "style_caption": ja.style_caption, "seed": ja.seed},
+        "speed": ja.speed,
+        "irodori": {
+            "voice_caption": ja.voice_caption,
+            "style_caption": ja.style_caption,
+            "seed": ja.seed,
+            "reference": "bubbly",
+        },
     }
 
 
 def test_language_selects_the_voice(tmp_path, fake):
     narrate(job(tmp_path, "en"), TtsClient(fake.url), TtsSettings())
-    assert "English" in fake.requests[0]["irodori"]["voice_caption"]
+    assert "American" in fake.requests[0]["irodori"]["voice_caption"]
     with pytest.raises(TtsError, match="no tts voice for language 'fr'"):
         narrate(tmp_path / "job1", TtsClient(fake.url), TtsSettings(), lang="fr")
 
@@ -184,6 +189,12 @@ def test_config_placement_tts_defaults_to_asr_order():
     assert [c.name for c in candidates_for(cfg, task="tts")] == ["gpu0", "gpu1", "cpu"]
     with pytest.raises(ValueError, match="unknown GPU 'gpu9' in placement.tts"):
         Config.model_validate(config(tts=["gpu9"]))
+
+
+def test_default_voices_are_fast_and_custom_voices_are_normal_speed():
+    voices = TtsSettings().voices
+    assert all(1.5 <= v.speed <= 2.0 and v.seed == voices["ja"].seed for v in voices.values())
+    assert TtsSettings(voices={"fr": {"voice_caption": "x"}}).voices["fr"].speed == 1.0
 
 
 def test_config_voices_extend_the_built_in_ones():

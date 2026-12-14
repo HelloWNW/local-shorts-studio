@@ -108,7 +108,7 @@ class Engine:
             "IRODORI_MODEL_PRECISION": "bf16" if quantized else "fp32",
             "IRODORI_CODEC_PRECISION": "fp32",
             "IRODORI_PRELOAD": "true",
-            "IRODORI_VOICES_DIR": "/tmp/voices",  # stays empty: no reference voices
+            "IRODORI_VOICES_DIR": "/tmp/voices",  # stays empty: the service passes its own clips by path
             "IRODORI_SDPA_CUDNN": "0",  # upstream advice for inputs of varying length
             "IRODORI_EMPTY_CACHE_INTERVAL": "1",  # the GPU is shared: give cached VRAM back after every line
         }

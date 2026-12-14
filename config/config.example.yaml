@@ -13,7 +13,7 @@ models:             # paths under the models directory; pick from bench/llm resu
   vlm: {file: vlm/model.gguf, mmproj: vlm/mmproj.gguf}
   asr: large-v3-turbo        # faster-whisper model on GPU (docs/decisions/subtitle-approach.md)
   asr_cpu: small             # used when ASR falls back to CPU
-  tts: Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only  # narration voice (services/tts/README.md)
+  tts: Aratako/Irodori-TTS-v5-Small  # narration voice; int8: .../Irodori-TTS-v5-Small-Quantized/int8-weight-only
   combined: false   # true = text_llm model (with mmproj) also serves vision
 translate:
   backend: local_llm    # local_llm (offline) | deepl (needs DEEPL_API_KEY; sends subtitle text to DeepL)
@@ -34,9 +34,9 @@ reframe:
 #   any_order: [gpu0]
 
 tts:
-  min_free_vram_mb: 6000             # skip a GPU with less free VRAM (fp32 model: 9000)
-  idle_unload_sec: 300               # free the VRAM after this idle time; 0 = keep loaded
-  # voices:                          # voice described in words, per target language (ja and en are built in)
+  min_free_vram_mb: 7500             # skip a GPU with less free VRAM (int8 model: 6000)
+  idle_unload_sec: 0                 # 0 = keep loaded (loading takes longer than a job's narration)
+  # voices:                          # per target language; a voice described in words (ja and en are built in)
   #   en: {voice_caption: "A calm, warm adult male narrator.", style_caption: "Calm, clear narration.", seed: 7}
 # render:
 #   allow_cpu_fallback: false   # true: libx264 when no GPU lease is free or NVENC fails

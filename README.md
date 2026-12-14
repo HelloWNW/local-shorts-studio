@@ -668,7 +668,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
    - **Dialogue:** who says each line, and a localized version of it for the on-screen dialogue. If this fails, the plain translation from §7.7 is used.
    - **Write:** voice lines, on-screen captions (inner voice, emphasis, reaction), sound effect times, the two-line hook title, and the upload title and description. Commenter names are never sent to the model.
    - **How much voice** (`narration.voiceover`: `auto`, `none`, `minimal`, `full`): `auto` gives talking videos at most two short remarks, and tells the whole story for videos without meaningful speech and for clips cut from a much longer source.
-   - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 7.5 characters/s for `ja`, 2.5 words/s for `en`, to be calibrated from TTS durations ⚠️). A closing remark may hold the last frame for up to 3 s.
+   - **Fit to length:** the code places lines in gaps between speech and gives each a length budget from the speaking rate (`narration.units_per_sec`; defaults 9.5 characters/s for `ja`, 4 words/s for `en`, matching the default voice at speed 1.75). A closing remark may hold the last frame for up to 3 s.
    - Loop: synthesize → measure → shorten via LLM (`lss.brain.shorten`, max 2 rounds) → else time-stretch within ±10%.
 4. tts → ffmpeg mix with **ducking** (original audio lowered under narration).
 
@@ -681,7 +681,7 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 | Gemma 4 E4B | ~6–10 GB | Multimodal; check runtime support ⚠️ |
 | SmolVLM2 2.2B | ~5 GB | Small |
 
-**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is described by a caption per target language (`tts.voices.<lang>`), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM (on the CPU only with `allow_cpu_fallback: true`). The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
+**TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is set per target language (`tts.voices.<lang>`): a caption, or a built-in reference clip the project synthesized itself (the default, so every line sounds the same), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM (on the CPU only with `allow_cpu_fallback: true`). The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
 
 ### 7.9 Sound effects
 
@@ -816,7 +816,7 @@ reframe:
   yolo: false          # person fallback; ultralytics is AGPL-3.0 (§7.6)
 narration:
   voiceover: auto      # auto | none | minimal | full (§7.8)
-  units_per_sec: { ja: 7.5, en: 2.5 }   # speaking rate: characters/s (ja), words/s (en)
+  units_per_sec: { ja: 9.5, en: 4.0 }   # speaking rate: characters/s (ja), words/s (en)
 translate:
   backend: deepl       # deepl (API key via secret DEEPL_API_KEY) | local_llm
   pivot: none          # local_llm only: none | en

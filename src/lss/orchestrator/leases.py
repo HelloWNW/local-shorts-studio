@@ -1,8 +1,8 @@
 """GPU leases for the scheduler's lanes (docs/gpu-broker.md). Without a broker URL nothing is asked.
 
-asr, reframe and tts get a lease for as long as their lane runs a batch of them; tts is told to unload before the
-lease is given back. The LLM slots are residents: the lane registers one if there is none, and marks it busy so
-that the broker does not unload it under a request.
+asr and reframe get a lease for as long as their lane runs a batch of them. tts and the LLM slots are residents:
+the lane registers one if there is none, and marks it busy so that the broker does not unload it under a request.
+Loading the tts model takes far longer than a job's narration, so it stays loaded until the broker needs the room.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any
 from lss.orchestrator.errors import RETRYABLE_GPU, StageError
 
 # Peak VRAM in MB (docs/benchmarks.md, services/tts/README.md).
-VRAM_MB = {"asr": 3000, "reframe": 2000, "tts": 6000, "text_llm": 11000, "vlm": 9500}
+VRAM_MB = {"asr": 3000, "reframe": 2000, "tts": 7500, "text_llm": 11000, "vlm": 9500}
 RESIDENT = ("text_llm", "vlm")
 TTL_SEC = 90
 OWNER = "orchestrator"
@@ -31,8 +31,11 @@ class NoLeases:
 
 
 class BrokerLeases:
-    def __init__(self, client: Any, *, slots: Callable[[], Any], unload_tts: Callable[[], None], poll: float = 2.0):
-        self.client, self.slots, self.unload_tts, self.poll = client, slots, unload_tts, poll
+    def __init__(
+        self, client: Any, *, slots: Callable[[], Any], tts_url: str, tts_loaded: Callable[[], bool], poll: float = 2.0
+    ):
+        self.client, self.slots, self.poll = client, slots, poll
+        self.tts_url, self.tts_loaded = tts_url.rstrip("/"), tts_loaded
         self._held: dict[str, tuple[str, Callable[[], None]]] = {}  # lane -> (model, give it back)
 
     def hold(self, lane: str, model: str, *, timeout: float, waiting: Callable[[], None]) -> None:
@@ -40,7 +43,9 @@ class BrokerLeases:
             return
         self.release(lane)
         try:
-            if model in RESIDENT:
+            if model == "tts":
+                back = self._tts(lane, timeout, waiting)
+            elif model in RESIDENT:
                 back = self._resident(lane, model)
             else:
                 back = self._transient(lane, model, timeout, waiting)
@@ -83,20 +88,42 @@ class BrokerLeases:
 
         def back() -> None:
             stop.set()
-            try:
-                if model == "tts":
-                    self.unload_tts()
-            finally:
-                self.client.release(lease["id"])
+            self.client.release(lease["id"])
 
         return back
+
+    def _find_resident(self, lane: str, owner: str) -> dict | None:
+        # the broker's status shows residents by owner, never their unload URL
+        leases = self.client.status()["gpus"][lane]["leases"]
+        return next((x for x in leases if x.get("resident") and x.get("owner") == owner), None)
+
+    def _tts(self, lane: str, timeout: float, waiting: Callable[[], None]) -> Callable[[], None]:
+        found = self._find_resident(lane, "tts")
+        deadline = time.monotonic() + timeout
+        while found is None:
+            try:  # asking makes the broker unload idle residents, if that makes room
+                found = self.client.request(
+                    gpu=lane,
+                    vram_mb=VRAM_MB["tts"],
+                    owner="tts",
+                    purpose="tts",
+                    ttl_sec=0,
+                    unload_url=f"{self.tts_url}/unload",
+                    adopt=self.tts_loaded() or None,
+                    wait=False,
+                )
+            except RuntimeError as e:  # no room now
+                if time.monotonic() > deadline:
+                    raise StageError("no_gpu_lease", RETRYABLE_GPU, f"no room for tts on {lane}: {e}") from e
+                waiting()
+                time.sleep(self.poll)
+        self.client.heartbeat(found["id"], busy=True)
+        return lambda: self.client.heartbeat(found["id"], busy=False)
 
     def _resident(self, lane: str, model: str) -> Callable[[], None]:
         slots = self.slots()
         slot = slots.cfg.gpus[lane].slot
-        # the broker's status shows residents by owner, never their unload URL
-        leases = self.client.status()["gpus"][lane]["leases"]
-        found = next((x for x in leases if x.get("resident") and x.get("owner") == slot), None)
+        found = self._find_resident(lane, slot)
         if found is None:
             name = slots.model_for(model)
             found = self.client.request(
