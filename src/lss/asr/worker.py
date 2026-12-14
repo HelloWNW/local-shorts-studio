@@ -1,4 +1,7 @@
-"""ASR worker process: `python -m lss.asr.worker <request.json> <result.json>`.
+"""ASR worker process: `python -m lss.asr.worker <request.json> <result.json>`, or `--serve` to stay resident.
+
+With `--serve` it reads one request per line on stdin and answers one JSON line each on stdout, keeping the model
+loaded in between (loading can take far longer than transcribing a short clip).
 
 Started by the runner with CUDA_VISIBLE_DEVICES set to one GPU UUID (or empty for CPU), so the
 chosen GPU is always CUDA device 0 here and index order on the host never matters.
@@ -7,6 +10,7 @@ chosen GPU is always CUDA device 0 here and index order on the host never matter
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from typing import Any
@@ -52,8 +56,22 @@ def _pauses(audio: Any) -> list[tuple[float, float]]:
     return _vad(audio, min_silence_duration_ms=150, speech_pad_ms=30)
 
 
-def _loader(model: str, device: str, compute_types: list[str], used: dict) -> Any:
+def _loader(model: str, device: str, compute_types: list[str], used: dict, cache: dict | None = None) -> Any:
+    """`cache` keeps the latest model between requests: {"key", "model", "compute_type"}."""
+    key = (model, device, tuple(compute_types))
+
     def load():
+        if cache is not None:
+            if cache.get("key") == key:
+                used["compute_type"] = cache["compute_type"]
+                return cache["model"]
+            cache.clear()  # free the other model before loading this one
+        loaded = fresh()
+        if cache is not None:
+            cache.update(key=key, model=loaded, compute_type=used["compute_type"])
+        return loaded
+
+    def fresh():
         from faster_whisper import WhisperModel
 
         if device == "cuda":
@@ -75,14 +93,14 @@ def _loader(model: str, device: str, compute_types: list[str], used: dict) -> An
     return load
 
 
-def run_request(req: dict) -> dict:
+def run_request(req: dict, cache: dict | None = None) -> dict:
     used: dict = {"compute_type": None}
     t = time.monotonic()
     audio = decode_audio(req["input"])
     decode_sec = round(time.monotonic() - t, 3)
     out = transcribe_audio(
         audio,
-        load_model=_loader(req["model"], req["device"], list(req["compute_types"]), used),
+        load_model=_loader(req["model"], req["device"], list(req["compute_types"]), used, cache),
         vad=_vad,
         pauses=_pauses,
         language=req.get("language"),
@@ -96,8 +114,26 @@ def run_request(req: dict) -> dict:
     return out
 
 
+def serve(requests: Any, answers: Any) -> int:
+    """One JSON request per line until EOF. A failed request is answered with {"error"}; the supervisor decides."""
+    cache: dict = {}
+    for line in requests:
+        try:
+            out = run_request(json.loads(line), cache)
+        except Exception as e:  # noqa: BLE001
+            out = {"error": f"{type(e).__name__}: {' '.join(str(e).split())}"}
+        answers.write(json.dumps(out, ensure_ascii=False) + "\n")
+        answers.flush()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--serve"]:
+        # The answers get stdout for themselves: whatever a library prints goes to stderr.
+        answers = os.fdopen(os.dup(1), "w", encoding="utf-8")
+        os.dup2(2, 1)
+        return serve(sys.stdin, answers)
     if len(argv) != 2:
         print("usage: python -m lss.asr.worker <request.json> <result.json>", file=sys.stderr)
         return 2

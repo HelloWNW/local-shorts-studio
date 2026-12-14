@@ -198,7 +198,8 @@ def _chat(slots, task, convo, schema, step, round_, calls, max_tokens, temperatu
         except SlotError as e:
             if _is_client_error(e) or attempt == TRANSPORT_TRIES:
                 raise BrainError(f"{step}: {e}", retryable=not _is_client_error(e)) from e
-            time.sleep(retry_wait * attempt)
+            if "incomplete" not in str(e):  # a reply cut off at max_tokens: the server is fine, ask again now
+                time.sleep(retry_wait * attempt)
             continue
         t = result.timings
         calls.append(

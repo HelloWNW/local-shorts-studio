@@ -18,7 +18,7 @@ ACTIVE = (RUNNING, WAITING_GPU)  # a runner owns the job
 PARKED = (DEFERRED,)  # resumes by itself at next_run_at
 FINAL = (SUCCEEDED, FAILED, CANCELLED)
 
-_JSON = ("request", "done", "timings", "warnings", "error")
+_JSON = ("request", "done", "timings", "live", "warnings", "error")
 _COLUMNS = {
     "job_id": "TEXT PRIMARY KEY",
     "status": "TEXT NOT NULL",
@@ -27,6 +27,7 @@ _COLUMNS = {
     "request": "TEXT NOT NULL",
     "done": "TEXT NOT NULL DEFAULT '[]'",
     "timings": "TEXT NOT NULL DEFAULT '{}'",
+    "live": "TEXT NOT NULL DEFAULT '{}'",  # stages that wait or run now: {stage: {"queued_at"[, "start", "lane"]}}
     "warnings": "TEXT NOT NULL DEFAULT '[]'",
     "error": "TEXT NOT NULL DEFAULT 'null'",
     "cancel_requested": "INTEGER NOT NULL DEFAULT 0",
@@ -51,6 +52,9 @@ class JobStore:
         self._db.row_factory = sqlite3.Row
         cols = ", ".join(f"{name} {spec}" for name, spec in _COLUMNS.items())
         self._db.execute(f"CREATE TABLE IF NOT EXISTS jobs ({cols})")
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}
+        for name in _COLUMNS.keys() - have:  # a database written by an older version
+            self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {_COLUMNS[name]}")
 
     def close(self) -> None:
         with self._lock:
@@ -109,8 +113,14 @@ class JobStore:
                 job_id,
                 done=[*(s for s in job["done"] if s != stage), stage],
                 timings={**job["timings"], stage: timing},
+                live={k: v for k, v in job["live"].items() if k != stage},
                 warnings=list(dict.fromkeys([*job["warnings"], *warnings])),
             )
+
+    def set_live(self, job_id: str, stage: str, **fields: Any) -> None:
+        with self._lock:
+            live = self.require(job_id)["live"]
+            self.update(job_id, live={**live, stage: {**live.get(stage, {}), **fields}})
 
     def claim_next(self) -> dict | None:
         """Take the oldest runnable job: queued, or parked and due."""
@@ -160,5 +170,7 @@ class JobStore:
         seen: dict[str, list[float]] = {}
         for r in rows:
             for stage, t in r["timings"].items():
+                if t.get("shared_from"):
+                    continue  # copied from another job: says nothing about the stage
                 seen.setdefault(stage, []).append(float(t.get("seconds", 0)))
         return {k: sum(v) / len(v) for k, v in seen.items()}

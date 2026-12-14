@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -80,6 +82,81 @@ def spawn_worker(cand: Candidate, request: dict, env: dict) -> dict:
             lines = (proc.stderr or "").strip().splitlines()
             raise WorkerError(f"worker exited {proc.returncode}: {lines[-1] if lines else 'no output'}")
         return json.loads(res_path.read_text(encoding="utf-8"))
+
+
+class ResidentWorker:
+    """`Spawn` with a worker that stays alive, so that its model is loaded once. One request at a time.
+
+    Another device, a crash, a timeout or a failed request ends the process; the next request starts a new one.
+    """
+
+    def __init__(self, command: tuple[str, ...] | None = None, *, timeout: float = WORKER_TIMEOUT_SEC):
+        self.command = command or (sys.executable, "-m", "lss.asr.worker", "--serve")
+        self.timeout = timeout
+        self.device: str | None = None  # where a model is loaded
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._cand: Candidate | None = None
+
+    def __call__(self, cand: Candidate, request: dict, env: dict) -> dict:
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self._cand != cand:
+                self._stop()
+                self._proc = subprocess.Popen(
+                    self.command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
+                )
+                self._cand = cand
+            try:
+                out = self._ask(self._proc, request)
+            except BaseException:
+                self._stop()
+                raise
+            if out.get("compute_type"):  # None: no speech, so no model was needed
+                self.device = cand.name
+            return out
+
+    def _ask(self, proc: subprocess.Popen, request: dict) -> dict:
+        late = threading.Event()
+
+        def give_up() -> None:
+            late.set()
+            proc.kill()  # ends the readline below
+
+        timer = threading.Timer(self.timeout, give_up)
+        timer.start()
+        try:
+            proc.stdin.write(json.dumps(request) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+        except OSError:
+            line = ""
+        finally:
+            timer.cancel()
+        if late.is_set():
+            raise WorkerError(f"worker timed out after {self.timeout:g} s")
+        if not line.endswith("\n"):
+            raise WorkerError(f"worker exited {proc.wait()} (see the log)")
+        out = json.loads(line)
+        if "error" in out:
+            raise WorkerError(out["error"])
+        return out
+
+    def _stop(self) -> None:
+        proc, self._proc, self._cand, self.device = self._proc, None, None, None
+        if proc is None:
+            return
+        proc.kill()  # it holds no state worth saving
+        proc.wait()
+        proc.stdout.close()
+        with contextlib.suppress(OSError):  # an unsent request in the buffer
+            proc.stdin.close()
+
+    def stop(self) -> bool:
+        """Free the model, after a running request. True if one was loaded."""
+        with self._lock:
+            loaded = self.device is not None
+            self._stop()
+            return loaded
 
 
 def run_asr(

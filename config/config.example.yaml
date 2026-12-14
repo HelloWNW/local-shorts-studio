@@ -39,6 +39,7 @@ tts:
   # voices:                          # per target language; a voice described in words (ja and en are built in)
   #   en: {voice_caption: "A calm, warm adult male narrator.", style_caption: "Calm, clear narration.", seed: 7}
 # render:
+#   concurrency: 2              # renders at once; they share the container's CPU limit
 #   allow_cpu_fallback: false   # true: libx264 when no GPU lease is free or NVENC fails
 #   vram_mb: 700                # gpu-broker lease for NVDEC + NVENC (card list: placement.render, default placement.vlm)
 

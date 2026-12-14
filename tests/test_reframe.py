@@ -82,6 +82,8 @@ def test_probe_without_video_is_rejected(data):
 def test_clip_range():
     assert clip_range(None, None, 20.0) == (0.0, 20.0, True)
     assert clip_range(0, 20.3, 20.0) == (0.0, 20.0, True)  # within the rounding tolerance
+    assert clip_range(0, 17.647, 17.648) == (0.0, 17.648, True)  # the caller's duration has one digit less
+    assert clip_range(0, 17.5, 17.648) == (0.0, 17.5, False)
     assert clip_range(5, 12.5, 20.0) == (5.0, 12.5, False)
     for bad in [(5, 5), (-1, 3), (21, 25), (0, 30), (float("nan"), 3)]:
         with pytest.raises(ValueError):
@@ -484,3 +486,26 @@ def test_landscape_without_a_face_uses_the_blurred_background(tmp_path):
     assert [s["layout"] for s in out["trajectory"]["scenes"]] == ["general"]
     assert (out["output"]["width"], out["output"]["height"]) == (1080, 1920)
     assert out["detector"]["frames_with_face"] == 0 and out["detector"]["person_fallback"] is None
+
+
+def test_torch_is_only_needed_for_tracking(monkeypatch, tmp_path):
+    """Importing torch takes longer than cutting a vertical clip."""
+    from lss.reframe import engine
+
+    size = {"width": 1080, "height": 1920, "fps": 30.0, "duration_sec": 12.0, "codec": "vp9", "has_audio": True}
+    asked = []
+    nvenc = SimpleNamespace(QUALITY_FAST="fast", nvenc_available=lambda: True)
+    monkeypatch.setitem(sys.modules, "ffmpeg_utils", nvenc)
+    monkeypatch.setattr(engine, "add_to_path", lambda: None)
+    monkeypatch.setattr(engine, "probe", lambda path: size)
+    monkeypatch.setattr(engine, "_ffmpeg", lambda args: None)
+    monkeypatch.setattr(engine, "_encode", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "_require_cuda", lambda: asked.append(True))
+
+    def run(end):
+        return engine.reframe("in.mp4", "out.mp4", str(tmp_path), start=0, end=end, device="cuda")["encoder"]
+
+    assert run(12.0) == "copy" and run(8.0) == "h264_nvenc" and not asked
+    nvenc.nvenc_available = lambda: False  # then the card itself is checked, as before
+    run(8.0)
+    assert asked

@@ -96,7 +96,7 @@ def test_failed_job_scene_off_and_bad_folders(tmp_path):
     (tmp_path / "broken" / "job.json").write_text("{not json")
     [j] = Jobs(tmp_path, LANES).snapshot(120)
     assert j["status"] == "failed" and j["error"] == {"stage": "fetch", "message": "login needed"}
-    assert "scene" not in [s["name"] for s in j["stages"]]
+    assert not {"scene", "locate"} & {s["name"] for s in j["stages"]}
     assert stage(j, "fetch")["state"] == "failed"
 
 

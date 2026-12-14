@@ -9,13 +9,14 @@ Each stage reads a job folder, talks to the inference slots through `lss.slots`,
 from lss.brain.highlight import HighlightRequest, select_highlight
 from lss.brain.lang import narration_captions
 from lss.brain.llm import BrainError, open_slots
-from lss.brain.scene import describe_scene
+from lss.brain.scene import describe_scene, locate_burned_in
 from lss.brain.script import shorten, write_script
 
 __all__ = [
     "BrainError",
     "HighlightRequest",
     "describe_scene",
+    "locate_burned_in",
     "narration_captions",
     "open_slots",
     "select_highlight",

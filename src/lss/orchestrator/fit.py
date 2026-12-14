@@ -17,6 +17,10 @@ Shorten = Callable[[str, float, str, float], str]  # (text, max_sec, lang, measu
 Synthesize = Callable[[str, str, Path], float]  # (text, lang, wav) -> duration
 
 
+def too_long(line: dict) -> bool:
+    return line["duration"] > line["end"] - line["start"] + TOLERANCE_SEC
+
+
 def fit_lines(job_dir: Path, record: dict, *, shorten: Shorten, synthesize: Synthesize) -> tuple[dict, list[str]]:
     """Returns the updated `narration.json` content and the warnings. Wavs are rewritten in place."""
     lang = record["lang"]
@@ -26,7 +30,7 @@ def fit_lines(job_dir: Path, record: dict, *, shorten: Shorten, synthesize: Synt
         slot = line["end"] - line["start"]
         wav = job_dir / line["wav"]
         rounds = 0
-        while line["duration"] > slot + TOLERANCE_SEC and rounds < MAX_ROUNDS:
+        while too_long(line) and rounds < MAX_ROUNDS:
             rounds += 1
             text = shorten(line["text"], slot, lang, line["duration"]).strip()
             if not text or text == line["text"]:

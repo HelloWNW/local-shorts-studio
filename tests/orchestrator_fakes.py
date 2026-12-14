@@ -21,6 +21,7 @@ class FakeStages:
         self.is_parallel = parallel
         self.lanes: dict[str, tuple[str, str]] = {}
         self.reason: str | None = None
+        self.render_slots = 1
 
     def run(self, name: str, ctx: JobContext) -> dict:
         self.calls.append(name)
@@ -31,7 +32,7 @@ class FakeStages:
             raise step
         return step or {}
 
-    def lane(self, name: str) -> tuple[str, str]:
+    def lane(self, name: str, ctx=None) -> tuple[str, str]:
         if self.lanes:
             return self.lanes.get(name, ("main", name))
         if self.is_parallel and name in ("scene", "subs"):

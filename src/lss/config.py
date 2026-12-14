@@ -105,6 +105,7 @@ class RenderSettings(_Strict):
     """render service (README §7.10): NVENC on a gpu-broker lease."""
 
     allow_cpu_fallback: bool = False  # true: encode with libx264 when no GPU lease is available or NVENC fails
+    concurrency: int = Field(default=2, ge=1, le=4)  # renders at once; they share the container's CPU limit
     vram_mb: int = Field(default=700, ge=1)  # lease size; NVDEC + NVENC peaked at 571 MB for 1080x1920
     gpu_wait_sec: float = Field(default=600.0, ge=0)  # how long to queue for the lease
 
@@ -115,7 +116,7 @@ class BrokerSettings(_Strict):
     reserve_mb: int = Field(default=512, ge=0)  # VRAM kept back on every GPU
     gpu_reserve_mb: dict[str, int] = Field(default_factory=dict)  # per GPU, e.g. more on the one driving a display
     any_order: list[str] = Field(default_factory=list)  # GPUs tried for gpu "any"; empty = config order
-    unload_hosts: list[str] = Field(default_factory=lambda: ["llm-a", "llm-b", "llm-c", "tts"])
+    unload_hosts: list[str] = Field(default_factory=lambda: ["llm-a", "llm-b", "llm-c", "tts", "asr"])
     unknown_threshold_mb: int = Field(default=700, ge=0)  # unleased VRAM above this is flagged
 
 

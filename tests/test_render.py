@@ -212,10 +212,32 @@ def test_service(server):
     assert call(f"{url}/render", {"job_id": "ok", "x": 1})[0] == 400
     assert call(f"{url}/render", b"{")[0] == 400
     assert call(f"{url}/other", {})[0] == 404
-    with service._lock:
-        assert call(f"{url}/render", {"job_id": "ok"})[1]["error"]["class"] == "busy"
     status, health = call(f"{url}/health")
     assert status == 200 and health["busy"] is False and "pop" in health["sfx"]
+
+
+def test_service_renders_as_many_at_once_as_configured(tmp_path):
+    for name in "abc":
+        (tmp_path / name).mkdir()
+    meet, done = threading.Barrier(3, timeout=10), threading.Event()
+
+    def slow(job_dir):
+        meet.wait()
+        done.wait(10)
+        return {}
+
+    service = RenderService(tmp_path, render=slow, concurrency=2)
+    threads = [threading.Thread(target=service.render, args=({"job_id": x},)) for x in "ab"]
+    for t in threads:
+        t.start()
+    meet.wait()  # both are rendering
+    assert service.render({"job_id": "c"})[1]["error"]["class"] == "busy"
+    assert service.render({"job_id": "a"})[1]["error"]["class"] == "busy"
+    done.set()
+    for t in threads:
+        t.join()
+    service._render = lambda job_dir: {}
+    assert service.render({"job_id": "c"})[0] == 200
 
 
 # --- stage ------------------------------------------------------------------------------------------------------

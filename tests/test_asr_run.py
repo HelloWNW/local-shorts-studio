@@ -1,6 +1,9 @@
 """ASR engine, device fallback runner and `lss asr` CLI, with fake models and workers."""
 
+import io
 import json
+import os
+import sys
 import wave
 
 import pytest
@@ -231,3 +234,75 @@ def test_worker_flags_generated_silence_as_speechless(tmp_path):
     )
     assert out["speechless"] is True and out["duration_sec"] == pytest.approx(3.0, abs=0.05)
     assert out["compute_type"] is None
+
+
+# ---------- resident worker ----------
+ECHO = """
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["input"] == "crash":
+        sys.exit(9)
+    if req["input"] == "hang":
+        import time; time.sleep(60)
+    out = {"error": "boom"} if req["input"] == "bad" else {"pid": os.getpid(), "compute_type": "int8"}
+    print(json.dumps(out), flush=True)
+"""
+
+
+def resident(**options):
+    return runner.ResidentWorker((sys.executable, "-c", ECHO), **options)
+
+
+def test_resident_worker_serves_several_requests_until_it_is_stopped():
+    worker = resident()
+    ask = lambda cand=GPU, name="ok": worker(cand, {"input": name}, dict(os.environ))  # noqa: E731
+    first = ask()["pid"]
+    assert ask()["pid"] == first and worker.device == GPU.name
+    assert ask(CPU)["pid"] != first  # another device is another process
+    assert worker.stop() is True and worker.stop() is False and worker.device is None
+
+
+@pytest.mark.parametrize(("name", "message"), [("bad", "boom"), ("crash", "exited 9"), ("hang", "timed out")])
+def test_resident_worker_failure_ends_the_process_and_the_next_request_gets_a_new_one(name, message):
+    worker = resident(timeout=0.5 if name == "hang" else 30)
+    with pytest.raises(runner.WorkerError, match=message):
+        worker(GPU, {"input": name}, dict(os.environ))
+    worker.timeout = 30
+    assert worker(GPU, {"input": "ok"}, dict(os.environ))["compute_type"] == "int8"
+    worker.stop()
+
+
+def test_worker_serve_answers_errors_and_keeps_the_model(monkeypatch):
+    from lss.asr import worker
+
+    caches = []
+
+    def run_request(req, cache):
+        caches.append(cache)
+        if req["input"] == "bad":
+            raise RuntimeError("no audio\nstream")
+        return {"input": req["input"]}
+
+    monkeypatch.setattr(worker, "run_request", run_request)
+    out = io.StringIO()
+    worker.serve(['{"input": "a"}\n', '{"input": "bad"}\n', '{"input": "b"}\n'], out)
+    answers = [json.loads(x) for x in out.getvalue().splitlines()]
+    assert answers == [{"input": "a"}, {"error": "RuntimeError: no audio stream"}, {"input": "b"}]
+    assert caches[0] is caches[2]
+
+
+def test_model_is_loaded_once_per_cache(monkeypatch):
+    from types import SimpleNamespace
+
+    from lss.asr.worker import _loader
+
+    made = []
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=lambda m, **k: made.append(m) or object())
+    )
+    cache, used = {}, {"compute_type": None}
+    first = _loader("turbo", "cpu", ["int8"], {}, cache)()
+    assert _loader("turbo", "cpu", ["int8"], used, cache)() is first and used["compute_type"] == "int8"
+    assert _loader("small", "cpu", ["int8"], used, cache)() is not first
+    assert made == ["turbo", "small"]
