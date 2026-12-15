@@ -6,7 +6,16 @@ import pytest
 from lss.slots.client import SlotError
 from lss.subs.cues import Unit
 from lss.subs.lines import RULES
-from lss.subs.translate import DeeplTranslator, LocalLlmTranslator, TranslateError, env_chat, left_over, load_glossary
+from lss.subs.situation import Situation, situation_from
+from lss.subs.translate import (
+    DeeplTranslator,
+    LocalLlmTranslator,
+    TranslateError,
+    env_chat,
+    left_over,
+    load_glossary,
+    localize,
+)
 
 JA = RULES["ja"]
 
@@ -15,14 +24,22 @@ def units(n, lang="en"):
     return [Unit(i, i + 1.0, f"line {i}", lang) for i in range(n)]
 
 
+def is_check(schema):
+    return "flagged" in schema["properties"]
+
+
 class FakeChat:
-    """Answers with `T<id>` for every requested line; `break_first` replies return wrong ids."""
+    """Answers with `T<id>` for every requested line; `break_first` replies return wrong ids. The check pass finds
+    nothing (its calls go to `checks`)."""
 
     def __init__(self, break_first=0):
-        self.calls, self.broken = [], break_first
+        self.calls, self.broken, self.checks = [], break_first, []
 
     def __call__(self, messages, *, json_schema, **kw):
         body = json.loads(messages[1]["content"])
+        if is_check(json_schema):
+            self.checks.append((body, json_schema, messages[0]["content"]))
+            return SimpleNamespace(json=lambda: {"flagged": []})
         self.calls.append((body, json_schema, kw, messages[0]["content"]))
         ids = [x["id"] for x in body["lines"]]
         if self.broken:
@@ -32,16 +49,20 @@ class FakeChat:
         return SimpleNamespace(json=lambda: data)
 
 
-def test_llm_batches_with_neighbour_context():
+def test_llm_one_call_for_a_short_video_then_batches_with_neighbour_context():
     chat = FakeChat()
     assert LocalLlmTranslator(chat).translate(units(15), "ja", JA) == [f"T{i}" for i in range(15)]
+    assert len(chat.calls) == 1 and len(chat.calls[0][0]["lines"]) == 15
+    chat = FakeChat()
+    assert LocalLlmTranslator(chat).translate(units(45), "ja", JA) == [f"T{i}" for i in range(45)]
     first, second = chat.calls[0][0], chat.calls[1][0]
-    assert first["context_before"] == [] and first["context_after"] == ["line 12", "line 13", "line 14"]
-    assert second["context_before"] == ["line 9", "line 10", "line 11"]
+    assert first["context_before"] == [] and first["context_after"] == ["line 40", "line 41", "line 42"]
+    assert second["context_before"] == ["line 37", "line 38", "line 39"]
     schema = chat.calls[1][1]["properties"]["lines"]
-    assert schema["minItems"] == schema["maxItems"] == 3
+    assert schema["minItems"] == schema["maxItems"] == 5
     assert chat.calls[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
     assert "Japanese" in chat.calls[0][3]
+    assert len(chat.checks) == 2  # one check pass per batch
 
 
 def test_llm_prompt_asks_for_complete_natural_lines():
@@ -57,6 +78,8 @@ def test_llm_retries_once_for_untranslated_words():
     systems = []
 
     def chat(messages, **kw):
+        if is_check(kw["json_schema"]):
+            return SimpleNamespace(json=lambda: {"flagged": []})
         systems.append(messages[0]["content"])
         return SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": replies[len(systems) - 1][0]}]})
 
@@ -74,7 +97,7 @@ def test_llm_wrong_ids_retry_then_line_by_line():
 
 
 def test_llm_gives_up_on_empty_text():
-    chat = lambda *a, **k: SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": " "}]})  # noqa: E731
+    chat = lambda *a, **k: SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": " "}], "flagged": []})  # noqa: E731
     with pytest.raises(TranslateError, match="line 0"):
         LocalLlmTranslator(chat).translate(units(1), "ja", JA)
 
@@ -133,3 +156,101 @@ def test_deepl_batches_key_and_bad_reply():
 
 def test_env_chat_unset():
     assert env_chat({}) is None
+
+
+# ---------- localization with the situation (issue #50) ----------
+
+SCENE = {
+    "situation": "A woman strokes her grey cat with both hands at once; the cat melts. Owner and pet at home.",
+    "setting": "living room",
+    "frames": [{"t": 0.5, "description": "A woman sits on a sofa with a grey cat."},
+               {"t": 2.5, "description": "She strokes the cat with both hands; it closes its eyes."}],
+}  # fmt: skip
+
+
+def test_situation_from_scene_meta_and_comments():
+    s = situation_from(SCENE, {"title": "my cat"}, ["lol the face", "", "c3", "c4", "c5", "c6"], joke="it melts")
+    assert s.brief.startswith("A woman strokes") and s.title == "my cat" and s.joke == "it melts"
+    assert s.comments == ("lol the face", "c3", "c4", "c5", "c6")
+    assert s.seen(2.0, 3.0) == "She strokes the cat with both hands; it closes its eyes."
+    assert s.seen(9.0, 10.0) == "She strokes the cat with both hands; it closes its eyes."  # the nearest frame
+    old = situation_from({"setting": "kitchen", "action": "a dog jumps"})
+    assert old.brief == "Setting: kitchen Action: a dog jumps"
+    assert not Situation() and not situation_from(None).brief
+
+
+def test_request_carries_situation_and_frame_notes():
+    chat = FakeChat()
+    situation = situation_from(SCENE, {"title": "my cat"}, ["the face lol"])
+    LocalLlmTranslator(chat, situation=situation).translate([Unit(2.0, 3.0, "double pet!", "en")], "ja", JA)
+    body, _, _, system = chat.calls[0]
+    assert body["situation"].startswith("A woman strokes") and body["video_title"] == "my cat"
+    assert body["top_viewer_comments"] == ["the face lol"]
+    assert body["lines"][0]["seen"].startswith("She strokes the cat") and body["lines"][0]["time"] == "2.0-3.0 s"
+    assert "ダブルなでなで" in system and "teenager" in system
+    assert chat.checks and chat.checks[0][0]["situation"].startswith("A woman")
+
+
+def test_topic_alone_still_reaches_the_prompt():
+    chat = FakeChat()
+    LocalLlmTranslator(chat, topic="a title").translate(units(1), "ja", JA)
+    assert chat.calls[0][0]["video_title"] == "a title"
+
+
+class CheckChat:
+    """Translates literally; the check pass answers from `fixes` (one reply per check call)."""
+
+    def __init__(self, first, fixes):
+        self.first, self.fixes, self.checks = first, list(fixes), []
+
+    def __call__(self, messages, *, json_schema, **kw):
+        body = json.loads(messages[1]["content"])
+        if is_check(json_schema):
+            self.checks.append((body, messages[0]["content"], json_schema))
+            flagged = self.fixes.pop(0) if self.fixes else []
+            return SimpleNamespace(json=lambda: {"flagged": flagged})
+        return SimpleNamespace(json=lambda: {"lines": [{"id": x["id"], "text": self.first[x["id"]]}
+                                                       for x in body["lines"]]})  # fmt: skip
+
+
+def test_check_pass_rewrites_katakana_transliteration():
+    chat = CheckChat(["ダブルペット！", "かわいい"], [[{"id": 0, "problem": "literal", "fix": "ダブルなでなで！"}]])
+    tr = LocalLlmTranslator(chat, situation=situation_from(SCENE))
+    out = tr.translate([Unit(2, 3, "double pet!", "en"), Unit(3, 4, "so cute", "en")], "ja", JA)
+    assert out == ["ダブルなでなで！", "かわいい"]
+    body, system, _ = chat.checks[0]
+    assert body["lines"][0]["check"] == ["spelled out in katakana: ダブルペット"]
+    assert "check" not in body["lines"][1] and body["lines"][0]["translation"] == "ダブルペット！"
+    assert tr.checked == [{"id": 0, "source": "double pet!", "before": "ダブルペット！", "after": "ダブルなでなで！",
+                           "problem": "literal"}]  # fmt: skip
+
+
+def test_check_pass_repairs_chinese_and_refuses_worse_fixes():
+    first = ["只剩一个了", "ねこ"]
+    fixes = [
+        [{"id": 1, "problem": "x", "fix": "cat"}],  # English for Japanese: refused
+        [{"id": 0, "problem": "Chinese", "fix": "あと一つだけ"}],  # second round: only the Chinese line
+    ]
+    chat = CheckChat(first, fixes)
+    out = LocalLlmTranslator(chat).translate([Unit(0, 1, "only one left", "en"), Unit(1, 2, "cat", "en")], "ja", JA)
+    assert out == ["あと一つだけ", "ねこ"]
+    assert len(chat.checks) == 2 and [x["id"] for x in chat.checks[1][0]["lines"]] == [0]
+    assert chat.checks[1][2]["properties"]["flagged"]["minItems"] == 1
+    assert "still has words" in chat.checks[1][1]
+
+
+def test_check_failure_keeps_the_translation():
+    def chat(messages, *, json_schema, **kw):
+        if is_check(json_schema):
+            raise SlotError("busy")
+        return SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": "やあ"}]})
+
+    tr = LocalLlmTranslator(chat)
+    assert tr.translate(units(1), "ja", JA) == ["やあ"]
+    assert "busy" in tr.checked[0]["error"]
+
+
+def test_localize_is_the_shared_entry_point():
+    chat = FakeChat()
+    assert localize(chat, units(2), "en", situation=situation_from(SCENE)) == ["T0", "T1"]
+    assert chat.calls[0][0]["situation"].startswith("A woman") and "English" in chat.calls[0][3]

@@ -37,6 +37,7 @@ from lss.brain.lang import (
     budget,
     foreign_bits,
     generic_words,
+    hard_bits,
     language,
     narration_captions,
     plain,
@@ -46,14 +47,17 @@ from lss.brain.lang import (
     wrong_language,
 )
 from lss.brain.layers import merge_spans, one_layer, quiet_stretches, voice_deadline, voice_silences
-from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings, traced_script
+from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, recording_chat, timings, traced_script
 from lss.brain.writers import room_brief
 from lss.classes.model import SFX_TAGS, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
 from lss.sounds.choice import job_categories
+from lss.subs.cues import Unit
 from lss.subs.lines import has_words
+from lss.subs.situation import Situation, situation_from
+from lss.subs.translate import TranslateError, localize
 
 Level = Literal["none", "minimal", "full"]
 Span = tuple[float, float]
@@ -307,19 +311,13 @@ Return:
 - characters: short labels in {lang_name} for who appears (like "man", "cat"), used above captions."""
 
 
-def _dialogue_prompt(material: str, plan: dict, cues: list[dict], code: str, translate: bool) -> str:
-    lang = language(code)
-    rows = "\n".join(f"{i}. [{c['start']:.1f}-{c['end']:.1f} s] {c['source_text']}" for i, c in enumerate(cues, 1))
-    task = (
-        f"""- text: the line in {lang.name}, as a native {lang.name} speaker would say it in this situation.
-  Localize, don't translate word for word: short, punchy, the joke must work in {lang.name}. Keep who says what to
-  whom, and keep the meaning: never invent a new statement. The source is speech recognition: fix obvious mishearings
-  from context.
-  At most {lang.caption * 2} characters."""
-        if translate
-        else "- text: the line unchanged."
+def _dialogue_prompt(material: str, plan: dict, cues: list[dict], code: str) -> str:
+    rows = "\n".join(
+        f"{i}. [{c['start']:.1f}-{c['end']:.1f} s] {c['source_text']}"
+        + (f"  (subtitle: {c['text']})" if c["text"] and c["text"] != c["source_text"] else "")
+        for i, c in enumerate(cues, 1)
     )
-    return f"""Prepare the on-screen dialogue of this short.
+    return f"""Label the on-screen dialogue of this short.
 
 {material}
 
@@ -332,8 +330,7 @@ For every line return:
 - id: its number.
 - speaker: who says it, one of {", ".join(plan["characters"]) or "(no labels)"}; empty string if you can't tell.
 - key: true if a viewer must read this line to get the joke or the story; false for exclamations, greetings, filler,
-  cheering, singing and lines that only say what is seen anyway (our commentary may talk over those).
-{task}"""
+  cheering, singing and lines that only say what is seen anyway (our commentary may talk over those)."""
 
 
 def _write_prompt(
@@ -704,20 +701,32 @@ def shorten(
     return plain(clean(reply.data["text"]))
 
 
-def _nativize(slots, system: dict, holders: list[tuple[dict, str]], lang: str, calls: list[dict]) -> None:
-    """Rewrite, in one small call, only the texts holding words a native reader would stumble over (see foreign_bits).
-    Much cheaper than redoing the whole reply, and the model cannot drift anywhere else."""
-    bad = [(obj_, key) for obj_, key in holders if foreign_bits([obj_[key]], lang)]
+def _nativize(
+    slots, system: dict, holders: list[tuple[dict, str]], lang: str, calls: list[dict], *, simple: int | None = None
+) -> None:
+    """Rewrite, in one small call, only the texts holding words a native reader would stumble over (see foreign_bits)
+    and, among the first `simple` holders (our own texts; all if None), words a teen reads slowly (issue #50,
+    hard_bits). Much cheaper than redoing the whole reply, and the model cannot drift anywhere else. Chinese or
+    English left after the rewrite is an error; hard words left are not."""
+    own = len(holders) if simple is None else simple
+
+    def notes(n: int, text: str) -> list[str]:
+        out = [f"remove: {', '.join(found)}"] if (found := foreign_bits([text], lang)) else []
+        if n < own and (found := hard_bits([text], lang)):
+            out.append(f"simpler words for: {', '.join(found)}")
+        return out
+
+    bad = [(o, k, found) for n, (o, k) in enumerate(holders) if (found := notes(n, o[k]))]
     if not bad:
         return
     name = language(lang).name
     ids = list(range(1, len(bad) + 1))
-    rows = "\n".join(
-        f"{i}. {o[k]}  (remove: {', '.join(foreign_bits([o[k]], lang))})" for i, (o, k) in enumerate(bad, 1)
-    )
+    rows = "\n".join(f"{i}. {o[k]}  ({'; '.join(found)})" for i, (o, k, found) in enumerate(bad, 1))
     prompt = (
-        f"Each line should be {name} but contains words or characters that are not {name}. Rewrite every line in "
-        f"natural {name}, same meaning and tone, about the same length.\n\n{rows}"
+        f"Each line should be natural {name} that a teenager reads at a glance. Some contain words or characters "
+        f"that are not {name} (remove them), some use difficult kanji or long compounds (say it with simple everyday "
+        f"words instead, kana is fine). Rewrite every line in natural {name}, same meaning and tone, about the same "
+        f"length.\n\n{rows}"
     )
     schema = obj(lines=arr(obj(id={"type": "integer", "enum": ids}, text=STR), min_items=len(ids), max_items=len(ids)))
 
@@ -735,9 +744,9 @@ def _nativize(slots, system: dict, holders: list[tuple[dict, str]], lang: str, c
     )  # fmt: skip
     calls += reply.calls
     for x in reply.data["lines"]:
-        o, k = bad[x["id"] - 1]
+        o, k, _ = bad[x["id"] - 1]
         o[k] = plain(clean(x["text"]))
-    if left := foreign_bits([o[k] for o, k in bad], lang):
+    if left := foreign_bits([o[k] for o, k, _ in bad], lang):
         raise BrainError(f"left after a rewrite: {', '.join(left[:8])}")
 
 
@@ -898,47 +907,71 @@ Return:
 # ---------- stage ----------
 
 
-def _source_cues(job_dir: Path, t: Transcript, start: float, end: float) -> list[dict]:
-    """What is said, as display units in clip time: subs/cues.json if it exists, else the transcript's cues."""
-    cues = (read_json(job_dir / "subs" / "cues.json", {}) or {}).get("cues") or []
+def _source_cues(job_dir: Path, t: Transcript, start: float, end: float, lang: str) -> list[dict]:
+    """What is said, as display units in clip time: subs/cues.json if it exists, else the transcript's cues.
+
+    `text` is the subtitle in `lang` when subs/cues.json has it ready to use: the shared localization (issue #50,
+    `localized`) or DeepL, which the owner picks on purpose; else None (old jobs, no subs): the script localizes."""
+    data = read_json(job_dir / "subs" / "cues.json", {}) or {}
+    cues = data.get("cues") or []
+    ready = data.get("lang") == lang and (data.get("localized") or data.get("backend") == "deepl")
     if cues:
-        found = [(c["start"], c["end"], clean(c.get("source_text") or c["text"])) for c in cues]
+        found = [(c["start"], c["end"], clean(c.get("source_text") or c["text"]), clean(c["text"]) if ready else None)
+                 for c in cues]  # fmt: skip
     elif t.speechless:
         found = []
     else:
         found = [
-            (max(0.0, c["start"] - start), min(end, c["end"]) - start, c["text"])
+            (max(0.0, c["start"] - start), min(end, c["end"]) - start, c["text"], None)
             for c in t.cues
             if c["end"] > start and c["start"] < end
         ]
+    if t.language == lang:  # said in the target language already: shown as said
+        found = [(s, e, x, x) for s, e, x, _ in found]
     # Speech recognition writes "..." for sounds that are not words: nothing to translate or to show.
-    return [{"start": round(s, 3), "end": round(e, 3), "source_text": x} for s, e, x in found if has_words(x)]
+    return [{"start": round(s, 3), "end": round(e, 3), "source_text": x, "text": y} for s, e, x, y in found
+            if has_words(x)]  # fmt: skip
 
 
-def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], lang: str, translate: bool):
-    """(dialogue captions with speaker labels, timing records). Text that needs no translation is kept as it is."""
+def _localize_cues(slots, cues: list[dict], lang: str, situation: Situation, calls: list[dict]) -> list[dict]:
+    """Fill in the `text` of cues that have none with the shared localization (lss.subs.translate.localize), so the
+    dialogue and the subtitles always come from the same path."""
+    todo = [i for i, c in enumerate(cues) if c["text"] is None]
+    if not todo:
+        return cues
+    units_ = [Unit(cues[i]["start"], cues[i]["end"], cues[i]["source_text"], None) for i in todo]
+    try:
+        texts = localize(recording_chat(slots, "text_llm", "localize", calls), units_, lang, situation=situation)
+    except TranslateError as e:
+        raise BrainError(f"localize: {e}", retryable=e.retryable) from e
+    out = [dict(c) for c in cues]
+    for i, text in zip(todo, texts, strict=True):
+        out[i]["text"] = plain(clean(text))
+    return out
+
+
+def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], lang: str):
+    """(dialogue captions with speaker labels, timing records). The text is the localized one of `cues` (see
+    `_source_cues`, `_localize_cues`): this step only says who speaks and which lines matter."""
     ids = list(range(1, len(cues) + 1))
-    item = obj(id={"type": "integer", "enum": ids}, speaker=enum(*plan["characters"], ""), key=BOOL, text=STR)
+    item = obj(id={"type": "integer", "enum": ids}, speaker=enum(*plan["characters"], ""), key=BOOL)
 
     def check(d: dict) -> list[str]:
-        problems = []
-        if sorted(x["id"] for x in d["lines"]) != ids or any(not has_words(x["text"]) for x in d["lines"]):
-            problems.append(f"return every line from 1 to {len(ids)} exactly once, none empty")
-        if translate and wrong_language([x["text"] for x in d["lines"]], lang):
-            problems.append(f"write text in {language(lang).name}")
-        return problems
+        if sorted(x["id"] for x in d["lines"]) != ids:
+            return [f"return every line from 1 to {len(ids)} exactly once"]
+        return []
 
     reply = ask(
-        slots, "text_llm", [system, user_message(_dialogue_prompt(material, plan, cues, lang, translate))],
+        slots, "text_llm", [system, user_message(_dialogue_prompt(material, plan, cues, lang))],
         obj(lines=arr(item, min_items=len(ids), max_items=len(ids))), step="dialogue", check=check,
-        max_tokens=200 + 90 * len(ids),
+        max_tokens=150 + 40 * len(ids),
     )  # fmt: skip
     by_id = {x["id"]: x for x in reply.data["lines"]}
     out = [
         {
             "start": c["start"],
             "end": c["end"],
-            "text": plain(clean(by_id[i]["text"])) if translate else c["source_text"],
+            "text": c["text"] or c["source_text"],
             "speaker": by_id[i]["speaker"] or None,
             "key": bool(by_id[i]["key"]),
             "source_text": c["source_text"],
@@ -1027,9 +1060,11 @@ def write_script(
         voiceover or settings.voiceover, content_type, speechless=not speech, cut_ratio=clip / source if source else 1.0
     )
     dialogue: list[dict] = []
-    if cues := _source_cues(job_dir, t, start, end):
+    if cues := _source_cues(job_dir, t, start, end, lang):
         try:
-            dialogue, used = _dialogue(slots, system, material, plan, cues, lang, translate=t.language != lang)
+            situation = situation_from(scene, load_meta(job_dir), [c["text"] for c in comments], plan.get("joke") or "")
+            cues = _localize_cues(slots, cues, lang, situation, calls)
+            dialogue, used = _dialogue(slots, system, material, plan, cues, lang)
             calls = calls + used
         except BrainError as e:  # the plain translation in subs/cues.json still works
             warnings.append(f"no speaker-labelled dialogue: {e}")
@@ -1133,10 +1168,11 @@ def write_script(
         warnings.append(f"fact check skipped: {e}")
     holders = [(d, k) for k in ("hook_title_1", "hook_title_2", "title", "description")]
     holders += [(x, "text") for x in d["lines"] + d["captions"]]
+    own = len(holders)  # our own texts are also made simpler; the dialogue keeps the words of its localization
     if t.language != lang:  # speech that is already in the target language stays as spoken
         holders += [(x, "text") for x in dialogue]
     try:
-        _nativize(slots, system, holders, lang, calls)
+        _nativize(slots, system, holders, lang, calls, simple=own)
     except BrainError as e:
         warnings.append(f"some text is not natural {info.name}: {e}")
 

@@ -115,7 +115,8 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
   tts/                     narration voice: engine.py (Irodori-TTS-Server child, GPU by UUID, fallback),
                            service.py (HTTP API, captions only, /unload, model download), client.py (script -> wavs)
 third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit; patches listed in its README)
-  subs/                    translation (local_llm | deepl), per-language line rules, ASS layout and styles/ (root `styles` links here),
+  subs/                    translation (local_llm | deepl; translate.localize = situation.py brief + check pass, native.py checks),
+                           per-language line rules, ASS layout and styles/ (root `styles` links here),
                            burned.py (burned-in text zones, subject zones, repeated subtitles), animate.py (text effects)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), effects.py (cuts, punch-ins, shakes,
                            freezes: times + filters), stage.py, service.py (POST /render)

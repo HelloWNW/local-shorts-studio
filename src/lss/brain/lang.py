@@ -9,6 +9,7 @@ from typing import Literal
 
 from lss.asr.core import detect_script
 from lss.subs.lines import CLAUSE, FINAL, clean_text, rules_for
+from lss.subs.native import foreign_bits, hard_bits  # noqa: F401  re-exported for the brain stages
 
 
 @dataclass(frozen=True)
@@ -31,9 +32,10 @@ class Language:
 LANGUAGES: dict[str, Language] = {
     "ja": Language(
         "Japanese", "Jpan", "chars", 7.6, 11, 16, 8,
-        "casual spoken Japanese of a popular Shorts narrator (short sentences, plain form or light です/ます). "
-        "Write only Japanese kana and Japanese kanji: never simplified Chinese characters or English words "
-        "(開封, not 开箱)",
+        "casual spoken Japanese of a popular Shorts narrator for teens and people in their 20s (short casual "
+        "sentences, plain form or light です/ます; simple everyday words, no difficult kanji compounds or technical "
+        "terms; a hook a middle-schooler gets at once). Write only Japanese kana and Japanese kanji: never Chinese "
+        "characters or Chinese words, never English words (開封, not 开箱; あと少し, not 只剩)",
         12, "BMWよりツインゴ!?",
         ("最高", "別格", "可愛い", "かわいい", "カワイイ", "すごい", "凄い", "スゴい", "素晴らしい", "綺麗", "きれい",
          "素敵", "かっこいい", "カッコいい", "カッコイイ", "格好いい", "格好良い", "美しい", "見事", "圧巻"),
@@ -44,7 +46,8 @@ LANGUAGES: dict[str, Language] = {
     ),
     "en": Language(
         "English", "Latn", "words", 3.2, 24, 30, 4,
-        "casual spoken English of a popular Shorts narrator (short punchy sentences, contractions)",
+        "casual spoken English of a popular Shorts narrator for teens and people in their 20s (short punchy "
+        "sentences, contractions, simple everyday words, no jargon; a hook a middle-schooler gets at once)",
         6, "Wait, the Twingo wins?",
         ("amazing", "awesome", "so cute", "adorable", "the best", "incredible", "beautiful", "stunning", "so cool",
          "gorgeous", "legendary", "iconic"),
@@ -106,22 +109,6 @@ def wrong_language(texts: Sequence[str], code: str) -> bool:
     want = language(code).script
     # Kanji-only text is valid Japanese; detect_script calls it Hani.
     return found is not None and found != want and not (want == "Jpan" and found == "Hani")
-
-
-# In the Japanese character set, but in practice only there when the model slips into Chinese.
-_CHINESE_IN_JIS = set("剩們麼啥")
-
-
-def foreign_bits(texts: Sequence[str], code: str) -> list[str]:
-    """Things a native reader would stumble over in Japanese: characters outside the Japanese character set (such as
-    simplified Chinese) and English words. Capitalised names and abbreviations are left alone."""
-    if code != "ja":
-        return []
-    joined = " ".join(texts)
-    bad = [
-        ch for ch in joined if "一" <= ch <= "鿿" and (ch in _CHINESE_IN_JIS or not ch.encode("shift_jis", "ignore"))
-    ]
-    return [*dict.fromkeys(bad), *dict.fromkeys(re.findall(r"(?<![A-Za-z])[a-z]{4,}(?![A-Za-z])", joined))]
 
 
 def plain(text: object) -> str:

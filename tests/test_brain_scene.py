@@ -23,6 +23,7 @@ from lss.slots.client import user_message
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
 REPLY = {
+    "situation": "A cat and its owner at home; the cat sits still.",
     "setting": "a room",
     "people": "a cat",
     "action": "it sits",
@@ -135,6 +136,8 @@ def test_scene_from_the_reframed_clip(tmp_path):
     content = fake.calls("/v1/chat/completions")[0]["messages"][-1]["content"]
     assert [p["type"] for p in content] == ["text"] + ["image_url"] * 4
     assert not (job / "scene/frame_9.jpg").exists()  # left by an earlier run
+    # Issue #50: a situation brief for the translator (relationships, what they do, what is funny).
+    assert r["situation"].startswith("A cat and its owner") and "what they are to each other" in content[0]["text"]
 
 
 @needs_ffmpeg

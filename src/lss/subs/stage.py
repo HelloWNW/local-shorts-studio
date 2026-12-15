@@ -14,6 +14,7 @@ from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import burned_in_zones, split_repeated
 from lss.subs.cues import build_cues, units_in_clip
 from lss.subs.lines import rules_for
+from lss.subs.situation import Situation, situation_from
 from lss.subs.translate import (
     Chat,
     DeeplTranslator,
@@ -58,7 +59,24 @@ def clip_range(job_dir: Path, transcript: dict) -> tuple[float, float]:
     return 0.0, float(transcript.get("duration_sec") or max(ends, default=0.0))
 
 
-def make_translator(cfg: Config | None, target: str, *, chat: Chat | None, topic: str | None) -> Translator:
+def job_situation(job_dir: Path) -> Situation:
+    """What the translation needs to know about the video (issue #50): the scene stage's brief and frames, the title
+    and the most liked comments. Without scene/scene.json (the scene stage failed) only the post."""
+    from lss.brain.job import top_comments  # the brain package loads the LLM stages: only when needed
+
+    meta = read_json(job_dir / "src" / "meta.json") or {}
+    comments = [c["text"] for c in top_comments(job_dir, limit=5)]
+    return situation_from(read_json(job_dir / "scene" / "scene.json"), meta, comments)
+
+
+def make_translator(
+    cfg: Config | None,
+    target: str,
+    *,
+    chat: Chat | None,
+    topic: str | None,
+    situation: Situation | None = None,
+) -> Translator:
     settings = cfg.translate if cfg else None
     if settings and settings.backend == "deepl":
         return DeeplTranslator(os.environ.get("DEEPL_API_KEY", ""))
@@ -67,7 +85,8 @@ def make_translator(cfg: Config | None, target: str, *, chat: Chat | None, topic
         if found is None:
             raise TranslateError("no text LLM: pass `chat` or set LSS_LLM_TEXT_URL")
         chat = found[0]
-    return LocalLlmTranslator(chat, load_glossary(settings.glossary_file if settings else None, target), topic)
+    glossary = load_glossary(settings.glossary_file if settings else None, target)
+    return LocalLlmTranslator(chat, glossary, topic, situation)
 
 
 def run_subs(
@@ -96,8 +115,8 @@ def run_subs(
     texts, backend = [u.text for u in units], "none"
     translate_sec = 0.0
     if foreign:
-        topic = (read_json(job_dir / "src" / "meta.json") or {}).get("title")
-        translator = translator or make_translator(cfg, lang, chat=chat, topic=topic)
+        situation = job_situation(job_dir)
+        translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
         t1 = time.monotonic()
         done = translator.translate([units[i] for i in foreign], lang, rules)
         translate_sec = time.monotonic() - t1
@@ -119,6 +138,10 @@ def run_subs(
         "source_lang": transcript.get("language"),
         "cues": cues,
         "backend": backend,
+        # The localization check (lss.subs.translate): what it changed, so a reader can see literal translations go.
+        "checked": getattr(translator, "checked", []) if foreign else [],
+        # True: `text` is the shared localization with the situation; the script reuses it for the dialogue as it is.
+        "localized": isinstance(translator, LocalLlmTranslator) if foreign else True,
         "style": style,
         "position": position,
         "timings": {"translate_sec": round(translate_sec, 3), "total_sec": round(time.monotonic() - t0, 3)},
