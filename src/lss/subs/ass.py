@@ -10,7 +10,7 @@ from pathlib import Path
 
 from lss.classes.model import SubtitleLook
 from lss.subs import animate
-from lss.subs.lines import clean_text
+from lss.subs.lines import clean_text, rules_for, split_text
 
 WIDTH, HEIGHT = 1080, 1920
 STYLES = ("standard", "emphasis")
@@ -245,6 +245,7 @@ def build_ass(
     title_fx: str = "static",
     subjects: Sequence[TimedZone] = (),
     covers: Sequence[TimedZone] = (),
+    replaced: Iterable[Mapping] = (),
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
@@ -256,7 +257,9 @@ def build_ass(
     pops), `keyword_fx` colour|colour_scale, `title_fx` static|slide|pop. A reaction caption that would make a third
     layer of text next to a narration caption and a dialogue line is left out.
     `subjects` = where the main subject is (captions keep off it). `covers` = burned-in text the render hides under a
-    blurred box (lss.subs.burned.cover_boxes): the dialogue sits on it, the other texts keep clear of it."""
+    blurred box (lss.subs.burned.covers), `replaced` = our translations of that text ({start, end, text, box,
+    line_height}, in fractions of the clip frame): each is drawn where the original was, at about its size, in the
+    dialogue style; every other text keeps clear of both."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -305,9 +308,14 @@ def build_ass(
     placed: list[TimedZone] = []
     home: dict[str, int] = {}
     bands = [(max(0.0, a), min(duration, b), z) for a, b, z in covers if min(duration, b) > max(0.0, a)]
-    if bands and any(c["kind"] == "dialogue" for c in texts):  # the dialogue sits on the box it shares most time with
-        longest = max(bands, key=lambda z: sum(_shared(z, c) for c in texts if c["kind"] == "dialogue"))
-        home["dialogue"] = round(sum(longest[2]) / 2)
+    for r in replaced:
+        start, end = max(0.0, float(r["start"])), min(duration, float(r["end"]))
+        text = clean_text(str(r.get("text") or ""))
+        if end <= start or not text:
+            continue
+        y, height, tags, body = _in_place(text, r, lang, layout, font, sizes["Dialogue"])
+        placed.append((start, end, (y - height / 2, y + height / 2)))
+        events.append((start, end, "Dialogue", f"{{{tags}}}{body}"))
     narrated = 0
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]
@@ -383,17 +391,38 @@ def _third_layer(c: Mapping, texts: Sequence[Mapping], min_sec: float = 0.3) -> 
     return over("narration") and over("dialogue")
 
 
-def _shared(zone: TimedZone, c: Mapping) -> float:
-    return max(0.0, min(zone[1], c["end"]) - max(zone[0], c["start"]))
+MIN_IN_PLACE = 0.6  # of the dialogue size: smallest size of a translation drawn in place of burned-in text
+IN_PLACE_SIZE = 1.15  # font size (a line height) per px of the original line's height
+
+
+def _in_place(
+    text: str, r: Mapping, lang: str, layout: Layout, font: Font, dialogue: float
+) -> tuple[float, float, str, str]:
+    """(centre y, height, override tags, body) of a translation drawn where the burned-in text was: centred on its
+    box, at about the size of its lines (between MIN_IN_PLACE and the dialogue size), as wide as any of our texts
+    (the dialogue style has its own box, so it reads where it reaches past the blurred one); wrapped when it would
+    get too small."""
+    left, top, right, bottom = (float(x) for x in r["box"])
+    x, y = (left + right) / 2 * WIDTH, layout.y((top + bottom) / 2)
+    line_px = float(r.get("line_height") or bottom - top) * HEIGHT  # the clip is scaled to the canvas height
+    size = max(MIN_IN_PLACE * dialogue, min(dialogue, line_px * IN_PLACE_SIZE))
+    room = TEXT_WIDTH
+    lines = [text]
+    if text_width(text, size, font) > room:
+        if room / text_width(text, size, font) * size < MIN_IN_PLACE * dialogue:
+            lines = [part for cue in split_text(text, rules_for(lang)) for part in cue.split("\n")]
+        widest = max(text_width(part, size, font) for part in lines)
+        size = max(MIN_IN_PLACE * dialogue, min(size, room / widest * size))
+    half = max(text_width(part, size, font) for part in lines) / 2 + 30  # px: stays on the screen
+    x = min(max(x, half), WIDTH - half)
+    height = len(lines) * size + 24
+    body = "\\N".join(ass_escape(part) for part in lines)
+    return y, height, f"\\an5\\pos({round(x)},{round(y)})\\fs{size:.0f}", body
 
 
 def _around(
     kind: str, zones: Sequence[TimedZone], placed: Sequence[TimedZone], bands: Sequence[TimedZone]
 ) -> tuple[Sequence[TimedZone], Sequence[TimedZone]]:
-    """(burned-in text to avoid, places taken) for one kind of text: with covers (`bands`), the dialogue need not avoid
-    the text they hide, and the other texts avoid them like our own texts."""
-    if not bands:
-        return zones, placed
-    if kind == "dialogue":
-        return [z for z in zones if not any(_overlap(z[2], b[2]) > 0 for b in bands)], placed
+    """(burned-in text to avoid, places taken) for one kind of text: the covered boxes (`bands`) are avoided like our
+    own texts, because our translation of the hidden text is drawn on them."""
     return zones, [*placed, *bands]

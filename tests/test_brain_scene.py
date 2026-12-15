@@ -5,14 +5,13 @@ import subprocess
 import pytest
 
 from brain_fixtures import fake_slots, make_job, sentence, transcript
-from lss.brain import BrainError, describe_scene, locate_burned_in
+from lss.brain import BrainError, describe_scene, locate_burned_in, locate_subjects
 from lss.brain.llm import STR, ask, obj, open_slots
 from lss.brain.scene import (
     burned_in,
     extract_frame,
     extract_frames,
     frame_times,
-    located,
     shot_cuts,
     subject_boxes,
 )
@@ -214,85 +213,48 @@ def test_cli_highlight(tmp_path, monkeypatch, capsys):
         main(["script", str(job), "--lang", "xx"])
 
 
-# --- where burned-in text is ------------------------------------------------------------------
-
-
-def _box(text, top, bottom):
-    return {"text": text, "bbox_2d": [100, top, 800, bottom]}
-
-
-def test_located_merges_a_text_over_the_frames():
-    title = [_box("POV: cat", top, top + 60) for top in (240, 250, 270)]
-    b = located([(1.5, [title[0], _box("hello", 640, 700)]), (4.5, [title[1]]), (7.5, [title[2], _box(" ", 1, 2)])])
-    assert b["region"] == "top" and b["text"] == "POV: cat / hello"
-    assert b["blocks"] == [
-        {
-            "text": "POV: cat",
-            "y": 0.28,
-            "region": "top",
-            "top": 0.25,
-            "bottom": 0.31,
-            "left": 0.1,
-            "right": 0.8,
-            "seen_at": [1.5, 4.5, 7.5],
-        },
-        {
-            "text": "hello",
-            "y": 0.67,
-            "region": "bottom",
-            "top": 0.64,
-            "bottom": 0.7,
-            "left": 0.1,
-            "right": 0.8,
-            "seen_at": [1.5],
-        },
-    ]
-    assert located([(1.5, [])])["present"] is False
+# --- where the subject is (text in the picture: lss.ocr) ------------------------------------------------------
 
 
 @needs_ffmpeg
-def test_scene_locates_text_frame_by_frame(tmp_path):
+def test_scene_locates_the_subject_frame_by_frame(tmp_path):
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
     cat = [[300, 400, 700, 900]]
-    boxes = [{"blocks": [_box("POV: cat", 250, 310)], "subjects": cat}] * 2 + [{"blocks": [], "subjects": []}] * 2
-    with fake_slots(vision=[_reply(4), *boxes]) as (slots, fake):
+    with fake_slots(vision=[_reply(4), *[{"subjects": cat}] * 2, *[{"subjects": []}] * 2]) as (slots, fake):
         r = describe_scene(job, slots)
-    (b,) = r["burned_in_text"]["blocks"]
-    assert (b["top"], b["bottom"], b["seen_at"]) == (0.25, 0.31, [1.125, 3.375])  # not the 0.75 of the first reply
     assert [c["step"] for c in r["timings"]["llm"]] == ["scene"] and r["warnings"] == []
-    assert [c["step"] for c in r["timings"]["locate"]["llm"]] == ["locate_text"] * 4
+    assert [c["step"] for c in r["timings"]["locate"]["llm"]] == ["locate_subject"] * 4
     assert r["subjects"] == [
-        {"t": t, "left": 0.3, "top": 0.4, "right": 0.7, "bottom": 0.9}
-        for t in r["burned_in_text"]["blocks"][0]["seen_at"]
+        {"t": f["t"], "left": 0.3, "top": 0.4, "right": 0.7, "bottom": 0.9} for f in r["frames"][:2]
     ]
-    images = [
-        sum(p["type"] == "image_url" for p in c["messages"][-1]["content"]) for c in fake.calls("/v1/chat/completions")
-    ]
-    assert images == [4, 1, 1, 1, 1]
+    assert r["burned_in_text"]["blocks"] == [{"text": "POV: cat", "y": 0.75, "region": "bottom"}]  # only described
+    calls = fake.calls("/v1/chat/completions")
+    assert [sum(p["type"] == "image_url" for p in c["messages"][-1]["content"]) for c in calls] == [4, 1, 1, 1, 1]
+    assert "bbox_2d" in str(calls[1]["messages"][-1]) and "caption" not in str(calls[1]["messages"][-1])
 
 
 @needs_ffmpeg
-def test_scene_keeps_the_estimate_when_text_cannot_be_located(tmp_path):
+def test_scene_without_a_subject_still_works(tmp_path):
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
     with fake_slots(vision=[_reply(4), "{oops", "{oops"]) as (slots, _):
         r = describe_scene(job, slots)
-    assert r["burned_in_text"]["blocks"] == [{"text": "POV: cat", "y": 0.75, "region": "bottom"}]
-    assert "estimates" in r["warnings"][0]
+    assert r["subjects"] == [] and "subject not located" in r["warnings"][0]
 
 
 @needs_ffmpeg
-def test_scene_without_burned_in_text_asks_only_for_the_subject(tmp_path, monkeypatch):
+def test_subject_on_a_few_frames_only_and_once(tmp_path, monkeypatch):
     monkeypatch.setattr("lss.brain.scene.MAX_SUBJECT_FRAMES", 2)
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
-    found = [{"blocks": [_box("noise", 1, 2)], "subjects": [[100, 200, 300, 400], [500, 100, 600, 300]]}] * 2
+    found = [{"subjects": [[100, 200, 300, 400], [500, 100, 600, 300]]}] * 2
     with fake_slots(vision=[_reply(4, overlay_text=[]), *found]) as (slots, fake):
-        r = describe_scene(job, slots)
+        rough = describe_scene(job, slots, locate=False)
+        assert "subjects" not in rough
+        r = locate_subjects(job, slots)
         assert locate_burned_in(job, slots) == r  # nothing left to ask
     assert len(fake.calls("/v1/chat/completions")) == 3
-    assert r["burned_in_text"]["present"] is False  # text found on the way is not used
     first, last = r["frames"][0]["t"], r["frames"][-1]["t"]
     box = {"left": 0.1, "top": 0.1, "right": 0.6, "bottom": 0.4}
     assert r["subjects"] == [{"t": first, **box}, {"t": last, **box}]
@@ -300,20 +262,6 @@ def test_scene_without_burned_in_text_asks_only_for_the_subject(tmp_path, monkey
 
 def test_subject_boxes_skip_broken_ones():
     assert subject_boxes([(1.0, [[5, 5, 5, 9]]), (2.0, [])]) == []
-
-
-@needs_ffmpeg
-def test_text_can_be_located_later(tmp_path):
-    job = make_job(tmp_path, transcript([]))
-    _video(job / "reframe/clip.mp4")
-    found = [{"blocks": [_box("POV: cat", 250, 310)], "subjects": []}] * 4
-    with fake_slots(vision=[_reply(4), *found]) as (slots, fake):
-        rough = describe_scene(job, slots, locate=False)
-        assert rough["burned_in_text"]["blocks"] == [{"text": "POV: cat", "y": 0.75, "region": "bottom"}]
-        exact = locate_burned_in(job, slots)
-        assert exact["burned_in_text"]["blocks"][0]["top"] == 0.25 and exact["frames"] == rough["frames"]
-        assert locate_burned_in(job, slots) == exact  # a second run has nothing left to do
-        assert len(fake.calls("/v1/chat/completions")) == 5
 
 
 # --- script v4: few comments -> look at the video more often -------------------------------------------------------

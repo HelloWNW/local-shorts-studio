@@ -69,6 +69,8 @@ def _num(value) -> float | None:
 
 def _plan(request: dict) -> list[str]:
     off = () if (request.get("narration") or {}).get("scene_description", True) else ("scene", "locate")
+    if not (request.get("captions") or {}).get("enabled", True):
+        off = (*off, "ocr")
     return [s for s in ORDER if s not in off]
 
 

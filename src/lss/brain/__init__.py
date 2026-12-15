@@ -14,7 +14,7 @@ from lss.brain.lang import narration_captions
 from lss.brain.layers import one_layer
 from lss.brain.llm import BrainError, open_slots
 from lss.brain.propose import propose_class
-from lss.brain.scene import describe_scene, locate_burned_in
+from lss.brain.scene import describe_scene, locate_burned_in, locate_subjects
 from lss.brain.script import shorten, write_script
 
 __all__ = [
@@ -23,6 +23,7 @@ __all__ = [
     "classify_video",
     "describe_scene",
     "locate_burned_in",
+    "locate_subjects",
     "narration_captions",
     "one_layer",
     "open_slots",

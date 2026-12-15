@@ -28,7 +28,7 @@ STAGE_TASK = {
 
 def stage_lanes(cfg: Config | None) -> dict[str, str]:
     """The GPU or queue a stage will run on, before it has run."""
-    out = {"fetch": "net", "render": "render"}
+    out = {"fetch": "net", "render": "render", "ocr": "ocr"}
     if cfg:
         out |= {stage: getattr(cfg.placement, task)[0] for stage, task in STAGE_TASK.items()}
     return out

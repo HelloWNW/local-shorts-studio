@@ -196,42 +196,50 @@ COVER_BLUR = (
     "scale={w}:{h}:flags=bicubic"
 )
 COVER_DARKEN = "eq=brightness=-0.12:saturation=0.75"
-COVER_RADIUS, COVER_FEATHER = 22, 3  # px: rounded corners, soft edge
-MIN_COVER_PX = 48  # smaller is no text line (and too small to blur at 1/8 size)
+MASK_SCALE = 4  # the mask of the boxes is drawn at 1/4 size; blurring it there gives soft, rounded edges
+MASK_BLUR = "boxblur=2:2"
+MIN_COVER_PX = 48  # smaller is no text line
 
 
-def mask_luma(width: int, height: int, radius: int, feather: int = COVER_FEATHER) -> str:
-    """geq expression: 255 inside a rounded rectangle, 0 outside, with a soft edge of `feather` px."""
-    r = max(1, min(radius, width // 2 - 1, height // 2 - 1))
-    cx, cy = f"clip(X,{r},{width - 1 - r})", f"clip(Y,{r},{height - 1 - r})"
-    return f"255*clip(({r}-hypot(X-{cx},Y-{cy}))/{max(1, feather)}+1,0,1)"
+def _even(x: float) -> int:
+    return round(x / 2) * 2
 
 
 def cover_graph(covers: Sequence[Cover], layout: Layout, src: str, dst: str) -> list[str]:
-    """Graph parts from [src] (the video area, WIDTH x layout.video_height) to [dst]: each cover is a blurred,
-    darkened, rounded box over burned-in text while it is on screen (lss.subs.burned.cover_boxes). The mask is drawn
-    once and looped, so a box costs a crop, a blur and an overlay of its own size per frame. Empty without covers."""
+    """Graph parts from [src] (the video area, WIDTH x layout.video_height) to [dst]: a blurred, darkened copy of the
+    picture shows through a mask with a white box for each cover while it is on screen (lss.subs.burned.covers).
+    All of it is done in the smallest stretch that holds every box, so the cost per frame is one blur and one
+    overlay of that size however many boxes there are. Empty without covers."""
     boxes = []
     for c in covers:
-        x0, x1 = round(c.left * WIDTH / 2) * 2, round(c.right * WIDTH / 2) * 2
-        y0, y1 = (round((layout.y(f) - layout.top) / 2) * 2 for f in (c.top, c.bottom))
+        x0, x1 = _even(c.left * WIDTH), _even(c.right * WIDTH)
+        y0, y1 = (_even(layout.y(f) - layout.top) for f in (c.top, c.bottom))
         y0, y1 = max(0, y0), min(layout.video_height, y1)
         if x1 - x0 >= MIN_COVER_PX and y1 - y0 >= MIN_COVER_PX:
-            boxes.append((x0, y0, x1 - x0, y1 - y0, c.start, c.end))
+            boxes.append((x0, y0, x1, y1, c.start, c.end))
     if not boxes:
         return []
-    n = len(boxes)
-    parts = [f"[{src}]split={n + 1}[cv0]" + "".join(f"[cs{k}]" for k in range(1, n + 1))]
-    for k, (x, y, w, h, start, end) in enumerate(boxes, 1):
+    step = 2 * MASK_SCALE  # the stretch's edges fall on mask pixels, and stay even
+    left = max(0, min(b[0] for b in boxes) // step * step)
+    top = max(0, min(b[1] for b in boxes) // step * step)
+    right = min(WIDTH, -(-max(b[2] for b in boxes) // step) * step)
+    bottom = min(layout.video_height, -(-max(b[3] for b in boxes) // step) * step)
+    w, h = right - left, bottom - top
+    draws = []
+    for x0, y0, x1, y1, start, end in boxes:
         on = f"gte(t,{start:.3f})" if end == float("inf") else f"between(t,{start:.3f},{end:.3f})"
-        parts += [
-            f"[cs{k}]crop={w}:{h}:{x}:{y},{COVER_BLUR.format(w=w, h=h)},{COVER_DARKEN},format=yuva420p[cb{k}]",
-            f"color=c=black:s={w}x{h}:d=1,format=gray,geq=lum='{mask_luma(w, h, COVER_RADIUS)}',"
-            f"trim=end_frame=1,loop=loop=-1:size=1[cm{k}]",
-            f"[cb{k}][cm{k}]alphamerge[ca{k}]",
-            f"[cv{k - 1}][ca{k}]overlay={x}:{y}:enable='{on}':shortest=1[{dst if k == n else f'cv{k}'}]",
-        ]
-    return parts
+        x, y = (x0 - left) // MASK_SCALE, (y0 - top) // MASK_SCALE
+        bw, bh = (x1 - x0) // MASK_SCALE, (y1 - y0) // MASK_SCALE
+        draws.append(f"drawbox=x={x}:y={y}:w={bw}:h={bh}:color=white:t=fill:enable='{on}'")
+    return [
+        f"[{src}]split=3[cv][cb][cm]",
+        f"[cb]crop={w}:{h}:{left}:{top},{COVER_BLUR.format(w=w, h=h)},{COVER_DARKEN},format=yuva420p[cbl]",
+        f"[cm]crop={w}:{h}:{left}:{top},scale={w // MASK_SCALE}:{h // MASK_SCALE}:flags=neighbor,format=gray,"
+        f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill,{','.join(draws)},{MASK_BLUR},"
+        f"scale={w}:{h}:flags=bilinear[cmk]",
+        "[cbl][cmk]alphamerge[ca]",
+        f"[cv][ca]overlay={left}:{top}:shortest=1[{dst}]",
+    ]
 
 
 def video_filter(

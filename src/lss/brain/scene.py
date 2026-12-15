@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import re
-import statistics
 import subprocess
 import time
 from collections.abc import Sequence
@@ -174,53 +173,24 @@ def burned_in(overlay: list[dict]) -> dict:
 
 
 BOX = {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 1000}, "minItems": 4, "maxItems": 4}
-LOCATE = """Find every caption or title that an editor put on top of this video frame.
-NOT text that is part of the scene (signs, labels, phone cases, clothes).
-For each text block return text (exactly as written) and bbox_2d [x1, y1, x2, y2] in 0-1000 coordinates of the image.
-Empty list if there is none.
-Also return subjects: the bbox_2d of the main subject the video is about (the animal, person or thing the viewer
-watches; its face or body, not the whole background), at most 2, in the same coordinates.
-Empty list if there is none."""
-MAX_SUBJECT_FRAMES = 6  # frames asked for the subject alone, when the video has no burned-in text
+# Text in the picture is found by OCR (lss.ocr): the model's text boxes were up to 0.2 of the height off, and a few
+# sampled frames could not say when a text came and went. The model only says roughly where the subject is.
+LOCATE = """Return subjects: the bbox_2d [x1, y1, x2, y2] in 0-1000 coordinates of the image of the main subject the
+video is about (the animal, person or thing the viewer watches; its face or body, not the whole background), at most
+2. Empty list if there is none."""
+MAX_SUBJECT_FRAMES = 6  # frames asked about the subject
 
 
-def locate_text(slots: SlotManager, image: bytes) -> Reply:
-    """Boxes of the burned-in text and of the main subject in one frame. Asked frame by frame: with several frames in
-    one request the model puts text up to 0.2 of the height off and copies the boxes of one frame to the next."""
+def locate_subject(slots: SlotManager, image: bytes) -> Reply:
+    """Boxes of the main subject in one frame. Asked frame by frame: with several frames in one request the model
+    copies the boxes of one frame to the next."""
 
     def check(data: dict) -> list[str]:
-        boxes = [b["bbox_2d"] for b in data["blocks"]] + list(data["subjects"])
-        return [f"bbox_2d needs x1 < x2 and y1 < y2, got {b}" for b in boxes if b[1] >= b[3] or b[0] >= b[2]]
+        return [f"bbox_2d needs x1 < x2 and y1 < y2, got {b}" for b in data["subjects"] if b[1] >= b[3] or b[0] >= b[2]]
 
     messages = [{"role": "system", "content": SYSTEM}, user_message(LOCATE, [image])]
-    schema = obj(blocks=arr(obj(text=STR, bbox_2d=BOX), max_items=6), subjects=arr(BOX, max_items=2))
-    return ask(slots, "vlm", messages, schema, step="locate_text", check=check, max_tokens=500, temperature=0.0)
-
-
-def located(frames: list[tuple[float, list[dict]]]) -> dict:
-    """`burned_in_text` of scene.json from the boxes found in each frame, given as (clip time, blocks)."""
-    seen: dict[str, dict] = {}
-    for t, blocks in frames:
-        for b in blocks:
-            text = clean(b["text"], 200)
-            if text:
-                x = seen.setdefault(
-                    text.casefold(), {"text": text, "lefts": [], "tops": [], "rights": [], "bottoms": [], "seen_at": []}
-                )
-                for key, edge in zip(("lefts", "tops", "rights", "bottoms"), b["bbox_2d"], strict=True):
-                    x[key].append(edge / 1000)
-                if t not in x["seen_at"]:
-                    x["seen_at"].append(t)
-    overlay, spans = [], []
-    for x in seen.values():
-        top, bottom = statistics.median(x["tops"]), statistics.median(x["bottoms"])
-        overlay.append({"text": x["text"], "y": 500 * (top + bottom), "frames": len(x["seen_at"])})
-        left, right = statistics.median(x["lefts"]), statistics.median(x["rights"])
-        edges = {"top": top, "bottom": bottom, "left": left, "right": right}
-        spans.append({**{k: round(v, 3) for k, v in edges.items()}, "seen_at": x["seen_at"]})
-    info = burned_in(overlay)
-    info["blocks"] = [b | s for b, s in zip(info["blocks"], spans, strict=True)]
-    return info
+    schema = obj(subjects=arr(BOX, max_items=2))
+    return ask(slots, "vlm", messages, schema, step="locate_subject", check=check, max_tokens=200, temperature=0.0)
 
 
 def subject_boxes(frames: list[tuple[float, list[list[int]]]]) -> list[dict]:
@@ -242,44 +212,38 @@ def _spread(frames: list[dict], n: int) -> list[dict]:
     return [frames[round(i * (len(frames) - 1) / (n - 1))] for i in range(n)]
 
 
-def locate_burned_in(job_dir: Path, slots: SlotManager) -> dict:
-    """Second half of the scene stage: replace the rough text positions in scene.json by exact ones (`located`), and
-    find where the main subject is (`subjects`, so that our captions keep off it). Only subtitles need them, so this
-    can run while the script is written. Without burned-in text it asks about the subject on a few frames only."""
+def locate_subjects(job_dir: Path, slots: SlotManager) -> dict:
+    """Second half of the scene stage: where the main subject is (scene.json `subjects`), so that our captions keep
+    off it. Only the captions need it, so this can run while the script is written."""
     t0 = time.monotonic()
     out = Path(job_dir) / "scene"
     scene = read_json(out / "scene.json")
     if scene is None:
         raise BrainError("scene/scene.json missing: describe the scene first")
-    burned = scene["burned_in_text"]
-    need_text = bool(burned["present"]) and "top" not in burned["blocks"][0]
-    if not need_text and "subjects" in scene:
+    if "subjects" in scene:
         return scene
-    calls, boxes, subjects = [], [], []
+    calls, subjects = [], []
     try:
-        for frame in scene["frames"] if need_text else _spread(scene["frames"], MAX_SUBJECT_FRAMES):
-            found = locate_text(slots, (Path(job_dir) / frame["path"]).read_bytes())
+        for frame in _spread(scene["frames"], MAX_SUBJECT_FRAMES):
+            found = locate_subject(slots, (Path(job_dir) / frame["path"]).read_bytes())
             calls += found.calls
-            boxes.append((frame["t"], found.data["blocks"]))
             subjects.append((frame["t"], found.data["subjects"]))
-    except BrainError as e:  # the rough positions still help
-        what = "burned-in text positions are estimates" if need_text else "subject not located"
-        scene["warnings"] = [*scene["warnings"], f"{what}: {e}"]
-    else:
-        if need_text:
-            exact = located(boxes)
-            scene["burned_in_text"] = exact if exact["present"] else burned
+    except BrainError as e:  # captions are placed without it
+        scene["warnings"] = [*scene["warnings"], f"subject not located: {e}"]
     scene["subjects"] = subject_boxes(subjects)
     scene["timings"]["locate"] = timings(t0, calls)
     write_json(out / "scene.json", scene)
     return scene
 
 
+locate_burned_in = locate_subjects  # the name describe_scene and the orchestrator know
+
+
 def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) -> dict:
     """Write scene/scene.json (and the frames next to it) from reframe/clip.mp4, or from the source video and the
     chosen segment if the clip doesn't exist yet. Frame times are clip times.
 
-    `locate=False` leaves the exact text positions to a later `locate_burned_in`."""
+    `locate=False` leaves the subject's place to a later `locate_subjects`."""
     t0 = time.monotonic()
     job_dir = Path(job_dir)
     clip = job_dir / "reframe" / "clip.mp4"
@@ -331,4 +295,4 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
         "timings": timings(t0, reply.calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
     }
     write_json(out / "scene.json", result)
-    return locate_burned_in(job_dir, slots) if locate else result
+    return locate_subjects(job_dir, slots) if locate else result

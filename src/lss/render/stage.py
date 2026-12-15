@@ -18,7 +18,8 @@ from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import burned_in_zones, cover_boxes, split_repeated, subject_zones
+from lss.subs.burned import covers as cover_boxes
+from lss.subs.burned import replacements, split_repeated, subject_zones, zones
 from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
 from lss.subs.stage import SubsError, read_json, write_atomic
 
@@ -221,9 +222,11 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one.
     dialogue = script.get("dialogue") or []
-    shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], scene)
+    # Overlay text found by OCR (subs stage): replaced by our translation in place, or kept. None: an older job.
+    burned = subs.get("burned_in") if options.get("enabled", True) else []
+    shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], burned)
     speech = split_texts(shown, caption_lang, total) if dialogue else shown
-    covers = cover_boxes(scene, caption_lang)
+    covers = cover_boxes(burned)
     ass = build_ass(
         speech if options.get("enabled", True) else [],
         lang,
@@ -231,7 +234,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         style=options.get("style") or subs.get("style", "standard"),
         position=options.get("position") or subs.get("position", "auto"),
         layout=layout,
-        zones=burned_in_zones(scene, layout),
+        zones=zones(burned, scene, layout),
         captions=split_texts(script.get("captions") or [], caption_lang, total),
         title=title,
         credit=uploader,
@@ -243,6 +246,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         title_fx=look.title,
         subjects=subject_zones(scene, layout),
         covers=[c.zone(layout) for c in covers],
+        replaced=replacements(burned),
     )
 
     out = job_dir / "out"
@@ -351,6 +355,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "frame": {"background": frame[0], "corner_radius_pct": frame[1]},
         "effects": plan.record(look),
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
+        "replaced_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "covers": [
             {
                 "start": c.start,

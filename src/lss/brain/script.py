@@ -249,8 +249,19 @@ def write_tokens(clip_sec: float) -> int:
     return min(1800, 800 + round(20 * clip_sec))
 
 
-def _material(scene: dict, speech_lines: list[str], context: str) -> str:
-    """The post (viewer comments first) before what the vision model saw: the comments explain the joke."""
+def _on_screen(job_dir: Path) -> list[str]:
+    """Overlay text found by OCR (subs/cues.json `burned_in`), one line per text with its clip times."""
+    found = (read_json(job_dir / "subs" / "cues.json", {}) or {}).get("burned_in") or []
+    return [
+        f"[{e['start']:.1f}-{e['end']:.1f}] {clean(e['source_text'], 200)}"
+        + (f" (shown to the viewer as: {clean(e['text'], 200)})" if e.get("text") else "")
+        for e in found
+    ]
+
+
+def _material(scene: dict, speech_lines: list[str], context: str, on_screen: list[str] | None = None) -> str:
+    """The post (viewer comments first) before what the vision model saw: the comments explain the joke.
+    `on_screen`: the text the creator put on the video as OCR read it, with times (else the vision model's)."""
     frames = "\n".join(
         f"[{f['t']:.1f} s] {f.get('description') or ''}" + (f" Then: {f['then']}" if f.get("then") else "")
         for f in scene.get("frames") or []
@@ -258,7 +269,9 @@ def _material(scene: dict, speech_lines: list[str], context: str) -> str:
     burned = scene.get("burned_in_text") or {}
     parts = [f"<post>\n{context}\n</post>", f"<seen_in_the_video>\n{frames}"]
     parts += [f"{k}: {scene[k]}" for k in ("setting", "people", "action") if scene.get(k)]
-    if burned.get("present"):
+    if on_screen:
+        parts.append("text the creator put on the video:\n" + "\n".join(on_screen))
+    elif burned.get("present"):
         parts.append(f"text the creator put on the video: {burned.get('text')}")
     parts.append("</seen_in_the_video>")
     speech = "\n".join(speech_lines) or "(nobody speaks)"
@@ -1029,7 +1042,9 @@ def write_script(
     clip = end - start
     speech = speech_in_clip(t, start, end)
     comments = top_comments(job_dir, limit=SCRIPT_COMMENTS)
-    material = _material(scene, _speech_lines(job_dir, t, start, end), context_text(load_meta(job_dir), comments))
+    material = _material(
+        scene, _speech_lines(job_dir, t, start, end), context_text(load_meta(job_dir), comments), _on_screen(job_dir)
+    )
 
     edit = job_edit(job_dir)
     prompts = edit.prompts

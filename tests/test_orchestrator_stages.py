@@ -132,6 +132,7 @@ class FakeLibs(Libraries):
             highlight_request=lambda **kw: kw,
             scene=lambda job, slots, locate: {"model": "vision-model"},
             locate=lambda job, slots: {},
+            ocr=lambda job: {"blocks": [{"kind": "subtitle"}, {"kind": "scene"}], "timings": {"total_sec": 1.0}},
             script=script,
             shorten=shorten,
             captions=lambda lines, lang, durations: [],
@@ -344,7 +345,38 @@ def test_a_stage_that_needs_no_model_does_not_queue_for_one(tmp_path):
     assert not needs_model("subs", {**speech, "language": None, "speechless": True})
     assert not needs_model("fit", lines=[{"start": 0, "end": 3, "duration": 2.5}])
     assert needs_model("fit", lines=[{"start": 0, "end": 3, "duration": 3.5}])
-    assert needs_model("tts") and needs_model("scene")
+    assert needs_model("tts") and needs_model("scene") and needs_model("locate")
+    # Burned-in text the viewer cannot read is translated too, also when nothing is said in another language.
+    block = {
+        "kind": "subtitle",
+        "text": "hello there",
+        "script": "Latn",
+        "start": 0,
+        "end": 1,
+        "box": [0.2, 0.7, 0.8, 0.75],
+    }
+    write_json(tmp_path / "ocr" / "ocr.json", {"blocks": [block]})
+    assert not needs_model("subs", speech)
+    ctx.request = JobRequest(target_lang="ja")
+    assert needs_model("subs", {**speech, "language": "ja"})
+    write_json(tmp_path / "ocr" / "ocr.json", {"blocks": [{**block, "text": "こんにちは", "script": "Jpan"}]})
+    assert not needs_model("subs", {**speech, "language": "ja"})
+
+
+def test_ocr_stage_reports_what_it_found_and_never_fails_the_job(tmp_path):
+    libs = FakeLibs()
+    stages = PipelineStages(None, urls={}, libs=libs)
+    ctx = JobContext("j1", tmp_path, JobRequest(target_lang="ja"))
+    assert stages.run("ocr", ctx) == {"blocks": 1, "timings": {"total_sec": 1.0}}
+    assert stages.lane("ocr", ctx) == ("ocr", "ocr")  # a lane of its own: CPU, one at a time
+
+    def broken(job):
+        write_json(job / "ocr" / "ocr.json", {"blocks": "half written"})
+        raise RuntimeError("model file missing")
+
+    libs.ocr = broken
+    out = stages.run("ocr", ctx)
+    assert "burned-in text stays" in out["warnings"][0] and not (tmp_path / "ocr" / "ocr.json").exists()
 
 
 def test_admission_needs_a_vision_slot_unless_neither_class_nor_scene_do():
