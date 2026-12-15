@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from lss.classes import ClassStore, job_edit
-from lss.classes.model import SNAPSHOT
+from lss.classes.model import BUILTIN, SNAPSHOT
 from lss.config import Config, Narration, RenderSettings, TtsSettings
 from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, StageError
 from lss.orchestrator.fit import fit_lines, retime_captions, too_long
@@ -44,6 +44,20 @@ def service_urls(env: Mapping[str, str] | None = None) -> dict[str, str]:
     }
 
 
+def sound_categories() -> dict[str, list[tuple[str, str]]] | None:
+    """(id, description) of the sound categories that have clips, from the sound library; None without it."""
+    try:
+        from lss.sounds.library import SoundLibrary  # type: ignore[import-not-found]
+
+        library = SoundLibrary()
+        return {
+            kind: [(c["id"], c["description"]) for c in library.categories(kind) if c.get("clips")]
+            for kind in ("sfx", "bgm")
+        }
+    except Exception:  # noqa: BLE001  not installed or unreadable: the built-in categories
+        return None
+
+
 @dataclass
 class Libraries:
     """The in-process stages, replaceable in tests. Defaults import the real packages on first use."""
@@ -61,6 +75,7 @@ class Libraries:
     tts_client: Callable[..., Any] | None = None
     tts_settings: Callable[..., Any] | None = None
     narrate: Callable[..., dict] | None = None
+    propose: Callable[..., dict] | None = None
 
     _SOURCES = {
         "open_slots": ("lss.brain", "open_slots"),
@@ -76,6 +91,7 @@ class Libraries:
         "tts_client": ("lss.tts", "TtsClient"),
         "tts_settings": ("lss.config", "TtsSettings"),
         "narrate": ("lss.tts", "narrate"),
+        "propose": ("lss.brain", "propose_class"),
     }
 
     def use(self, name: str) -> Callable[..., Any]:
@@ -229,6 +245,12 @@ class PipelineStages:
                 client.wait_unloaded(model)
         except (SlotError, KeyError):
             pass  # no such slot running: nothing to free. If VRAM is short the service falls back or reports it.
+
+    # ---------- after a job ----------
+    def propose_class(self, job_dir: Path) -> dict:
+        """The body of a new class for a held job (not a stage: lss.orchestrator.propose calls it)."""
+        out = self.libs.use("propose")(job_dir, self.slots, self.classes.get(BUILTIN), sounds=sound_categories())
+        return out["body"]
 
     # ---------- libraries ----------
     def _classify(self, ctx: JobContext) -> dict:

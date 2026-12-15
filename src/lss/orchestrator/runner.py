@@ -224,6 +224,7 @@ class JobRunner:
                     review_reason=None,
                     reviewed_at=None,
                     delivered_at=None,
+                    review_error=None,
                     **video,
                     history=[*row["history"], {"status": st.PENDING, "at": round(now, 2)}],
                 )

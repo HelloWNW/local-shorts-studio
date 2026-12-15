@@ -57,6 +57,13 @@ def finished(reviews, job_id="j1", class_id="cats"):
     return d
 
 
+def approve_now(env, job_id="j1"):
+    """Approve and wait for the background copy."""
+    assert env.decide(job_id, "approve")["review"] in ("approving", "approved")
+    assert env.wait()
+    return env._answer(env.store.require(job_id))
+
+
 def code(call, *args):
     with pytest.raises(Exception) as e:
         call(*args)
@@ -66,7 +73,7 @@ def code(call, *args):
 # ---------- decisions ----------
 def test_approve_moves_to_the_library_without_the_source(env):
     d = finished(env)
-    out = env.decide("j1", "approve")
+    out = approve_now(env)
     folder = env.library.root / out["library_path"]
     assert out["review"] == "approved" and folder.parent.name == "cats" and folder.name.endswith("_j1")
     assert {p.name for p in folder.iterdir()} == {"final.mp4", "thumb.jpg", "subtitles.srt", "metadata.json"}
@@ -77,7 +84,7 @@ def test_approve_moves_to_the_library_without_the_source(env):
     assert env.decide("j1", "approve") == out  # repeating it is safe
     result = env.result(env.store.require("j1"))  # still answers, from the library
     assert result["title"] == "T" and result["class_snapshot"]["version"] == 3
-    assert [h["status"] for h in result["history"]] == ["approved"]
+    assert [h["status"] for h in result["history"]] == ["approving", "approved"]
     assert code(env.decide, "j1", "reject", "late") == "already_approved"
 
 
@@ -87,9 +94,13 @@ def test_reject_needs_a_reason_and_keeps_the_files(env):
     out = env.decide("j1", "reject", "wrong cut")
     assert out["review"] == "rejected" and out["review_reason"] == "wrong cut"
     assert (d / "src" / "video.mp4").is_file()
-    assert env.decide("j1", "approve")["review_reason"] is None  # the owner changed their mind
+    assert approve_now(env)["review_reason"] is None  # the owner changed their mind
     history = env.store.require("j1")["history"]
-    assert [(h["status"], h.get("reason")) for h in history] == [("rejected", "wrong cut"), ("approved", None)]
+    assert [(h["status"], h.get("reason")) for h in history] == [
+        ("rejected", "wrong cut"),
+        ("approving", None),
+        ("approved", None),
+    ]
 
 
 def test_only_finished_jobs_can_be_reviewed(env):
@@ -103,15 +114,16 @@ def test_only_finished_jobs_can_be_reviewed(env):
 def test_unmounted_library_deletes_nothing(env):
     d = finished(env)
     env.library.root.rmdir()
-    assert code(env.decide, "j1", "approve") == "library_failed"
-    assert (d / "src" / "video.mp4").is_file() and env.store.require("j1")["review"] == "pending"
+    out = approve_now(env)
+    assert out["review"] == "pending" and "library folder is not available" in out["review_error"]
+    assert (d / "src" / "video.mp4").is_file()
     assert not env.library.root.exists()
 
 
 def test_a_bad_copy_is_not_accepted(env, monkeypatch):
     d = finished(env)
     monkeypatch.setattr("lss.review.library.shutil.copyfile", lambda a, b: b.write_bytes(b"x" * len(VIDEO)))
-    assert code(env.decide, "j1", "approve") == "library_failed"
+    assert "differs" in approve_now(env)["review_error"]
     assert (d / "out" / "final.mp4").is_file() and not list(env.library.root.iterdir())
 
 
@@ -173,8 +185,58 @@ def test_a_rerun_during_the_copy_wins(env, monkeypatch):
         return path
 
     monkeypatch.setattr(env.library, "add", slow_add)
-    assert code(env.decide, "j1", "approve") == "changed"
+    assert code(env.approve, "j1") == "changed"
     assert d.is_dir() and env.library.find("j1") == []
+    env.store.update("j1", status="succeeded", review="pending")  # the same in the background
+    assert env.decide("j1", "approve")["review"] == "approving" and env.wait()
+    row = env.store.require("j1")
+    assert (row["status"], row["review"]) == ("queued", None) and d.is_dir() and env.library.find("j1") == []
+
+
+def test_approve_answers_at_once_and_copies_in_the_background(env, monkeypatch):
+    d, add, go = finished(env), env.library.add, threading.Event()
+
+    def slow_add(*args):
+        assert go.wait(10)
+        return add(*args)
+
+    monkeypatch.setattr(env.library, "add", slow_add)
+    write_json(d / "job.json", {"job_id": "j1"})
+    out = env.decide("j1", "approve")
+    assert out["review"] == "approving" and out["library_path"] is None
+    assert env.decide("j1", "approve")["review"] == "approving"  # repeating it starts nothing new
+    assert code(env.decide, "j1", "reject", "no") == "approving"
+    assert json.loads((d / "job.json").read_text())["review"] == "approving"
+    assert env.page(status="approving")["total"] == 1 and (d / "out" / "final.mp4").is_file()
+    go.set()
+    assert env.wait()
+    row = env.store.require("j1")
+    assert row["review"] == "approved" and row["library_path"] and not d.exists()
+    assert [h["status"] for h in row["history"]] == ["approving", "approved"]
+
+
+def test_a_failed_copy_goes_back_to_pending_and_can_be_approved_again(env, monkeypatch):
+    d, add = finished(env), env.library.add
+    monkeypatch.setattr(env.library, "add", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    write_json(d / "job.json", {"job_id": "j1"})
+    out = approve_now(env)
+    assert out["review"] == "pending" and "could not be written" in out["review_error"]
+    history = env.store.require("j1")["history"]
+    assert [h["status"] for h in history] == ["approving", "pending"] and "could not" in history[-1]["error"]
+    assert json.loads((d / "job.json").read_text())["review"] == "pending"
+    entry = env.page()["classes"][0]["videos"][0]
+    assert entry["review_error"] == out["review_error"] and d.is_dir()
+    monkeypatch.setattr(env.library, "add", add)
+    out = approve_now(env)
+    assert (out["review"], out["review_error"]) == ("approved", None) and not d.exists()
+
+
+def test_a_restart_finishes_an_interrupted_background_copy(env):
+    d = finished(env)
+    env.store.settle_review(env.store.require("j1"), "approving")  # the process died before the copy
+    again = restarted(env)
+    again.recover()
+    assert again.wait() and again.store.require("j1")["review"] == "approved" and not d.exists()
 
 
 @pytest.mark.parametrize("bad", ["../up", "a/b", "Cats", "."])
@@ -302,7 +364,8 @@ def test_media_follows_the_review_and_refuses_everything_else(api, tmp_path):
     ):  # fmt: skip
         assert http(base + path)[0] == 404, path
     status, _, data = http(f"{base}/jobs/j1/review", method="POST", body={"decision": "approve"})
-    assert status == 200 and json.loads(data)["review"] == "approved"
+    assert status == 200 and json.loads(data)["review"] == "approving"
+    assert reviews.wait()
     status, _, data = http(f"{base}/jobs/j1/media/final.mp4")
     moved = json.loads(data)
     assert status == 404 and moved["error"]["code"] == "moved_to_library"

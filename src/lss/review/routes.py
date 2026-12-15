@@ -1,7 +1,8 @@
 """Review routes of the orchestrator's HTTP API (lss-internal only).
 
-GET  /reviews?status=pending|approved|rejected|all&class_id=&limit=&cursor=     newest first, grouped by class
-POST /jobs/<id>/review   {"decision": "approve"|"reject", "reason"}             a rejection needs a reason
+GET  /reviews?status=pending|approving|approved|rejected|all&class_id=&limit=&cursor=   newest first, by class
+POST /jobs/<id>/review   {"decision": "approve"|"reject", "reason"}             a rejection needs a reason; approve
+                         answers at once with "approving", the copy to the library runs in the background
 POST /jobs/<id>/delivery {"sha256"}              the client holds the video; 409 checksum_mismatch if it is another one
 GET  /jobs/<id>/media/<final.mp4|thumb.jpg>      Range and HEAD; once approved: 404 with "library", the new path
 GET  /library/<class>/<folder>/<file>            final.mp4, thumb.jpg, subtitles.srt, metadata.json
@@ -44,7 +45,7 @@ class Delivery(BaseModel):
 
 class Page(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    status: Literal["pending", "approved", "rejected", "all"] = "pending"
+    status: Literal["pending", "approving", "approved", "rejected", "all"] = "pending"
     class_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{1,31}$")
     limit: int = Field(default=20, ge=1, le=MAX_PAGE)
     cursor: str | None = Field(default=None, max_length=100)

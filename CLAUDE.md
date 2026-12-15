@@ -99,14 +99,14 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
   mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), media.py (signed /m/ links), auth.py
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
-  review/                  approve -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,
+  review/                  approve (answers at once, copies in the background) -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,
                            library.py, routes.py (reviews, media with Range, /system), youtube.py (mock); docs/mcp.md
   monitor/                 web page of queue, GPUs and timeline (:8097, /monitor/): jobs.py (job folders),
                            system.py (nvidia-smi, broker), collector.py (shared cached reading), server.py, static/;
                            class editor tab (/monitor/editor): editor.py = checked proxy to the orchestrator
   orchestrator/            store.py (SQLite queue), scheduler.py (lanes, what runs next), share.py (jobs on
                            one source share stages), leases.py (broker), runner.py (retries, cancel, resume), stages.py (the only
-                           module that knows the other packages' APIs), fit.py (TTS fit loop), preview.py (POST /tts/preview), held.py (out_of_class jobs, rerun), result.py, service.py, cli.py
+                           module that knows the other packages' APIs), fit.py (TTS fit loop), preview.py (POST /tts/preview), held.py (out_of_class jobs, rerun), propose.py (auto-proposed classes, sample.jpg), result.py, service.py, cli.py
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)
@@ -118,7 +118,7 @@ third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
 services/render/           render image (ffmpeg, libass, Noto fonts); sfx/ = CC0 sound effects + LICENSES.csv
   classes/                 edit presets: model.py (class file, fallback to cats, job copy), store.py ($LSS_CLASSES_DIR, built-in cats)
-  brain/                   LLM stages: classify.py (frames -> class or "none fits"), highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
+  brain/                   LLM stages: classify.py (frames -> class or "none fits"), propose.py (held video -> proposed class), highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
                            lang.py (per-language rates, limits, caption chunks), llm.py (schema calls, repair round), job.py
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,

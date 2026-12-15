@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 from lss.classes import ClassStore
+from lss.classes.store import UNUSED
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import BAD_INPUT, StageError
 from lss.orchestrator.result import read_json
@@ -35,6 +36,8 @@ def rerun(store: JobStore, jobs_dir: Path, job_id: str, class_id: object = UNCHA
             raise NotPossible("the job was cancelled and its files are deleted: submit the video again")
         if job["review"] == st.APPROVED:
             raise NotPossible("the video was approved and its job folder is gone")
+        if job["review"] == st.APPROVING:
+            raise NotPossible("the video is being copied to the library")
         job_dir = jobs_dir / job_id
         done = []
         for stage, folder in KEPT.items():
@@ -68,6 +71,7 @@ def rerun(store: JobStore, jobs_dir: Path, job_id: str, class_id: object = UNCHA
             review=None,
             review_reason=None,
             reviewed_at=None,
+            review_error=None,
         )
 
 
@@ -117,8 +121,8 @@ def held_jobs(store: JobStore, jobs_dir: Path) -> list[dict]:
 def forced(classes: ClassStore, class_id: str) -> dict:
     """The record of a job whose request names the class. It may be a draft, but not a disabled class."""
     cls = classes.all().get(class_id)
-    if cls is None or cls.status == "disabled":
-        raise StageError("unknown_class", BAD_INPUT, f"class {class_id!r} does not exist or is disabled")
+    if cls is None or cls.status in UNUSED:
+        raise StageError("unknown_class", BAD_INPUT, f"class {class_id!r} does not exist, is disabled or only proposed")
     return {
         "class_id": cls.id,
         "confidence": 1.0,
