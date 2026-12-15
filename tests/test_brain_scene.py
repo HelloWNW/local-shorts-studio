@@ -223,8 +223,26 @@ def test_located_merges_a_text_over_the_frames():
     b = located([(1.5, [title[0], _box("hello", 640, 700)]), (4.5, [title[1]]), (7.5, [title[2], _box(" ", 1, 2)])])
     assert b["region"] == "top" and b["text"] == "POV: cat / hello"
     assert b["blocks"] == [
-        {"text": "POV: cat", "y": 0.28, "region": "top", "top": 0.25, "bottom": 0.31, "seen_at": [1.5, 4.5, 7.5]},
-        {"text": "hello", "y": 0.67, "region": "bottom", "top": 0.64, "bottom": 0.7, "seen_at": [1.5]},
+        {
+            "text": "POV: cat",
+            "y": 0.28,
+            "region": "top",
+            "top": 0.25,
+            "bottom": 0.31,
+            "left": 0.1,
+            "right": 0.8,
+            "seen_at": [1.5, 4.5, 7.5],
+        },
+        {
+            "text": "hello",
+            "y": 0.67,
+            "region": "bottom",
+            "top": 0.64,
+            "bottom": 0.7,
+            "left": 0.1,
+            "right": 0.8,
+            "seen_at": [1.5],
+        },
     ]
     assert located([(1.5, [])])["present"] is False
 

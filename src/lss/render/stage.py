@@ -18,7 +18,7 @@ from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import burned_in_zones, cover_zones, split_repeated, subject_zones
+from lss.subs.burned import burned_in_zones, cover_boxes, split_repeated, subject_zones
 from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
 from lss.subs.stage import SubsError, read_json, write_atomic
 
@@ -223,6 +223,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     dialogue = script.get("dialogue") or []
     shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], scene)
     speech = split_texts(shown, caption_lang, total) if dialogue else shown
+    covers = cover_boxes(scene, caption_lang)
     ass = build_ass(
         speech if options.get("enabled", True) else [],
         lang,
@@ -241,7 +242,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         keyword_fx=look.keywords,
         title_fx=look.title,
         subjects=subject_zones(scene, layout),
-        cover=cover_zones(scene, layout),
+        covers=[c.zone(layout) for c in covers],
     )
 
     out = job_dir / "out"
@@ -280,6 +281,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         moves = {
             "picture": fx.picture_filters(plan, look, ff.WIDTH, layout.video_height),
             "freeze": fx.freeze_graph(plan.freezes, media.fps, "fps", "frozen"),
+            "covers": covers,
         }
 
         def encode(video: enc.Encoder) -> str:
@@ -349,6 +351,14 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "frame": {"background": frame[0], "corner_radius_pct": frame[1]},
         "effects": plan.record(look),
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
+        "covers": [
+            {
+                "start": c.start,
+                "end": c.end if c.end < float("inf") else None,
+                "box": [c.left, c.top, c.right, c.bottom],
+            }
+            for c in covers
+        ],
         "warnings": warnings,
         "timings": timings,
     }

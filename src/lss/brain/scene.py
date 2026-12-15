@@ -186,16 +186,20 @@ def located(frames: list[tuple[float, list[dict]]]) -> dict:
         for b in blocks:
             text = clean(b["text"], 200)
             if text:
-                x = seen.setdefault(text.casefold(), {"text": text, "tops": [], "bottoms": [], "seen_at": []})
-                x["tops"].append(b["bbox_2d"][1] / 1000)
-                x["bottoms"].append(b["bbox_2d"][3] / 1000)
+                x = seen.setdefault(
+                    text.casefold(), {"text": text, "lefts": [], "tops": [], "rights": [], "bottoms": [], "seen_at": []}
+                )
+                for key, edge in zip(("lefts", "tops", "rights", "bottoms"), b["bbox_2d"], strict=True):
+                    x[key].append(edge / 1000)
                 if t not in x["seen_at"]:
                     x["seen_at"].append(t)
     overlay, spans = [], []
     for x in seen.values():
         top, bottom = statistics.median(x["tops"]), statistics.median(x["bottoms"])
         overlay.append({"text": x["text"], "y": 500 * (top + bottom), "frames": len(x["seen_at"])})
-        spans.append({"top": round(top, 3), "bottom": round(bottom, 3), "seen_at": x["seen_at"]})
+        left, right = statistics.median(x["lefts"]), statistics.median(x["rights"])
+        edges = {"top": top, "bottom": bottom, "left": left, "right": right}
+        spans.append({**{k: round(v, 3) for k, v in edges.items()}, "seen_at": x["seen_at"]})
     info = burned_in(overlay)
     info["blocks"] = [b | s for b, s in zip(info["blocks"], spans, strict=True)]
     return info

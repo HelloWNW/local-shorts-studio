@@ -13,7 +13,7 @@ from lss.render import effects as fx
 from lss.render import ffmpeg as ff
 from lss.subs import animate
 from lss.subs.ass import Box, Layout, build_ass, choose_y
-from lss.subs.burned import burned_in_zones, cover_zones, subject_zones
+from lss.subs.burned import Cover, burned_in_zones, cover_boxes, subject_zones
 
 BANDS = Layout(top=250, bottom=90)
 ALL = Effects.model_validate(
@@ -307,23 +307,67 @@ def test_captions_keep_off_the_subject():
     assert choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout()) == 1330  # no subject: as before
 
 
-def test_dialogue_covers_burned_in_subtitles_with_a_band():
-    assert cover_zones(SCENE, BANDS)
-    assert not cover_zones({"burned_in_text": {"present": True, "region": "bottom", "blocks": [{"y": 0.8}]}}, BANDS)
+def test_burned_in_text_in_another_language_gets_a_blurred_box():
+    (box,) = cover_boxes(SCENE, "ja")
+    assert (box.start, box.end) == (0.0, math.inf)  # seen on every sampled frame
+    assert box.top == pytest.approx(0.608) and box.bottom == pytest.approx(0.682)
+    assert (box.left, box.right) == pytest.approx((0.015, 0.985))  # no left/right in older scene.json: full line
+    assert cover_boxes(SCENE, "en") == []  # the viewer reads it: it stays (our copy of it is dropped)
+    rough = {"burned_in_text": {"present": True, "region": "bottom", "blocks": [{"text": "x y", "y": 0.8}]}}
+    assert cover_boxes(rough, "ja") == []  # only an estimate: far too tall to hide
+
+
+def test_each_block_gets_its_own_box_and_time():
+    scene = {
+        "frames": [{"t": 1.0}, {"t": 3.0}, {"t": 6.0}, {"t": 9.0}],
+        "burned_in_text": {"present": True, "region": "middle", "blocks": [
+            {"text": "POV: you forget", "top": 0.457, "bottom": 0.587, "left": 0.2, "right": 0.8, "seen_at": [1.0]},
+            {"text": "POV: you forget!", "top": 0.438, "bottom": 0.548, "left": 0.15, "right": 0.85,
+             "seen_at": [3.0, 6.0]},
+            {"text": "very tall block", "top": 0.1, "bottom": 0.5, "left": 0.1, "right": 0.9, "seen_at": [9.0]},
+        ]},
+    }  # fmt: skip
+    first, second = cover_boxes(scene, "ja")  # the tall one would blur the subject: left alone
+    assert (first.start, first.end, second.start, second.end) == (0.0, 3.0, 1.0, 9.0)
+    assert (first.left, first.right) == pytest.approx((0.175, 0.825))
+
+
+def test_dialogue_sits_on_the_blurred_box():
+    covers = [c.zone(BANDS) for c in cover_boxes(SCENE, "ja")]
     zones = burned_in_zones(SCENE, BANDS)
-    z0, z1 = zones[0][2]
-    ass = build_ass(CUES, "en", 8, layout=BANDS, zones=zones, captions=CAPS, cover=True)
-    band = [r for r in ass.splitlines() if r.endswith(r"{\p0}")]
-    assert len(band) == 1 and band[0].startswith("Dialogue: 0,") and r"\1a&H00&" in band[0]
-    (dialogue,) = [
-        r for r in ass.splitlines() if r.startswith("Dialogue:") and r.split(",")[3] == "Dialogue" and "\\p1" not in r
-    ]
-    assert dialogue.startswith("Dialogue: 1,")
+    z0, z1 = covers[0][2]
+    ass = build_ass(CUES, "en", 8, layout=BANDS, zones=zones, captions=CAPS, covers=covers)
+    assert "\\p1" not in ass  # no drawn band: the render blurs the text instead
+    (dialogue,) = rows(ass, "Dialogue")
     y = int(re.search(r"\\pos\(\d+,(\d+)\)", dialogue)[1])
-    assert z0 <= y <= z1  # on the band, over the burned-in text
+    assert z0 <= y <= z1  # over the burned-in text
     for style in ("Narration", "Reaction"):
         (text,) = rows(ass, style)
         ty = int(re.search(r"\\pos\(\d+,(\d+)\)", text)[1])
-        assert not z0 - 40 < ty < z1 + 40, style  # the rest keeps clear of the band
-    no_dialogue = build_ass([], "en", 8, layout=BANDS, zones=zones, captions=CAPS, cover=True)
-    assert r"{\p0}" not in no_dialogue  # nothing of ours to show there: the burned-in text stays visible
+        assert not z0 - 40 < ty < z1 + 40, style  # the rest keeps clear of the box
+
+
+def test_cover_graph_blurs_a_rounded_box_while_the_text_is_shown():
+    covers = [Cover(0.0, math.inf, 0.1, 0.6, 0.9, 0.7), Cover(2.0, 4.5, 0.2, 0.1, 0.8, 0.15)]
+    parts = ff.cover_graph(covers, BANDS, "area", "covered")
+    assert parts[0] == "[area]split=3[cv0][cs1][cs2]"
+    assert parts[-1].startswith("[cv1][ca2]overlay=") and parts[-1].endswith("[covered]")
+    assert "enable='gte(t,0.000)'" in parts[4] and "enable='between(t,2.000,4.500)'" in parts[-1]
+    x, y = (int(v) for v in re.search(r"overlay=(\d+):(\d+)", parts[4]).groups())
+    assert x == 108 and y == round((BANDS.y(0.6) - BANDS.top) / 2) * 2
+    assert "boxblur" in parts[1] and "eq=brightness=-0.12" in parts[1] and "alphamerge" in parts[3]
+    assert ff.cover_graph([Cover(0, 1, 0.5, 0.5, 0.501, 0.501)], BANDS, "area", "covered") == []  # too small
+    g = ff.video_filter(Fraction(30), 0, "subs.ass", BANDS, covers=covers)
+    assert g.startswith("[0:v:0]fps=30/1,scale=") and "[covered]setsar=1" in g
+    assert ff.video_filter(Fraction(30), 0, "subs.ass", BANDS, covers=[]) == ff.video_filter(
+        Fraction(30), 0, "subs.ass", BANDS
+    )
+
+
+def test_mask_is_round_in_the_corners():
+    expr = ff.mask_luma(100, 40, 10, 2)
+
+    def at(x, y):
+        return eval(expr, {"X": x, "Y": y, "clip": lambda v, a, b: max(a, min(b, v)), "hypot": math.hypot})  # noqa: S307
+
+    assert at(50, 20) == 255 and at(0, 0) == 0 and at(99, 39) == 0 and at(50, 0) == 255

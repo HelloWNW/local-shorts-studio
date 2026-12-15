@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 import unicodedata
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 
+from lss.asr.core import detect_script
 from lss.subs.ass import Layout, TimedZone, Zone
 
 REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
@@ -61,16 +63,49 @@ def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
     return [(t[0], t[1], (layout.y(t[4]), layout.y(t[5]))) for t in tracks]
 
 
-MAX_COVER = 0.2  # of the video height: a burned-in zone taller than this is not covered with a band
+MAX_COVER = 0.2  # of the frame height: a block taller than this is not covered (it would blur the subject)
+COVER_PAD_X, COVER_PAD_Y = 0.025, 0.012  # of the frame: the box reaches this far past the located text
+FULL_WIDTH = (0.04, 0.96)  # older scene.json files have no left and right: cover the text line's usual width
+# Scripts a reader of the output language reads: burned-in text in them stays visible (our copy of it is dropped).
+READS = {"ja": {"Jpan", "Hani", "Hira", "Kana"}, "en": {"Latn"}}
 
 
-def cover_zones(scene: Mapping | None, layout: Layout) -> bool:
-    """Whether our dialogue may cover the burned-in text with a band: only when its place was located exactly (an
-    estimated region is far too tall to hide) and no zone is taller than MAX_COVER of the video."""
-    blocks = _info(scene).get("blocks") or []
-    if not blocks or any(b.get("top") is None or b.get("bottom") is None for b in blocks):
-        return False
-    return all(z[1] - z[0] <= MAX_COVER * layout.video_height for _, _, z in burned_in_zones(scene, layout))
+@dataclass(frozen=True)
+class Cover:
+    """A blurred, darkened box over burned-in text that our captions replace. Times in clip seconds (`end` may be
+    inf: to the end), edges as fractions (0-1) of the clip frame."""
+
+    start: float
+    end: float
+    left: float
+    top: float
+    right: float
+    bottom: float
+
+    def zone(self, layout: Layout) -> TimedZone:
+        """Its canvas y range, for caption placement."""
+        return self.start, self.end, (layout.y(self.top), layout.y(self.bottom))
+
+
+def cover_boxes(scene: Mapping | None, lang: str) -> list[Cover]:
+    """Where burned-in text is hidden (script v3: a flat black band was conspicuous, and English text stayed visible
+    under our Japanese dialogue). One box per located block, for the time it is on screen, matched to the text:
+    only exactly located blocks (an estimated region is far too tall), no block taller than MAX_COVER, and only text
+    the viewer of `lang` would not read (text in that language stays; `split_repeated` drops our copy of it)."""
+    info = _info(scene)
+    frames = [float(f["t"]) for f in (scene or {}).get("frames") or [] if f.get("t") is not None]
+    out = []
+    for b in info.get("blocks") or []:
+        if b.get("top") is None or b.get("bottom") is None:
+            continue
+        top, bottom = float(b["top"]) - COVER_PAD_Y, float(b["bottom"]) + COVER_PAD_Y
+        if bottom - top > MAX_COVER or detect_script(str(b.get("text") or "")) in READS.get(lang, set()):
+            continue
+        left, right = (float(b["left"]), float(b["right"])) if b.get("left") is not None else FULL_WIDTH
+        start, end = _shown(b.get("seen_at") or [], frames)
+        out.append(Cover(start, end, max(0.0, left - COVER_PAD_X), max(0.0, top), min(1.0, right + COVER_PAD_X),
+                         min(1.0, bottom)))  # fmt: skip
+    return out
 
 
 def subject_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
