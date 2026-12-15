@@ -203,6 +203,13 @@ class Client:
             "X-CSRFToken": jar.get("csrftoken", ""),
             "Referer": referer,
             "Origin": "https://www.instagram.com",
+            # Without these the web API answers with the HTML app page instead of JSON (checked 2026-12-15).
+            "X-ASBD-ID": "129477",
+            "X-IG-WWW-Claim": "0",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+            "Accept-Language": "en-US,en;q=0.9",
         }
         self.http = http
         self.limits = limits
