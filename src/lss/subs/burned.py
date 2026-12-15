@@ -64,7 +64,9 @@ def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
 
 
 MAX_COVER = 0.2  # of the frame height: a block taller than this is not covered (it would blur the subject)
-COVER_PAD_X, COVER_PAD_Y = 0.025, 0.012  # of the frame: the box reaches this far past the located text
+# Of the frame: how far the box reaches past the located text. The located boxes tend to sit too low (see BOX_ABOVE),
+# and a sliver of text above the blur reads worse than a slightly taller box.
+COVER_PAD_X, COVER_ABOVE, COVER_BELOW = 0.025, 0.035, 0.02
 FULL_WIDTH = (0.04, 0.96)  # older scene.json files have no left and right: cover the text line's usual width
 # Scripts a reader of the output language reads: burned-in text in them stays visible (our copy of it is dropped).
 READS = {"ja": {"Jpan", "Hani", "Hira", "Kana"}, "en": {"Latn"}}
@@ -98,13 +100,13 @@ def cover_boxes(scene: Mapping | None, lang: str) -> list[Cover]:
     for b in info.get("blocks") or []:
         if b.get("top") is None or b.get("bottom") is None:
             continue
-        top, bottom = float(b["top"]) - COVER_PAD_Y, float(b["bottom"]) + COVER_PAD_Y
+        top, bottom = float(b["top"]) - COVER_ABOVE, float(b["bottom"]) + COVER_BELOW
         if bottom - top > MAX_COVER or detect_script(str(b.get("text") or "")) in READS.get(lang, set()):
             continue
         left, right = (float(b["left"]), float(b["right"])) if b.get("left") is not None else FULL_WIDTH
         start, end = _shown(b.get("seen_at") or [], frames)
-        out.append(Cover(start, end, max(0.0, left - COVER_PAD_X), max(0.0, top), min(1.0, right + COVER_PAD_X),
-                         min(1.0, bottom)))  # fmt: skip
+        edges = (max(0.0, left - COVER_PAD_X), max(0.0, top), min(1.0, right + COVER_PAD_X), min(1.0, bottom))
+        out.append(Cover(start, end, *(round(x, 3) for x in edges)))
     return out
 
 

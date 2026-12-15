@@ -189,9 +189,15 @@ def corner_alpha(width: int, height: int, radius: int) -> str:
     return f"255-255*clip({radius}+1-hypot(X-{cx},Y-{cy}),0,1)"
 
 
-COVER_BLUR = "boxblur=luma_radius='min(h/4,24)':luma_power=3:chroma_radius='min(ch/4,12)':chroma_power=3"
+# Blur a copy at 1/16 size and scale it back: as soft as a big box blur, at a fraction of the cost per frame.
+COVER_BLUR = (
+    "scale=trunc(iw/32)*2:trunc(ih/32)*2:flags=area,"
+    "boxblur=luma_radius='min(3,h/2-1)':luma_power=2:chroma_radius='min(2,ch/2-1)':chroma_power=2,"
+    "scale={w}:{h}:flags=bicubic"
+)
 COVER_DARKEN = "eq=brightness=-0.12:saturation=0.75"
 COVER_RADIUS, COVER_FEATHER = 22, 3  # px: rounded corners, soft edge
+MIN_COVER_PX = 48  # smaller is no text line (and too small to blur at 1/8 size)
 
 
 def mask_luma(width: int, height: int, radius: int, feather: int = COVER_FEATHER) -> str:
@@ -210,7 +216,7 @@ def cover_graph(covers: Sequence[Cover], layout: Layout, src: str, dst: str) -> 
         x0, x1 = round(c.left * WIDTH / 2) * 2, round(c.right * WIDTH / 2) * 2
         y0, y1 = (round((layout.y(f) - layout.top) / 2) * 2 for f in (c.top, c.bottom))
         y0, y1 = max(0, y0), min(layout.video_height, y1)
-        if x1 - x0 >= 8 and y1 - y0 >= 8:
+        if x1 - x0 >= MIN_COVER_PX and y1 - y0 >= MIN_COVER_PX:
             boxes.append((x0, y0, x1 - x0, y1 - y0, c.start, c.end))
     if not boxes:
         return []
@@ -219,7 +225,7 @@ def cover_graph(covers: Sequence[Cover], layout: Layout, src: str, dst: str) -> 
     for k, (x, y, w, h, start, end) in enumerate(boxes, 1):
         on = f"gte(t,{start:.3f})" if end == float("inf") else f"between(t,{start:.3f},{end:.3f})"
         parts += [
-            f"[cs{k}]crop={w}:{h}:{x}:{y},{COVER_BLUR},{COVER_DARKEN},format=yuva420p[cb{k}]",
+            f"[cs{k}]crop={w}:{h}:{x}:{y},{COVER_BLUR.format(w=w, h=h)},{COVER_DARKEN},format=yuva420p[cb{k}]",
             f"color=c=black:s={w}x{h}:d=1,format=gray,geq=lum='{mask_luma(w, h, COVER_RADIUS)}',"
             f"trim=end_frame=1,loop=loop=-1:size=1[cm{k}]",
             f"[cb{k}][cm{k}]alphamerge[ca{k}]",

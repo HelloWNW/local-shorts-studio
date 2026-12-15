@@ -310,8 +310,8 @@ def test_captions_keep_off_the_subject():
 def test_burned_in_text_in_another_language_gets_a_blurred_box():
     (box,) = cover_boxes(SCENE, "ja")
     assert (box.start, box.end) == (0.0, math.inf)  # seen on every sampled frame
-    assert box.top == pytest.approx(0.608) and box.bottom == pytest.approx(0.682)
-    assert (box.left, box.right) == pytest.approx((0.015, 0.985))  # no left/right in older scene.json: full line
+    assert (box.top, box.bottom) == (0.585, 0.69)
+    assert (box.left, box.right) == (0.015, 0.985)  # no left/right in older scene.json: full line
     assert cover_boxes(SCENE, "en") == []  # the viewer reads it: it stays (our copy of it is dropped)
     rough = {"burned_in_text": {"present": True, "region": "bottom", "blocks": [{"text": "x y", "y": 0.8}]}}
     assert cover_boxes(rough, "ja") == []  # only an estimate: far too tall to hide
@@ -329,7 +329,7 @@ def test_each_block_gets_its_own_box_and_time():
     }  # fmt: skip
     first, second = cover_boxes(scene, "ja")  # the tall one would blur the subject: left alone
     assert (first.start, first.end, second.start, second.end) == (0.0, 3.0, 1.0, 9.0)
-    assert (first.left, first.right) == pytest.approx((0.175, 0.825))
+    assert (first.left, first.right) == (0.175, 0.825)
 
 
 def test_dialogue_sits_on_the_blurred_box():
@@ -356,6 +356,8 @@ def test_cover_graph_blurs_a_rounded_box_while_the_text_is_shown():
     x, y = (int(v) for v in re.search(r"overlay=(\d+):(\d+)", parts[4]).groups())
     assert x == 108 and y == round((BANDS.y(0.6) - BANDS.top) / 2) * 2
     assert "boxblur" in parts[1] and "eq=brightness=-0.12" in parts[1] and "alphamerge" in parts[3]
+    w, h = re.search(r"crop=(\d+):(\d+):", parts[1]).groups()
+    assert f"scale={w}:{h}:flags=bicubic" in parts[1]  # blurred small, scaled back to the box
     assert ff.cover_graph([Cover(0, 1, 0.5, 0.5, 0.501, 0.501)], BANDS, "area", "covered") == []  # too small
     g = ff.video_filter(Fraction(30), 0, "subs.ass", BANDS, covers=covers)
     assert g.startswith("[0:v:0]fps=30/1,scale=") and "[covered]setsar=1" in g
