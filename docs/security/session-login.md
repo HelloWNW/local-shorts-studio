@@ -91,7 +91,7 @@ The three ready-made images each break at least one must-have item: root init, a
 | The owner, after Cloudflare Access | the page and API, through `cloudflared-login` | log in, save sessions |
 | A hostile or compromised web page loaded in Chromium (ads, a phishing redirect, an exploit) | the renderer sandbox; network only through the allowlist proxy | escape to the container, the LAN or other services; steal cookies |
 | A compromised `session-login` container (browser sandbox escape plus code execution) | `egress-proxy:3128` (allowlist), `cloudflared-login` on `lss-session-ui`, the store volume (write), the status volume (read) | pivot to LAN or `lss-internal`; read stored sessions; read other secrets |
-| A compromised consumer (fetch / TikTok sidecar) | its own platform's subdirectory of the store, read-only | other platforms' sessions |
+| A compromised consumer (fetch / TikTok sidecar) | its own platform's subdirectory of the store, read-only; the status volume, read-only; the usage volume, read-write | other platforms' sessions |
 
 ### 2.3 Who can reach what
 
@@ -206,6 +206,10 @@ The allowlist covers:
     audit.log            ts, platform, action, ok
   lss-session-status/
     x.json               state (ok|expired|missing|unknown|error), checked_at, reason
+  lss-session-usage/     written by consumers, read by session-login (nothing secret)
+    instagram/last_use.json   used_at, result (ok|expired|rate_limited|error), reason, consumer
+  lss-session-requests/  "Check now" requests: <platform>.json with requested_at (session-login writes,
+                         session-checker takes)
   ```
 - **Consumers** mount only their platform, read-only, with compose `volume.subpath` (Docker Engine 26 or later):
 
@@ -217,6 +221,11 @@ The allowlist covers:
       read_only: true
       volume: { subpath: x }
   ```
+- **Consumer: fetch (Instagram comments, `compose/fetch-sessions.yaml`).** The fetch service is the first consumer. It gets:
+  - `lss-sessions` subpath `instagram`, read-only, and only `SESSION_ENCRYPTION_KEY_INSTAGRAM`. Use a per-platform key pair (`lss sessions keygen --platform instagram`) so this key opens nothing else; with the shared pair, the subpath mount is what keeps the other platforms away;
+  - `lss-session-status`, read-only (a session the checker found expired is not used);
+  - `lss-session-usage`, read-write: one `last_use.json` per platform with a time, a result and a short reason. A compromised fetch could write a false "expired" there: that only stops its own use of a session and shows on the page; it cannot read or change a session.
+  - The cookies are used only for the comment requests to `www.instagram.com` (`docs/fetch-platforms.md`). The fetch service's egress is the main stack's, not this proxy. Cookie values stay in memory: errors carry an HTTP status or an exception type, never a header.
 - **Never logged:** cookie values never appear in logs, exceptions, API responses or the MCP output.
   - `CookieError` messages name cookies by name only.
   - The controller's responses list missing cookie *names*.
@@ -369,16 +378,18 @@ Account-specific values (domain, team name, AUD tag, tunnel token, email, OAuth 
 
 ## 7. Maintenance
 
-- **Health check:** `docker compose -f compose/session-login.yaml --profile check run --rm session-check`. Schedule it once a day (host cron or Task Scheduler; the orchestrator later). Run it on demand the same way, or with `lss sessions check`.
+- **Health check:** `session-checker` (always on, `lss sessions check --watch`) checks every saved session when it starts and then once a day. The page's **Check now** button asks it for one platform: session-login writes a request file in `lss-session-requests` (it holds no private key, so it cannot check by itself); the checker looks every 5 s. One request a minute per platform at most, and not within a minute of the last check. One-off: `docker compose -f compose/session-login.yaml --profile check run --rm session-check`, or `lss sessions check`.
   - It decrypts each platform's session and checks expiry offline.
   - Then it makes one request through the proxy: for X, `GET https://x.com/settings/account` without following redirects; for TikTok, `GET https://www.tiktok.com/passport/web/account/info/`; for Instagram, `GET https://www.instagram.com/accounts/edit/` without following redirects (a redirect to `/accounts/login` or `/challenge` means expired).
   - Before it reports `expired` or `missing`, it re-reads the store. If a new session was saved while the check ran, it checks that one instead (once), so a fresh Save is never reported or notified as expired.
   - It writes `lss-session-status/<platform>.json`. A redirect to a login page, or an "expired" answer, sets `expired`. An unclear answer sets `unknown`. Nothing is ever deleted.
   - ⚠️ The probe rules are unverified until the owner saves a real session on each platform.
 - **Status:** `GET /api/status` on the control page, `lss sessions status [--json]`, and later the MCP status tool. A session saved after the last check shows as `saved` until the next check.
+  - The page shows a small panel per platform: saved at, last used (and what the platform answered), last check (and its result), a pending "Check now", and the reason when expired. Times and results only; no cookie names or values.
+  - A consumer's rejected use (login wall or checkpoint) newer than the last save and the last check makes the state `expired`, with the reason "rejected when used by fetch (…)". `load_for_consumer` then returns `session_expired`, so no consumer sends the dead session again. A new Save, or a check that says `ok`, clears it. A 429 is shown as "rate limited" and does not expire the session.
 - **Notification:** if `SESSION_NOTIFY_URL` is set, `session-check` POSTs `{"platform", "state", "checked_at", "action"}` when a platform changes to `expired` or `missing`. `action` is the one next step: log in again on the session-login page and tap Save (`lss sessions status` and `check` print the same line). Its domain must be added to the proxy allowlist.
 - **Jobs never fail on sessions:** consumers call `lss.sessions.load_for_consumer(platform)`. It returns the cookies, or no cookies plus a reason (`session_missing`, `session_expired`, `session_key_missing`, `session_unreadable`). The comment source then returns empty comments with that reason, as in #21.
-- **Re-read before giving up (for consumers, #21):** a consumer that keeps cookies in memory and gets a login error from the platform calls `lss.sessions.reload_after_auth_failure(platform, previous)`. It reads the store again first, the way rclone re-reads its config before refreshing a token. If the owner saved a newer session since `previous.saved_at`, it returns that one. Otherwise it returns `session_expired` with `hint`, the next step for the owner. Consumers never write to the store or the status, so a failed request can't mark a session expired on its own; only `session-check` does that.
+- **Re-read before giving up (for consumers, #21):** a consumer that keeps cookies in memory and gets a login error from the platform calls `lss.sessions.reload_after_auth_failure(platform, previous)`. It reads the store again first, the way rclone re-reads its config before refreshing a token. If the owner saved a newer session since `previous.saved_at`, it returns that one. Otherwise it returns `session_expired` with `hint`, the next step for the owner. Consumers never write to the store or the status. They record what the platform answered in the usage volume (above); only `session-check` / `session-checker` write the status.
 
 ## 8. Residual risks and open items
 

@@ -25,6 +25,13 @@ def plenty_of_disk(monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(10**13, 0, 10**12))
 
 
+@pytest.fixture(autouse=True)
+def no_saved_sessions(monkeypatch, tmp_path):
+    """The default Instagram session source must find no session here (and so never make a request)."""
+    for var, sub in [("LSS_SESSION_STORE", "s"), ("LSS_SESSION_STATUS", "st"), ("LSS_SESSION_USAGE", "u")]:
+        monkeypatch.setenv(var, str(tmp_path / "sessions" / sub))
+
+
 def vtt(url):
     return [{"ext": "json3", "url": url + ".json"}, {"ext": "vtt", "url": url}]
 
@@ -204,6 +211,51 @@ def test_instagram_top_level_only_is_reported(tmp_path):
     assert b.meta["comments_summary"]["sort"] == "likes"
     assert "level(s) deep only" in b.meta["missing"]["comment_depth"]
     assert b.meta["missing"]["description"]
+    # No saved session: anonymous yt-dlp, flagged for the job.
+    s = b.meta["comments_summary"]
+    assert (s["source"], s["ranked_by"]) == ("yt-dlp", "none")
+    assert "session_missing" in s["skipped"][0]
+    assert b.manifest()["warnings"] == ["comments_anonymous"] == b.meta["job_warnings"]
+
+
+def test_instagram_session_comments_ranked_with_replies(tmp_path):
+    from lss.fetch.comment_sources import YtDlpComments
+
+    ranked = [
+        {"id": "9", "author": "a", "text": "lol", "like_count": 900, "reply_count": 2, "timestamp": 5,
+         "replies": [{"id": "91", "author": "b", "text": "same", "like_count": 3, "reply_count": 0,
+                      "timestamp": 6, "replies": []}]},
+        {"id": "1", "author": "c", "text": "ok", "like_count": 4, "reply_count": 0, "timestamp": 1, "replies": []},
+    ]  # fmt: skip
+    session = FakeSource("instagram_session", result=ranked, max_depth=1)
+    anon = YtDlpComments(max_depth=0, ranks_by_likes=False)
+    info = yt_info(extractor_key="Instagram", subtitles={}, automatic_captions={})
+    b = fetch_bundle(
+        "https://www.instagram.com/reel/abc/",
+        tmp_path / "job",
+        ydl_factory=Scenario(info, comments=[com("x")]).factory,
+        comments=CommentOptions(top=20, depth=1),
+        comment_sources={"instagram": (session, anon)},
+    )
+    tree = json.loads((tmp_path / "job" / "src" / "comments.json").read_text())
+    assert [n["id"] for n in tree] == ["9", "1"] and tree[0]["likes"] == 900 and tree[0]["reply_count"] == 2
+    assert tree[0]["replies"][0]["text"] == "same"
+    s = b.meta["comments_summary"]
+    assert (s["source"], s["ranked_by"], s["total"]) == ("instagram_session", "likes", 3)
+    assert b.manifest()["warnings"] == [] and "comment_depth" not in b.meta["missing"]
+
+
+def test_skipped_source_falls_back_with_warning(tmp_path):
+    from lss.fetch.instagram_comments import CommentSourceSkipped
+
+    session = FakeSource("instagram_session", exc=CommentSourceSkipped("Instagram refused the session: HTTP 429"))
+    b = fetch_bundle(
+        "https://www.instagram.com/reel/abc/",
+        tmp_path / "job",
+        ydl_factory=Scenario(yt_info(extractor_key="Instagram"), comments=[]).factory,
+        comment_sources={"instagram": (session,)},
+    )
+    assert "HTTP 429" in b.meta["missing"]["comments"] and b.meta["job_warnings"] == ["comments_anonymous"]
 
 
 def test_comment_failure_falls_back_and_keeps_subtitles(tmp_path):
@@ -365,7 +417,8 @@ def test_source_interface_and_defaults():
     assert isinstance(FakeSource("x"), CommentSource)
     assert sources_for("x") == () and sources_for("tiktok") == ()
     assert [s.name for s in sources_for("youtube")] == ["yt-dlp"]
-    assert DEFAULT_SOURCES["instagram"][0].max_depth == 0
+    assert [s.name for s in DEFAULT_SOURCES["instagram"]] == ["instagram_session", "yt-dlp"]
+    assert DEFAULT_SOURCES["instagram"][1].max_depth == 0
     assert [s.name for s in sources_for("vimeo")] == ["yt-dlp"]  # --any-site platforms try yt-dlp
 
 

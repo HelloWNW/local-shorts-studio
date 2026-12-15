@@ -1,0 +1,36 @@
+# Overlay: the fetch service reads the saved Instagram session for ranked comments (likes, replies).
+# Add it after compose.yaml (COMPOSE_FILE=...:compose/fetch-sessions.yaml) once the session-login project
+# (compose/session-login.yaml) exists and an Instagram session has been saved: the volumes below are that
+# project's, and the `instagram` subfolder of lss-sessions only exists after the first Save.
+# Without this overlay, Instagram comments come from anonymous yt-dlp (fewer, no like counts).
+#
+# What fetch gets (docs/security/session-login.md, consumer "fetch"):
+#   - only the Instagram folder of the session store, read-only, and only the Instagram private key;
+#   - the health status, read-only (a session the checker found expired is not used);
+#   - the usage folder, read-write: fetch records each use (ok / expired / rate_limited), never a cookie.
+# The session is used only for the comment requests; the video download stays anonymous.
+services:
+  fetch:
+    environment:
+      LSS_SESSION_STORE: /sessions
+      LSS_SESSION_STATUS: /session-status
+      LSS_SESSION_USAGE: /session-usage
+      SESSION_ENCRYPTION_KEY_INSTAGRAM: ${SESSION_ENCRYPTION_KEY_INSTAGRAM:-}
+    volumes:
+      - type: volume
+        source: lss-sessions
+        target: /sessions/instagram
+        read_only: true
+        volume: { subpath: instagram }
+      - type: volume
+        source: lss-session-status
+        target: /session-status
+        read_only: true
+      - type: volume
+        source: lss-session-usage
+        target: /session-usage
+
+volumes:
+  lss-sessions: { external: true, name: "${LSS_SESSIONS_VOLUME:-lss-sessions}" }
+  lss-session-status: { external: true, name: "${LSS_SESSION_STATUS_VOLUME:-lss-session-status}" }
+  lss-session-usage: { external: true, name: "${LSS_SESSION_USAGE_VOLUME:-lss-session-usage}" }

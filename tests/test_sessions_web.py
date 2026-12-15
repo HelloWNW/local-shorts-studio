@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("aiohttp")
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from lss.sessions import crypto  # noqa: E402
+from lss.sessions import crypto, store, usage  # noqa: E402
 from lss.sessions.access import AccessVerifier, OneTimeTokens  # noqa: E402
 from lss.sessions.web import CTL, Settings, _AccessLogger, create_app  # noqa: E402
 from sessions_fixtures import NETSCAPE_X, OTHER_SECRET, TT_SESSION, X_AUTH, X_CT0, browser_jar, cdp  # noqa: E402
@@ -47,6 +47,8 @@ def settings(tmp_path, **kw):
         auth="token",
         store_dir=tmp_path / "store",
         status_dir=tmp_path / "status",
+        usage_dir=tmp_path / "usage",
+        requests_dir=tmp_path / "requests",
         run_dir=tmp_path / "run",
         novnc_dir=tmp_path / "no-novnc",
         env={"SESSION_PUBLIC_KEY": pub},
@@ -297,3 +299,53 @@ def test_csp_hashes_novnc_inline_scripts(tmp_path):
     assert f"script-src 'self' 'sha256-{digest}';" in csp
     assert "unsafe-inline" not in csp.split("script-src")[1].split(";")[0]
     assert "script-src 'self';" in build_csp(tmp_path / "missing")
+
+
+def test_status_panel_and_check_now(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    s = settings(tmp_path)
+    tokens = OneTimeTokens(s.run_dir / "login-token", session_ttl=60)
+    tokens.issue()
+    now = [time.time()]
+
+    async def go():
+        app = create_app(s, browser=FakeBrowser(), tokens=tokens, clock=lambda: now[0])
+        c = await _client(app)
+        try:
+            await login(c, tokens)
+            # No session yet: nothing to check. Works while the browser is stopped.
+            r = await c.post("/api/check/instagram", headers=origin(c))
+            assert r.status == 409 and (await r.json())["error"] == "session_missing"
+            assert (await c.post("/api/check/instagram")).status == 403  # no Origin
+            assert (await c.post("/api/check/myspace", headers=origin(c))).status == 404
+            _, pub = crypto.generate_keypair()
+            from lss.sessions.cookies import extract_platform_cookies
+
+            ig = extract_platform_cookies(browser_jar(), "instagram")
+            store.SessionStore(s.store_dir).write("instagram", ig, pub, source="browser", now=now[0] - 300)
+            usage.record_use(s.usage_dir, "instagram", "expired", "login required", consumer="fetch", now=now[0] - 5)
+            r = await c.post("/api/check/instagram", headers=origin(c))
+            assert r.status == 202 and usage.pending_check(s.requests_dir, "instagram")
+            r = await c.post("/api/check/instagram", headers=origin(c))
+            assert r.status == 429 and (await r.json())["retry_after"] > 0
+            r = await c.get("/api/status")
+            rows = {p["platform"]: p for p in (await r.json())["platforms"]}
+            ig_row = rows["instagram"]
+            assert ig_row["state"] == "expired" and ig_row["last_result"] == "expired"
+            assert ig_row["last_used"] and ig_row["saved_at"] and ig_row["check_requested_at"]
+            assert "fetch" in ig_row["reason"]
+            # The checker answered: a fresh check that says ok wins over the older rejected use.
+            usage.take_requests(s.requests_dir)
+            store.write_status(s.status_dir, "instagram", "ok", None, now=now[0])
+            r = await c.post("/api/check/instagram", headers=origin(c))
+            assert r.status == 429  # checked less than a minute ago
+            rows = {p["platform"]: p for p in (await (await c.get("/api/status")).json())["platforms"]}
+            assert rows["instagram"]["state"] == "ok" and rows["instagram"]["check_requested_at"] is None
+            no_secrets(await (await c.get("/api/status")).text())
+        finally:
+            await c.close()
+
+    run(go())
+    audit = [json.loads(line) for line in (s.store_dir / "audit.log").read_text().splitlines()]
+    assert ("instagram", "check_requested") in [(a["platform"], a["action"]) for a in audit]
+    no_secrets(caplog.text)
