@@ -460,3 +460,44 @@ def test_render_without_a_gpu_is_retryable(tmp_path, monkeypatch):
     with pytest.raises(RenderError) as e:
         run_render(tmp_path)
     assert e.value.code == "gpu_unavailable" and e.value.retryable
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("cut", ["flash", "whip", "freeze"])
+def test_real_render_with_effects(tmp_path, monkeypatch, cut):
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    (tmp_path / "job-1").mkdir()
+    d = make_job(tmp_path / "job-1")
+    tone(d / "narration/line_0.wav", 1.0)
+    effects = {"cut": cut, "punch_in": {"on": True, "at": "sfx"}, "text": "karaoke", "keywords": "colour_scale",
+               "title": "slide", "shake": True}  # fmt: skip
+    store = ClassStore(tmp_path / "classes", sounds=SoundLibrary(tmp_path / "sounds"))
+    store.create({"id": "dogs", "name": "Dogs", "fit": {"description": "Dogs."}, "edit": {"effects": effects}})
+    (d / "classify").mkdir()
+    (d / "classify/class_snapshot.json").write_text(json.dumps(store.snapshot(store.get("dogs"))))
+    script = {
+        "lang": "en",
+        "hook_title": ["A test", "pattern"],
+        "keywords": ["test"],
+        "captions": [
+            {"start": 0, "end": 1, "text": "a test line", "kind": "narration"},
+            {"start": 1.6, "end": 2.6, "text": "ha", "kind": "reaction"},
+        ],  # fmt: skip
+        # sound effects are 3 s apart at least: one per render of this 3 s clip
+        "sfx": [{"time_sec": 2.0, "category": "surprise"}]
+        if cut == "freeze"
+        else [{"time_sec": 1.15, "category": "transition"}],
+    }
+    (d / "narration/script.json").write_text(json.dumps(script))
+    (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 0, 1.0)]}))
+    (d / "scene/scene.json").write_text(json.dumps({"cuts": [], "frames": []}))
+    res = run_render(d)
+    fx = res["effects"]
+    assert fx["cut"] == cut and fx["text"] == "karaoke"
+    if cut == "freeze":
+        assert (fx["freezes"], fx["cuts"], fx["punch_ins"], fx["shakes"]) == ([1.0], [], [2.0], [2.0])
+    else:  # the whoosh moved onto the cut at the end of the hook; transitions are not punched in
+        assert (fx["cuts"], fx["punch_ins"], res["sfx"][0]["time_sec"]) == ([1.0], [], 1.0)
+    assert res["duration_sec"] == pytest.approx(3.0, abs=0.15)
+    assert run_render(d)["effects"] == fx  # the same on every render

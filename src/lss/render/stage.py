@@ -10,6 +10,7 @@ from pathlib import Path
 
 from lss.classes.model import Edit, job_edit, job_sounds
 from lss.config import Config
+from lss.render import effects as fx
 from lss.render import encoder as enc
 from lss.render import ffmpeg as ff
 from lss.render.audio import Chooser, Music, duck_gain, pick_sfx, schedule_voice
@@ -17,7 +18,7 @@ from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import burned_in_zones, split_repeated
+from lss.subs.burned import burned_in_zones, cover_zones, split_repeated, subject_zones
 from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
 from lss.subs.stage import SubsError, read_json, write_atomic
 
@@ -87,6 +88,42 @@ def choose_music(script: dict, clips: dict, edit: Edit, job_id: str, warnings: l
         duck_gain=duck_gain(MUSIC_DUCK_DB if edit.music.duck_db is None else edit.music.duck_db),
         fade_sec=MUSIC_FADE_SEC if edit.music.fade_sec is None else edit.music.fade_sec,
     )
+
+
+def plan_effects(
+    job_dir: Path, clip: Path, look: fx.Settings, script: dict, voices: list, clip_sec: float, timings: dict
+) -> fx.Plan:
+    """Cuts, freezes and the punch-ins that do not depend on the sound effects. The clip's cuts come from the
+    reframe record or scene.json; a clip without either is scanned, but only when a cut effect needs them."""
+    hook_end = min(voices[0].end, clip_sec) if voices and voices[0].start <= 0.5 else None
+    cuts: list[float] = []
+    if look.cut in ("flash", "zoom", "whip"):
+        record = read_json(job_dir / "reframe" / "reframe.json") or {}
+        scene = read_json(job_dir / "scene" / "scene.json") or {}
+        if (record.get("trajectory") or {}).get("scenes") is not None:
+            scenes = fx.scene_starts(record)
+        elif isinstance(scene.get("cuts"), list):  # the scene stage looked for them already
+            scenes = [float(c) for c in scene["cuts"]]
+        else:
+            t = time.monotonic()
+            scenes = ff.detect_cuts(clip, fx.SCENE_THRESHOLD)
+            timings["cuts_sec"] = round(time.monotonic() - t, 3)
+        cuts = fx.cut_times(scenes, hook_end, clip_sec)
+    captions = script.get("captions") or []
+    keywords = [w for w in map(clean_text, script.get("keywords") or []) if w]
+    punches = fx.punch_times(look, clip_sec, captions=captions, keywords=keywords, cuts=cuts)
+    freezes = fx.freeze_times(look, captions, hook_end, clip_sec)
+    return fx.Plan(cuts=tuple(cuts), punches=tuple(punches), freezes=tuple(freezes))
+
+
+def with_sound(plan: fx.Plan, look: fx.Settings, script: dict, effects: list, clip_sec: float) -> fx.Plan:
+    """The plan with the effects that follow the chosen sound effects: punch-ins `at: sfx` and shakes."""
+    chosen = [(e.category, e.time) for e in effects]
+    punches = plan.punches
+    if look.punch and look.punch_at == "sfx":
+        punches = tuple(fx.punch_times(look, clip_sec, sfx=chosen, cuts=plan.cuts))
+    shakes = tuple(t for t in fx.shake_times(look, chosen) if t < clip_sec)
+    return fx.Plan(cuts=plan.cuts, punches=punches, shakes=shakes, freezes=plan.freezes)
 
 
 def _inside(job_dir: Path, rel: str) -> Path:
@@ -168,13 +205,16 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     voices, hold, warnings = schedule_voice(lines, media.duration, float(script.get("end_hold_sec") or 0.0))
     total = media.duration + hold
     clips = job_clips(job_dir, edit)
+    look = fx.Settings.of(edit.effects)
+    plan = plan_effects(job_dir, clip, look, script, voices, media.duration, timings)
     effects, sfx_warnings = pick_sfx(
-        (script.get("sfx") or []) if sfx_options.get("enabled", True) else [],
+        fx.align_sfx((script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches),
         chooser(clips, "sfx", job_dir.name),
         total,
         max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
     )
     warnings += sfx_warnings
+    plan = with_sound(plan, look, script, effects, media.duration)
     music = choose_music(script, clips, edit, job_dir.name, warnings)
     if voices and voices[0].start > 0.3:
         warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
@@ -197,6 +237,11 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         characters=script.get("characters") or [],
         keywords=[w for w in map(clean_text, script.get("keywords") or []) if w],
         look=edit.subtitles,
+        text_fx=look.text,
+        keyword_fx=look.keywords,
+        title_fx=look.title,
+        subjects=subject_zones(scene, layout),
+        cover=cover_zones(scene, layout),
     )
 
     out = job_dir / "out"
@@ -232,13 +277,17 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         loudnorm = ff.loudnorm_filter(mix)
         partial = out / "final.tmp.mp4"
         frame = (edit.frame.background or "#000000", edit.frame.corner_radius_pct or 0.0)
+        moves = {
+            "picture": fx.picture_filters(plan, look, ff.WIDTH, layout.video_height),
+            "freeze": fx.freeze_graph(plan.freezes, media.fps, "fps", "frozen"),
+        }
 
         def encode(video: enc.Encoder) -> str:
             return ff.ffmpeg(
                 [
                     *video.input_args,
                     *("-i", str(clip), "-i", "mix.wav"),
-                    *("-filter_complex", ff.video_filter(media.fps, hold, "subs.ass", layout, *frame)),
+                    *("-filter_complex", ff.video_filter(media.fps, hold, "subs.ass", layout, *frame, **moves)),
                     *("-map", "[vout]", "-map", "1:a:0"),
                     *(("-af", loudnorm) if loudnorm else ()),
                     *video.output_args,
@@ -298,6 +347,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "sfx": [{"category": e.category, "clip": e.clip, "time_sec": round(e.time, 3)} for e in effects],
         "music": {"category": music.category, "clip": music.clip, "volume": music.volume} if music else None,
         "frame": {"background": frame[0], "corner_radius_pct": frame[1]},
+        "effects": plan.record(look),
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
         "warnings": warnings,
         "timings": timings,

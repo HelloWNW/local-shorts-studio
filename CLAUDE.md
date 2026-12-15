@@ -114,8 +114,9 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            service.py (HTTP API, captions only, /unload, model download), client.py (script -> wavs)
 third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit; patches listed in its README)
   subs/                    translation (local_llm | deepl), per-language line rules, ASS layout and styles/ (root `styles` links here),
-                           burned.py (burned-in text zones, repeated subtitles)
-  render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
+                           burned.py (burned-in text zones, subject zones, repeated subtitles), animate.py (text effects)
+  render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), effects.py (cuts, punch-ins, shakes,
+                           freezes: times + filters), stage.py, service.py (POST /render)
 services/render/           render image (ffmpeg, libass, Noto fonts); sounds/ = CC0 effects + music loops + LICENSES.csv
   sounds/                  sound library (docs/sounds.md): builtin.py (categories, old tags), library.py (user clips, library.json),
                            media.py (upload check + ffmpeg convert), choice.py (seeded clip), routes.py (/sounds, /render/options)

@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from pydantic import ValidationError
 
 from lss.classes import ClassStore
-from lss.classes.model import ColourLimits, FontName, Frame, Music, Sound, SubtitleLook
+from lss.classes.model import ColourLimits, Effects, FontName, Frame, Music, PunchIn, Sound, SubtitleLook
 from lss.config import TtsVoice
 from lss.orchestrator.errors import BAD_INPUT, INTERNAL
 from lss.orchestrator.http import FileReply, RawBody, error
@@ -62,6 +62,19 @@ def render_options() -> dict:
     return {
         "fonts": _choices(FontName),
         "voice_references": _choices(TtsVoice.model_fields["reference"].annotation),
+        "effects": {
+            **{k: _choices(Effects.model_fields[k].annotation) for k in ("cut", "text", "keywords", "title")},
+            "punch_in": {"at": _choices(PunchIn.model_fields["at"].annotation), "scale": _range(PunchIn, "scale")},
+            "shake": [False, True],
+            "default": {
+                "cut": "none",
+                "punch_in": {"on": False, "scale": 1.1, "at": "emphasis"},
+                "text": "none",
+                "keywords": "colour",
+                "title": "static",
+                "shake": False,
+            },
+        },
         "limits": {
             "subtitles": {"size_scale": _range(SubtitleLook, "size_scale"), "colour": ColourLimits},
             "sound": {k: _range(Sound, k) for k in ("sfx_max", "sfx_volume", "duck_db")},

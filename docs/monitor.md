@@ -32,6 +32,10 @@ allows `*.cloudflareaccess.com`, where the public keys for sign-in are.
   into it. Its preview uses a frame of such a video (`GET /classes/<id>/sample.jpg`).
 - **Look:** font, text size, text, outline and accent colours, background colour and rounded corners, with a live 9:16
   preview (the corners are a share of the video area's shorter side, as in the render).
+- **Effects:** cut transition (none, white flash, zoom, whip, freeze on reactions), how captions come in (pop, bounce,
+  word by word, slide), key words (colour, or bigger), title entry, punch-in zoom (where and how much) and shake. The
+  preview plays them once on every change and on *Play the effects* (CSS, the same timings as the render;
+  [classes.md](classes.md#effects)).
 - **Sound effects and music:** the categories of the library (for example *surprise*, *funny*; music *calm*,
   *upbeat*). Tick a category to let the script writer use it; *All clips* also takes clips added later, or pick
   clips one by one. Play buttons, upload (effects up to 2 MB and 6 s, music up to 25 MB and 240 s; wav, mp3, ogg,

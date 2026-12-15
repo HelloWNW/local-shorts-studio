@@ -34,6 +34,14 @@ REPLY = {
     "frame": {"background": "#202020", "corner_radius_pct": 6},
     "sfx": ["funny", "pop", "funny"],
     "bgm": "upbeat",
+    "effects": {
+        "cut": "freeze",
+        "punch_in": "keywords",
+        "text": "pop",
+        "keywords": "colour_scale",
+        "title": "slide",
+        "shake": "yes",
+    },  # fmt: skip
     "prompts": {"persona": "A dog lover.", "highlight": "The jump.", "script": "Tease the dog.", "metadata": "Puns."},
 }
 BODY = {"id": "dogs", "name": "Dogs", "fit": {"description": "Videos whose main subject is a dog."}}
@@ -255,8 +263,11 @@ def test_propose_class_writes_a_valid_class(job, tmp_path):
     assert new.edit.music.bgm == {"upbeat": "all"}
     assert (new.edit.frame.background, new.edit.frame.corner_radius_pct) == ("#202020", 6)
     assert new.edit.prompts.persona == "A dog lover."
+    fx = new.edit.effects
+    assert (fx.cut, fx.text, fx.keywords, fx.title, fx.shake) == ("freeze", "pop", "colour_scale", "slide", True)
+    assert fx.punch_in.model_dump() == {"on": True, "scale": 1.1, "at": "keywords"}
     (prompt,) = fake.prompts()
-    for part in ("Lake day", "A dog jumps.", "it is a dog", "id: dogs", "surprise:", "upbeat:", "bubbly"):
+    for part in ("Lake day", "A dog jumps.", "it is a dog", "id: dogs", "surprise:", "upbeat:", "bubbly", "karaoke"):
         assert part in prompt
     assert out["timings"]["llm"] and out["model"]
 

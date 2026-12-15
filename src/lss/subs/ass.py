@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lss.classes.model import SubtitleLook
+from lss.subs import animate
 from lss.subs.lines import clean_text
 
 WIDTH, HEIGHT = 1080, 1920
@@ -131,16 +132,25 @@ class Box:
 
 
 def choose_y(
-    want: float, boxes: Sequence[Box], burned: Sequence[TimedZone], taken: Sequence[TimedZone], layout: Layout
+    want: float,
+    boxes: Sequence[Box],
+    burned: Sequence[TimedZone],
+    taken: Sequence[TimedZone],
+    layout: Layout,
+    subjects: Sequence[TimedZone] = (),
 ) -> int:
-    """One centre y for all `boxes`, closest to `want`, that covers neither our own texts nor burned-in text while they
-    are shown. When there is no free place, covering burned-in text is the lesser evil."""
+    """One centre y for all `boxes`, closest to `want`, that covers neither our own texts, nor the main subject, nor
+    burned-in text while they are shown. When there is no free place, covering burned-in text is the lesser evil,
+    then covering the subject."""
     half = max(b.height for b in boxes) / 2
     low = max(UI_TOP, layout.top + 15) + half
     high = max(low, min(UI_BOTTOM, HEIGHT - layout.bottom) - half)
 
     def cost(y: float) -> tuple[float, float, float]:
-        return sum(b.overlap(y, taken) for b in boxes), sum(b.overlap(y, burned) for b in boxes), abs(y - want)
+        mine = sum(b.overlap(y, taken) for b in boxes)
+        if not subjects:
+            return mine, sum(b.overlap(y, burned) for b in boxes), abs(y - want)
+        return mine, sum(b.overlap(y, subjects) for b in boxes), sum(b.overlap(y, burned) for b in boxes), abs(y - want)
 
     steps = [low + k * 10 for k in range(int((high - low) // 10) + 1)] + [high, min(max(want, low), high)]
     return round(min(steps, key=cost))
@@ -155,13 +165,17 @@ def color_words(text: str, words: Sequence[str], colour: str) -> str:
     return "".join(f"{{\\c{colour}}}{ass_escape(p)}{{\\c}}" if i % 2 else ass_escape(p) for i, p in enumerate(parts))
 
 
-def highlight(text: str, n: int, colours: Sequence[str] = KEYWORD_COLOURS) -> str:
-    """Without keywords from the script: colour the most prominent word of a narration chunk (longest kanji/katakana
-    run, or longest Latin word)."""
+def prominent(text: str) -> str | None:
+    """The most prominent word of a text: longest kanji/katakana run, or longest Latin word."""
     runs = list(re.finditer(r"[一-鿿々]{2,}|[゠-ヿ]{2,}|[^\W\d_ぁ-鿿]{5,}", text))
-    if not runs:
+    return max(runs, key=lambda m: len(m.group())).group() if runs else None
+
+
+def highlight(text: str, n: int, colours: Sequence[str] = KEYWORD_COLOURS) -> str:
+    """Without keywords from the script: colour the most prominent word of a narration chunk."""
+    word = prominent(text)
+    if not word:
         return ass_escape(text)
-    word = max(runs, key=lambda m: len(m.group())).group()
     return color_words(text, [word], colours[n % len(colours)])
 
 
@@ -187,9 +201,11 @@ def _recoloured(row: dict[str, str], look: SubtitleLook) -> dict[str, str]:
     return out
 
 
-def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[str, float]]:
-    """Style file with the language's font and the class's look applied, and the font size of each style."""
+def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[str, float], dict[str, str]]:
+    """Style file with the language's font and the class's look applied, the font size and the text colour
+    (as an override value) of each style."""
     sizes: dict[str, float] = {}
+    colours: dict[str, str] = {}
     fields: list[str] = []
     out = []
     for line in (styles_dir() / f"{style}.ass").read_text(encoding="utf-8").splitlines():
@@ -203,9 +219,10 @@ def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[
             row = _recoloured(row, look)
             row |= {"Fontname": font.family, "Fontsize": str(size)}
             sizes[row["Name"]] = size
+            colours[row["Name"]] = f"&H{row['PrimaryColour'][-6:]}&"
             line = "Style: " + ",".join(row[f] for f in fields)
         out.append(line)
-    return "\n".join(out).rstrip(), sizes
+    return "\n".join(out).rstrip(), sizes, colours
 
 
 def build_ass(
@@ -223,13 +240,23 @@ def build_ass(
     characters: Sequence[str] = (),
     keywords: Sequence[str] = (),
     look: SubtitleLook | None = None,
+    text_fx: str = "none",
+    keyword_fx: str = "colour",
+    title_fx: str = "static",
+    subjects: Sequence[TimedZone] = (),
+    cover: bool = False,
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
     A `speaker` on a cue or caption becomes a coloured label above it; `characters` fixes the colour of each speaker.
     `keywords` are coloured in the title and in the narration captions. `zones` = burned-in text to keep clear of.
     Each kind of text gets one place for the whole clip; only a text that would cover something there moves.
-    `look` = fonts, colours and size of the job's class; without it, everything is as in the style file."""
+    `look` = fonts, colours and size of the job's class; without it, everything is as in the style file.
+    Effects (lss.subs.animate): `text_fx` none|pop|bounce|karaoke|slide = how captions come in (emphasis always
+    pops), `keyword_fx` colour|colour_scale, `title_fx` static|slide|pop. A reaction caption that would make a third
+    layer of text next to a narration caption and a dialogue line is left out.
+    `subjects` = where the main subject is (captions keep off it). `cover`: the dialogue goes over the burned-in text
+    and a solid band in the outline colour hides that text while our dialogue is shown."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -238,13 +265,21 @@ def build_ass(
         raise ValueError(f"no subtitle font for {lang!r} (have: {', '.join(sorted(FONTS))})")
     look = look or SubtitleLook()
     font, layout = FAMILIES[look.font or "Noto Sans CJK JP"][lang], layout or Layout()
-    header, sizes = _load_styles(style, font, look)
+    header, sizes, plain_colours = _load_styles(style, font, look)
+    animated = (text_fx, keyword_fx) != ("none", "colour")
+    scale_kw = keyword_fx == "colour_scale"
     accents = (f"&H{_bgr(look.accent)}&",) if look.accent else KEYWORD_COLOURS
 
-    def fit(lines: Sequence[str], name: str) -> tuple[float, str]:
-        """Font size that keeps every line inside TEXT_WIDTH, and the override tag when it is not the style's own."""
+    def fit(lines: Sequence[str], name: str, grow: Sequence[str] = ()) -> tuple[float, str]:
+        """Font size that keeps every line inside TEXT_WIDTH, and the override tag when it is not the style's own.
+        `grow`: words shown bigger (keywords under colour_scale)."""
+
+        def width(x: str, size: float) -> float:
+            extra = sum(text_width(x[a:b], size, font) for a, b in animate.keyword_spans(x, grow))
+            return text_width(x, size, font) + extra * (animate.KEYWORD_SCALE * 1.05 - 1)
+
         size = sizes[name]
-        size = min(size, size * TEXT_WIDTH / max(1.0, *(text_width(x, size, font) for x in lines)))
+        size = min(size, size * TEXT_WIDTH / max(1.0, *(width(x, size) for x in lines)))
         return size, "" if size == sizes[name] else f"\\fs{size:.0f}"
 
     events: list[tuple[float, float, str, str]] = []
@@ -252,20 +287,15 @@ def build_ass(
         y = layout.top * (n + 0.5) / len(title[:2]) + (8 if n == 0 else -8) * (len(title) > 1)
         name = f"Title{n + 1}"
         body = color_words(line, keywords, KEYWORD_COLOURS[0])
-        events.append(
-            (
-                0.0,
-                duration,
-                name,
-                f"{{\\pos({WIDTH // 2},{y:.0f}){fit([line], name)[1]}}}{body}",
-            )
-        )
+        place = animate.title_entry(title_fx, WIDTH // 2, y, n)
+        events.append((0.0, duration, name, f"{{{place}{fit([line], name)[1]}}}{body}"))
     if credit:
         text = ass_escape(CREDIT[lang] + credit[:40])
         events.append((0.0, duration, "Credit", f"{{\\an1\\pos(40,{CREDIT_Y})}}{text}"))
 
     texts = [{**c, "kind": "dialogue"} for c in cues]
     texts += [{**c, "kind": c.get("kind") if c.get("kind") in KINDS else "reaction"} for c in captions]
+    texts = [c for c in texts if not _third_layer(c, texts)]
     order = list(KINDS)
     colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
     for c in texts:
@@ -274,19 +304,57 @@ def build_ass(
         c["box"] = Box(c["start"], c["end"], (c["text"].count("\n") + 1 + bool(c["label"])) * size + 24)
     placed: list[TimedZone] = []
     home: dict[str, int] = {}
+    bands = _bands(zones, texts, duration) if cover else []
+    if bands:  # the dialogue sits on the band; everything else keeps clear of it
+        longest = max(bands, key=lambda z: sum(_shared(z, c) for c in texts if c["kind"] == "dialogue"))
+        home["dialogue"] = round(sum(longest[2]) / 2)
+        for a, b, (y0, y1) in bands:
+            shape = f"m 0 0 l {WIDTH} 0 l {WIDTH} {y1 - y0:.0f} l 0 {y1 - y0:.0f}"
+            tags = f"\\an7\\pos(0,{y0:.0f})\\bord0\\shad0\\1c&H{_bgr(look.outline or '#000000')}&\\1a&H00&\\p1"
+            events.append((a, b, "Dialogue", f"{{{tags}}}{shape}{{\\p0}}"))
     narrated = 0
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]
         if c["kind"] not in home:
             want = POSITION_Y.get(position, kind.y) if c["kind"] == "dialogue" else kind.y
-            home[c["kind"]] = choose_y(want, [x["box"] for x in texts if x["kind"] == c["kind"]], zones, placed, layout)
+            same = [x["box"] for x in texts if x["kind"] == c["kind"]]
+            home[c["kind"]] = choose_y(want, same, *_around(c["kind"], zones, placed, bands), layout, subjects)
         lines = c["text"].split("\n")
-        size, size_tag = fit(lines, kind.style)
+        grow = keywords if scale_kw and c["kind"] == "narration" else ()
+        size, size_tag = fit(lines, kind.style, grow)
         label = c["label"]
-        y = choose_y(home[c["kind"]], [box], zones, placed, layout)
+        y = choose_y(home[c["kind"]], [box], *_around(c["kind"], zones, placed, bands), layout, subjects)
         placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
-        tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
-        if c["kind"] == "narration":
+        if not animated:
+            tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
+        elif c["kind"] == "emphasis":
+            tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP}"
+        else:
+            effect = "pop" if text_fx == "karaoke" and c["kind"] not in ("narration", "dialogue") else text_fx
+            karaoke = text_fx == "karaoke" and c["kind"] in ("narration", "dialogue")
+            tags = f"\\an5{animate.entry('none' if karaoke else effect, WIDTH // 2, y)}{size_tag}"
+        if animated and c["kind"] in ("narration", "dialogue", "reaction", "inner_voice"):
+            plain = plain_colours.get(kind.style, "&HFFFFFF&")
+            words: Sequence[str] = []
+            colour = accents[0]
+            if c["kind"] == "narration":
+                colour = accents[narrated % len(accents)]
+                words = keywords or [w for w in [prominent(c["text"])] if w]
+                narrated += 1
+            karaoke = text_fx == "karaoke" and c["kind"] in ("narration", "dialogue")
+            highlight_colour = accents[0]
+            if karaoke:
+                tags += animate.karaoke_head(highlight_colour, plain)
+            body = animate.styled(
+                c["text"],
+                words,
+                colour,
+                escape=ass_escape,
+                effect="none" if karaoke else ("pop" if text_fx == "karaoke" else text_fx),
+                scale_keywords=scale_kw and c["kind"] == "narration",
+                karaoke=(c["end"] - c["start"], highlight_colour, plain) if karaoke else None,
+            )
+        elif c["kind"] == "narration":
             colour = accents[narrated % len(accents)]
             body = color_words(c["text"], keywords, colour) if keywords else highlight(c["text"], narrated, accents)
             narrated += 1
@@ -297,9 +365,50 @@ def build_ass(
             body = f"{{\\c{colour}}}{ass_escape(label)}:{{\\c}}\\N{body}"
         events.append((c["start"], c["end"], kind.style, f"{{{tags}}}{body}"))
 
+    def layer(text: str) -> int:
+        """Texts above the bands."""
+        return int(bool(bands) and not text.endswith("{\\p0}"))
+
     rows = [
-        f"Dialogue: 0,{ass_time(a)},{ass_time(b)},{name},,0,0,0,,{text}"
+        f"Dialogue: {layer(text)},{ass_time(a)},{ass_time(b)},{name},,0,0,0,,{text}"
         for a, b, name, text in sorted(events, key=lambda e: e[0])
     ]
     fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     return "\n".join([header, "", "[Events]", fmt, *rows]) + "\n"
+
+
+def _third_layer(c: Mapping, texts: Sequence[Mapping], min_sec: float = 0.3) -> bool:
+    """A reaction caption shown while a narration caption and a dialogue line are both on screen: three layers of
+    text at once are too much to read, and the reaction is the one that says the least."""
+    if c.get("kind") != "reaction":
+        return False
+
+    def over(kind: str) -> bool:
+        return any(
+            x.get("kind") == kind and min(c["end"], x["end"]) - max(c["start"], x["start"]) >= min_sec for x in texts
+        )
+
+    return over("narration") and over("dialogue")
+
+
+def _shared(zone: TimedZone, c: Mapping) -> float:
+    return max(0.0, min(zone[1], c["end"]) - max(zone[0], c["start"]))
+
+
+def _bands(zones: Sequence[TimedZone], texts: Sequence[Mapping], duration: float) -> list[TimedZone]:
+    """The burned-in text zones our dialogue is shown over, while they are in use (inside the video)."""
+    out = []
+    for a, b, z in zones:
+        if any(_shared((a, b, z), c) > 0 for c in texts if c["kind"] == "dialogue"):
+            out.append((max(0.0, a), min(duration, b), z))
+    return out
+
+
+def _around(
+    kind: str, zones: Sequence[TimedZone], placed: Sequence[TimedZone], bands: Sequence[TimedZone]
+) -> tuple[Sequence[TimedZone], Sequence[TimedZone]]:
+    """(burned-in text to avoid, places taken) for one kind of text: with bands, the dialogue need not avoid the text
+    it covers, and the other texts avoid the bands like our own texts."""
+    if not bands:
+        return zones, placed
+    return ((), placed) if kind == "dialogue" else (zones, [*placed, *bands])
