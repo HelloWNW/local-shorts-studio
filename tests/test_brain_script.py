@@ -34,6 +34,7 @@ PLAN = {
     "content_type": "situation",
     "joke": "The owner calls the cat dumb, but put the lid on backwards.",
     "joke_comments": [],
+    "key_detail": "",
     "angle": "The lid is on backwards, so the owner is the dumb one.",
     "setup": "s",
     "twist": "t",
@@ -46,8 +47,9 @@ NOFACT = {"flagged": []}
 
 def joke(n=3, **kw):
     """A joke-check reply that finds the story intact in `n` voice lines."""
-    return {"setup": 1, "misdirection": max(1, n - 1), "payoff": n, "payoff_tells_joke": True, "against": [],
-            "problem": "", **kw}  # fmt: skip
+    return {"setup": 1, "misdirection": max(1, n - 1), "payoff": n, "payoff_tells_joke": True,
+            "payoff_keeps_detail": True, "against": [], "angle_line": n, "restates": [], "title_spoils": False,
+            "title_frames_joke": True, "problem": "", **kw}  # fmt: skip
 
 
 JOKE = joke()
@@ -313,10 +315,11 @@ def test_speechless_clip_gets_a_full_story(tmp_path):
     assert {c["kind"] for c in r["captions"]} == {"narration", "inner_voice", "reaction"}
     assert r["sfx"] == [{"time_sec": 3.0, "category": "funny"}] and r["end_hold_sec"] == 0
     assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "jokecheck", "factcheck"]
-    assert r["joke_check"] == {**{k: JOKE[k] for k in ("setup", "misdirection", "payoff", "against")},
-                               "payoff_tells_joke": True, "problems": []}  # fmt: skip
+    assert r["joke_check"] == {**{k: v for k, v in JOKE.items() if k != "problem"}, "problems": []}
     plan_prompt, write_prompt, joke_prompt, _ = fake.prompts()
     assert "2. いや、よく見て。" in joke_prompt and PLAN["joke"] in joke_prompt
+    # v4: the joke check sees what the frames show and the titles (spoilers, the real joke).
+    assert "[2.0 s] a kitten sits in a box" in joke_prompt and "- バカなのは飼い主でした" in joke_prompt
     # The comments come first, numbered, with their likes; the plan's joke and its sources reach the writer.
     assert plan_prompt.index("C1 [5 likes] the lid is backwards") < plan_prompt.index("a kitten sits in a box")
     assert f"The joke: {PLAN['joke']} (viewers say so: C1)" in write_prompt
@@ -366,9 +369,11 @@ def test_no_markup_reaches_the_screen_or_the_voice(tmp_path):
         captions=[{"start": 1, "end": 2.5, "text": "*え…？*", "kind": "inner_voice", "speaker": "猫"},
                   {"start": 4, "end": 5.5, "text": "*RIP 💀*", "kind": "emphasis", "speaker": ""}],
     )  # fmt: skip
-    with fake_slots([{**PLAN, "characters": ["*猫*"]}, styled, styled, joke(2), NOFACT]) as (slots, fake):
+    filled = {"lines": [{"slot": 3, "text": "**悪いのは飼い主**"}]}  # slot 3 had no words: our voice went quiet
+    with fake_slots([{**PLAN, "characters": ["*猫*"]}, styled, styled, joke(2), filled, NOFACT]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
-    assert [x["text"] for x in r["lines"]] == ["猫がバカだって？", "いや、よく見て。"]  # an emoji is no line
+    # An emoji is no line.
+    assert [x["text"] for x in r["lines"]] == ["猫がバカだって？", "いや、よく見て。", "悪いのは飼い主"]
     assert [c["text"] for c in r["captions"] if c["kind"] != "narration"] == ["え…？", "RIP"]
     assert r["hook_title"][0] == "実はバカだったのは" and r["keywords"] == ["飼い主"] and r["characters"] == ["猫"]
     assert not set("*「」💀✨") & set(json.dumps(r, ensure_ascii=False))
@@ -381,7 +386,8 @@ def test_sounds_that_are_not_words_are_no_dialogue(tmp_path):
     job = make_job(tmp_path, transcript(said, duration=12, words=words), scene__scene=SCENE)
     assert speech_in_clip(load_transcript(job), 0, 12) == [(1, 2)]
     two = _written([_line(1, "見てこれ"), _line(2, "見てこれ")])
-    with fake_slots([PLAN, DIALOGUE, two, two, joke(2), NOFACT]) as (slots, fake):
+    filled = {"lines": [{"slot": 3, "text": "箱の向きが逆"}]}
+    with fake_slots([PLAN, DIALOGUE, two, two, joke(2), filled, NOFACT]) as (slots, fake):
         r = write_script(job, slots, "ja")
     assert [x["source_text"] for x in r["dialogue"]] == ["hey"] and "..." not in fake.prompts()[0]
 
@@ -401,13 +407,17 @@ def test_voiceover_none_still_has_captions(tmp_path):
 def test_clip_times_are_relative_to_the_chosen_segment(tmp_path):
     asr = transcript([sentence(0, 90, "before"), sentence(101, 110, "inside")], duration=600)
     job = make_job(tmp_path, asr, scene__scene=SCENE, highlight__segments={"segments": [{"start": 100, "end": 130}]})
-    six = _written([_line(1, "見てこれ"), *(_line(i, "見てこれ、箱の向きが逆") for i in range(2, 7))])
-    with fake_slots([PLAN, DIALOGUE, six, joke(6), NOFACT]) as (slots, fake):
+    eight = _written([_line(1, "見てこれ"), *(_line(i, "見てこれ、箱の向きが逆") for i in range(2, 9))])
+    with fake_slots([PLAN, DIALOGUE, eight, joke(8), NOFACT]) as (slots, fake):
         r = write_script(job, slots, "ja")
-    assert (r["dialogue"][0]["start"], r["dialogue"][0]["end"]) == (1.0, 10.0)
+    assert (r["dialogue"][0]["start"], r["dialogue"][0]["source_text"]) == (1.0, "inside")  # in clip time
+    assert r["dialogue"][0]["end"] < 10.0  # shown until our voice cuts in
     assert "[1.0-10.0] inside" in fake.prompts()[0] and "before" not in fake.prompts()[0]
     assert r["lines"][0]["start"] == 0.0  # the intro, over the ducked speech
-    assert all(x["start"] >= 10.2 and x["end"] <= 30 for x in r["lines"][1:])
+    # 9 s of talk that matters is longer than KEY_HOLD_SEC: our voice cuts in about every 4 s (script v4).
+    starts = [x["start"] for x in r["lines"]]
+    assert sum(1 for t in starts if 0 < t < 10) == 2 and all(x["end"] <= 30 for x in r["lines"])
+    assert not [w for w in r["warnings"] if "silent" in w]
 
 
 def test_translated_cues_are_preferred(tmp_path):
@@ -699,7 +709,9 @@ def test_comments_with_string_likes_and_empty_text(tmp_path):
         {"text": "odd", "like_count": "many"},
     ]
     found = top_comments(make_job(tmp_path, transcript([]), comments=raw))
-    assert [(c["text"], c["likes"]) for c in found] == [("the lid", 1234), ("low", 12), ("odd", 0)]
+    # v4: a GIF or sticker is kept once (the most liked), as a sign of how strongly viewers reacted.
+    expected = [("the lid", 1234), ("[GIF reaction]", 900), ("low", 12), ("odd", 0)]
+    assert [(c["text"], c["likes"]) for c in found] == expected
 
 
 # --- script v3 (owner 2026-12-15 night): voice every ~4 s, the joke kept, weak lines -------------------------------
@@ -821,3 +833,139 @@ def test_the_fact_check_looks_for_claims_that_do_not_follow(tmp_path):
     with fake_slots([PLAN, _written(FULL_JA), JOKE, NOFACT]) as (slots, fake):
         write_script(_speechless_job(tmp_path), slots, "ja")
     assert "does not follow" in fake.prompts()[3]
+
+
+# --- script v4 (owner 2026-12-16): our voice every 4 s, titles, our own take, the key detail -------------------------
+
+
+def test_voice_deadline_and_silences():
+    from lss.brain.layers import voice_deadline, voice_silences
+
+    assert voice_deadline(2.0, []) == 6.0
+    assert voice_deadline(2.0, [(5.0, 9.0)]) == 9.0  # a key line of 4 s is not cut into
+    assert voice_deadline(2.0, [(5.0, 12.0)]) == 6.0  # 7 s of it is: longer than KEY_HOLD_SEC
+    assert voice_silences([(0, 2), (5, 7)], [], 10.0) == []
+    assert voice_silences([(0, 2), (7, 8)], [], 10.0) == [(2.0, 7.0)]
+    assert voice_silences([(0, 2), (7, 8)], [(4.0, 8.0)], 10.0) == []  # the key line ends where our voice starts
+    assert voice_silences([(0, 2), (7, 8)], [], 10.0, punch_at=7.0) == []  # a pause of 1 s before the punchline
+    assert voice_silences([(0, 2), (8, 9)], [], 10.0, punch_at=8.0) == [(2.0, 8.0)]  # 2 s: too long a pause
+    assert voice_silences([(0, 2)], [], 9.0) == [(2.0, 9.0)]  # the end of the clip counts
+    assert voice_silences([], [], 9.0) == [(0.0, 9.0)]
+
+
+def _silent(slots, speech, clip):
+    from lss.brain.layers import merge_spans, voice_silences
+    from lss.brain.script import SPEECH_PAD_SEC, voice_end
+
+    voice = [(s, voice_end((s, e))) for s, e in slots]
+    return voice_silences(voice, merge_spans(speech, SPEECH_PAD_SEC), clip)
+
+
+def test_v3_samples_get_a_slot_where_the_voice_went_quiet():
+    """Speech that matters, as in the v3 sample jobs (clip time). v3 planned no slot between 7.7 and 12.3 s (UNO) and
+    between 6.1 and 14.9 s (balloons): too short a pause, or key dialogue that ran for 8.8 s."""
+    uno = [(7.86, 8.32), (8.32, 8.68), (10.34, 11.2), (11.2, 12.12)]
+    slots = voice_slots(uno, 14.025, "full")
+    assert (8.88, 10.14) in slots and _silent(slots, uno, 14.025) == []  # the 1.3 s pause between his lines
+    balloons = [(6.34, 7.4), (7.4, 8.46), (9.02, 10.2), (10.92, 12.5), (12.5, 14.72)]
+    slots = voice_slots(balloons, 23.034, "full")
+    carved = [s for s in slots if 6.3 < s[0] < 14.7]
+    assert carved == [(8.46, 10.46)]  # over the dialogue, from the end of a word
+    assert _silent(slots, balloons, 23.034) == []
+    miata = [(7.76, 9.7), (9.7, 11.64)]  # a key line of 3.9 s in a talking video: kept clear
+    assert voice_slots(miata, 13.1, "minimal")[1:] == [(2.65, 7.56), (11.84, 15.84)]
+
+
+def test_a_talking_video_is_not_talked_over_to_fill_a_silence():
+    assert voice_slots([(0, 17.5)], 17.5, "minimal") == [(0.0, 2.5), (17.7, 20.5)]
+    # A short free moment still gets a short line.
+    assert (8.7, 9.8) in voice_slots([(0, 8.5), (10.0, 17.5)], 17.5, "minimal")
+
+
+def test_align_lines_starts_a_short_line_later_in_its_slot():
+    from lss.brain.script import align_lines
+
+    lines = [{"start": 0.0, "end": 2.5, "text": "クリスマスに一番欲しいものは", "kind": "intro"},  # 14 chars: 1.8 s
+             {"start": 2.65, "end": 7.5, "text": "これは逆", "kind": "comment"},  # 4 chars: 0.5 s, then 6.8 s quiet
+             {"start": 10.0, "end": 12.0, "text": "飼い主だ", "kind": "outro"}]  # fmt: skip
+    got = align_lines(lines, [], "ja", 7.6)
+    assert got[1]["start"] == pytest.approx(14 / 7.6 + 4, abs=0.01)  # as late as the silence before it allows
+    assert align_lines([{**lines[0], "text": "見て"}, *lines[1:]], [], "ja", 7.6)[1]["start"] == pytest.approx(
+        2 / 7.6 + 4, abs=0.01
+    )
+    assert got[0] == lines[0] and got[2] == lines[2] and lines[1]["start"] == 2.65  # a copy
+    assert align_lines(lines[:2], [], "ja", 7.6) == lines[:2]  # the last line stays where it is
+
+
+def test_joke_problems_v4():
+    from lss.brain.script import joke_problems
+
+    texts = ["Christmas list?", "A BMW, a Twingo", "and you. Romantic!", "You lost to a car."]
+    ok = {"setup": 2, "misdirection": 3, "payoff": 4, "payoff_tells_joke": True, "payoff_keeps_detail": True,
+          "against": [], "angle_line": 4, "restates": [2], "title_spoils": False,
+          "title_frames_joke": True}  # fmt: skip
+    assert joke_problems(ok, texts, "j", "the big YOU") == []  # the setup may describe
+    found = joke_problems(
+        {**ok, "angle_line": 0, "restates": [2, 3], "title_spoils": True, "title_frames_joke": False,
+         "payoff_keeps_detail": False}, texts, "you vs the car", "the big YOU",
+    )  # fmt: skip
+    assert any("lost the funniest detail viewers point out: the big YOU" in x for x in found)
+    assert any(x.startswith("no line adds our own take") for x in found)
+    assert [x[:7] for x in found if "only describes" in x] == ["line 3 "]
+    assert any("give the payoff away" in x for x in found) and any(x.endswith("(you vs the car)") for x in found)
+    assert joke_problems({**ok, "payoff_keeps_detail": False}, texts, "j", "") == []  # no detail to keep
+
+
+def test_a_silence_left_by_the_writer_is_filled_with_one_short_call(tmp_path):
+    sparse = [_line(1, "猫がバカだって？", "intro"), _line(3, "悪いのは飼い主！", "outro")]  # nothing in slot 2
+    filled = {"lines": [{"slot": 2, "text": "蓋の向き、逆じゃない？"}]}
+    with fake_slots([PLAN, _written(sparse), _written(sparse), joke(2), filled, NOFACT]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert "our voice is silent from" in fake.prompts()[2] and "write a line for slot 2" in fake.prompts()[2]
+    fill = fake.prompts()[4]
+    assert fill.startswith("Our voice-over goes silent") and "[slot 2: write this line, at most" in fill
+    assert "- 0.0 s: 猫がバカだって？" in fill and PLAN["joke"] in fill
+    assert [x["text"] for x in r["lines"]] == ["猫がバカだって？", "蓋の向き、逆じゃない？", "悪いのは飼い主！"]
+    assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "write", "jokecheck", "gapfill", "factcheck"]
+    assert not [w for w in r["warnings"] if "silent" in w]
+
+
+def test_a_failed_gap_fill_is_a_warning(tmp_path):
+    sparse = [_line(1, "猫がバカだって？", "intro"), _line(3, "悪いのは飼い主！", "outro")]
+    with fake_slots([PLAN, _written(sparse), _written(sparse), joke(2), "{bad", "{bad", NOFACT]) as (slots, _):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert len(r["lines"]) == 2
+    assert any(w.startswith("silent stretches left unfilled") for w in r["warnings"])
+    assert any(w.startswith("our voice is silent from") for w in r["warnings"])
+
+
+def test_key_detail_titles_and_our_own_take_reach_the_model(tmp_path):
+    plan = {**PLAN, "key_detail": "the lid upside down"}
+    spoiler = joke(3, title_spoils=True, restates=[2], angle_line=0)
+    fixed = _written(FULL_JA, hook_title_1="バカなのは", hook_title_2="どっち？")
+    with fake_slots([plan, _written(FULL_JA), spoiler, fixed, NOFACT]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    plan_prompt, write_prompt, joke_prompt, fix, fact = fake.prompts()
+    assert "key_detail" in plan_prompt and "overstated" in plan_prompt
+    assert "Funniest detail (the payoff keeps it): the lid upside down" in write_prompt
+    assert "Never give the payoff or the reveal away" in write_prompt and "our own take" in write_prompt
+    assert "Funniest detail viewers point out: the lid upside down" in joke_prompt
+    assert "give the payoff away" in fix and "only describes what viewers already see" in fix
+    assert "no line adds our own take" in fix and "and the titles" in fix
+    assert "overstated claim" in fact and "colour-blind" in fact
+    assert r["hook_title"] == ["バカなのは", "どっち？"] and r["key_detail"] == "the lid upside down"
+    assert r["joke_check"]["fixed"] is True and r["joke_check"]["title_spoils"] is True
+
+
+def test_the_script_reads_15_comments_and_the_moments_between_frames(tmp_path):
+    from lss.brain.job import context_text, top_comments
+
+    comments = [{"text": f"comment {i}", "likes": 100 - i} for i in range(20)] + [{"text": "", "likes": 5}]
+    scene = {**SCENE, "frames": [{**SCENE["frames"][0], "then": "it tips the box over"}]}
+    job = make_job(tmp_path, transcript([], duration=12.0), scene__scene=scene, comments=comments)
+    assert "[GIF reaction]" in context_text({}, top_comments(job, limit=25))
+    with fake_slots([PLAN, _written(FULL_JA), JOKE, NOFACT]) as (slots, fake):
+        write_script(job, slots, "ja")
+    plan_prompt, _, joke_prompt, _ = fake.prompts()
+    assert "C15 [86 likes] comment 14" in plan_prompt and "C16" not in plan_prompt
+    assert "a kitten sits in a box Then: it tips the box over" in plan_prompt + joke_prompt

@@ -13,9 +13,9 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CommentOptions:
-    top: int = 20  # top-level comments to keep; 0 = none
+    top: int = 50  # top-level comments to keep; 0 = none (script v4: was 20)
     depth: int = 2  # reply levels: 0 = top-level only, 1 = plus direct replies, ...
-    max_replies: int | None = 10  # per comment; None = no cap
+    max_replies: int | None = 3  # per comment; None = no cap (script v4: was 10)
 
     def __post_init__(self) -> None:
         if self.top < 0 or self.depth < 0 or (self.max_replies is not None and self.max_replies < 0):

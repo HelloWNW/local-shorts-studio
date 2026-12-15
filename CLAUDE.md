@@ -187,6 +187,7 @@ Bench tooling uses two environment variables: `LSS_HOST` (required by `run_candi
 | `CLOUDFLARE_LOGIN_TUNNEL_TOKEN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | for session-login | Separate tunnel + Cloudflare Access app for the login host |
 | `MCP_MEDIA_KEY`, `LSS_LIBRARY_DIR` | no | Key for signed video links; host folder for approved videos |
 | `LSS_TTS_URL`, `LSS_TTS_API_KEY` | no | tts service address for `lss tts`; optional bearer token |
+| `LSS_COMMENT_THRESHOLD` | no | Scene stage: fewer useful comments than this (default 5; 0 = off) means about 1 frame/s, up to 30 |
 | `COOKIES_FILE` | no | Optional Netscape cookies file for sites that need login; read by `lss fetch` and the fetch container (path inside it: `/secrets/<name>`, from `./secrets/`) |
 
 ## Contributing

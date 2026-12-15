@@ -311,3 +311,57 @@ def test_text_can_be_located_later(tmp_path):
         assert exact["burned_in_text"]["blocks"][0]["top"] == 0.25 and exact["frames"] == rough["frames"]
         assert locate_burned_in(job, slots) == exact  # a second run has nothing left to do
         assert len(fake.calls("/v1/chat/completions")) == 5
+
+
+# --- script v4: few comments -> look at the video more often -------------------------------------------------------
+
+
+def test_few_comments_are_counted_without_gifs_mentions_or_duplicates(tmp_path, monkeypatch):
+    from lss.brain.job import comment_signal, few_comments
+
+    raw = [{"text": "", "likes": 900}, {"text": "@someone @other", "likes": 50}, {"text": "🔥🔥", "likes": 40},
+           {"text": "Now he gotta eat one more", "likes": 11}, {"text": "now he gotta eat one more", "likes": 3},
+           {"text": "@pal look, give him more cards", "likes": 2}]  # fmt: skip
+    job = make_job(tmp_path, transcript([]), comments=raw)
+    assert comment_signal(job) == (2, 13)
+    monkeypatch.delenv("LSS_COMMENT_THRESHOLD")
+    assert few_comments(job) == "2 useful comment(s), fewer than 5"
+    assert few_comments(job, {"LSS_COMMENT_THRESHOLD": "2"}).startswith("the useful comments have 13 likes")
+    assert few_comments(job, {"LSS_COMMENT_THRESHOLD": "0"}) is None  # switched off
+    many = make_job(tmp_path / "b", transcript([]), comments=[{"text": f"joke {i}", "likes": 9} for i in range(5)])
+    assert few_comments(many) is None
+
+
+def test_dense_frame_times():
+    from lss.brain.scene import DENSE_MAX_FRAMES
+
+    assert len(frame_times(14, sec_per_frame=1.0, max_frames=DENSE_MAX_FRAMES)) == 14
+    assert len(frame_times(60, sec_per_frame=1.0, max_frames=DENSE_MAX_FRAMES)) == 30
+
+
+@needs_ffmpeg
+def test_few_comments_mean_a_frame_a_second_and_what_happens_between(tmp_path, monkeypatch):
+    monkeypatch.delenv("LSS_COMMENT_THRESHOLD")
+    job = make_job(tmp_path, transcript([]), comments=[{"text": "lol", "likes": 1}])
+    _video(job / "reframe/clip.mp4", seconds=5)
+    between = [f"step {i}" for i in range(4)]
+    with fake_slots(vision=[_reply(5, between=between), *[{"blocks": []}] * 4]) as (slots, fake):
+        r = describe_scene(job, slots)
+    assert len(r["frames"]) == 5 and r["sampling"] == "dense" and "fewer than 5" in r["sampling_reason"]
+    assert [f.get("then") for f in r["frames"]] == [*between, None]
+    body = fake.calls("/v1/chat/completions")[0]
+    assert "- between: 4 entries" in body["messages"][-1]["content"][0]["text"]
+    image = (job / r["frames"][0]["path"]).read_bytes()
+    assert image.startswith(b"\xff\xd8\xff")
+
+
+@needs_ffmpeg
+def test_enough_comments_keep_normal_sampling(tmp_path, monkeypatch):
+    monkeypatch.delenv("LSS_COMMENT_THRESHOLD")
+    comments = [{"text": f"the lid is backwards {i}", "likes": 30} for i in range(6)]
+    job = make_job(tmp_path, transcript([]), comments=comments)
+    _video(job / "reframe/clip.mp4", seconds=5)
+    with fake_slots(vision=[_reply(3), *[{"blocks": []}] * 3]) as (slots, fake):
+        r = describe_scene(job, slots)
+    assert (r["sampling"], r["sampling_reason"], len(r["frames"])) == ("normal", None, 3)
+    assert "between" not in fake.calls("/v1/chat/completions")[0]["messages"][-1]["content"][0]["text"]

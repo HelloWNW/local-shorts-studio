@@ -11,7 +11,7 @@ session (session-login, #26) this source reads the comment list the Instagram we
 Each comment: pk, text, created_at, comment_like_count, child_comment_count, user.username. <pk> is the reel's
 shortcode decoded from base64url (the same as yt-dlp's `_id_to_pk`).
 
-Rules (owner, 2026-12-15): up to 150 top-level comments, then replies of the 5 most liked (<= 10 each);
+Rules (owner, 2026-12-15): up to 150 top-level comments, then replies of the 5 most liked (<= 3 each, v4);
 at most one request a second, stop early, never retry, never follow a login or challenge redirect, never
 solve a challenge. Any refusal (login wall, checkpoint, 429) ends the session attempt: the bundle falls back
 to anonymous yt-dlp and adds the job warning `comments_anonymous`. The session is used only for these
@@ -53,7 +53,7 @@ HttpFn = Callable[[str, dict], tuple[int, dict, bytes]]
 class Limits:
     max_top_level: int = 150  # collected before ranking; comments.json keeps the request's `top`
     reply_threads: int = 5  # replies are fetched for this many of the most liked comments
-    max_replies: int = 10  # per thread
+    max_replies: int = 3  # per thread (script v4: was 10)
     max_requests: int = 20  # hard cap per reel
     min_interval: float = 1.0  # seconds between requests
 

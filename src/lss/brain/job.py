@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -111,25 +112,71 @@ def _likes(c: dict) -> int:
         return 0
 
 
-def top_comments(job_dir: Path, limit: int = 10, max_chars: int = 200) -> list[dict]:
-    """The most liked comments with their top reply: {text, likes, reply}. Commenter names are left out on purpose,
-    so they can never reach the output. Comments without letters (emoji only) say nothing about the video.
-    Without like counts the order of the file stands (the platform's own order)."""
+GIF_TEXT = "[GIF reaction]"  # a comment without text: a GIF or sticker, still a sign of how viewers reacted
+SCRIPT_COMMENTS = 15  # comments the script step reads (classify and propose read 5)
+COMMENT_THRESHOLD_ENV, DEFAULT_COMMENT_THRESHOLD = "LSS_COMMENT_THRESHOLD", 5
+MIN_COMMENT_LIKES = 20  # useful comments with fewer likes than this in total say too little about the joke
+
+
+def _raw_comments(job_dir: Path) -> list[dict]:
     raw = read_json(job_dir / "src" / "comments.json", []) or []
     if isinstance(raw, dict):  # {"comments": [...], ...} as well as the plain list
         raw = raw.get("comments") or []
+    return [c for c in raw if isinstance(c, dict)]
+
+
+def _useful(text: str) -> bool:
+    """Text with letters that is more than a mention (@name ...)."""
+    rest = re.sub(r"@[\w.]+", "", text)
+    return any(ch.isalpha() for ch in rest)
+
+
+def top_comments(job_dir: Path, limit: int = 10, max_chars: int = 200) -> list[dict]:
+    """The most liked comments with their top reply: {text, likes, reply}. Commenter names are left out on purpose,
+    so they can never reach the output. Emoji-only and mention-only comments say nothing about the video; a comment
+    without any text is a GIF or sticker and is kept once (the most liked) as GIF_TEXT, a sign of a strong reaction.
+    Without like counts the order of the file stands (the platform's own order)."""
     out: list[dict] = []
     seen: set[str] = set()
-    for c in sorted((c for c in raw if isinstance(c, dict)), key=lambda c: -_likes(c)):
-        text = clean(c.get("text"), max_chars)
-        if not any(ch.isalpha() for ch in text) or text.casefold() in seen:
+    for c in sorted(_raw_comments(job_dir), key=lambda c: -_likes(c)):
+        text = clean(c.get("text"), max_chars) or GIF_TEXT
+        if (text != GIF_TEXT and not _useful(text)) or text.casefold() in seen:
             continue
         seen.add(text.casefold())
         replies = [clean(r.get("text"), max_chars) for r in c.get("replies") or [] if isinstance(r, dict)]
-        out.append({"text": text, "likes": _likes(c), "reply": next((r for r in replies if r), None)})
+        out.append({"text": text, "likes": _likes(c), "reply": next((r for r in replies if _useful(r)), None)})
         if len(out) == limit:
             break
     return out
+
+
+def comment_signal(job_dir: Path) -> tuple[int, int]:
+    """(useful comments, their likes in total): text with letters, not a mention only, no duplicates, no GIFs."""
+    texts: dict[str, int] = {}
+    for c in _raw_comments(job_dir):
+        text = clean(c.get("text"))
+        if _useful(text):
+            texts.setdefault(text.casefold(), _likes(c))
+    return len(texts), sum(texts.values())
+
+
+def few_comments(job_dir: Path, env: dict | None = None) -> str | None:
+    """Why the comments are too few to explain the joke (then the scene stage looks at the video more often), or None.
+    Threshold: $LSS_COMMENT_THRESHOLD useful comments (default 5; 0 switches this off), or MIN_COMMENT_LIKES likes in
+    total."""
+    env = os.environ if env is None else env
+    try:
+        threshold = int(env.get(COMMENT_THRESHOLD_ENV) or DEFAULT_COMMENT_THRESHOLD)
+    except ValueError:
+        threshold = DEFAULT_COMMENT_THRESHOLD
+    if threshold <= 0:  # switched off
+        return None
+    n, likes = comment_signal(job_dir)
+    if n < threshold:
+        return f"{n} useful comment(s), fewer than {threshold}"
+    if likes < MIN_COMMENT_LIKES:
+        return f"the useful comments have {likes} likes in total, fewer than {MIN_COMMENT_LIKES}"
+    return None
 
 
 def context_text(meta: dict, comments: list[dict]) -> str:
@@ -145,6 +192,8 @@ def context_text(meta: dict, comments: list[dict]) -> str:
             likes = f" [{c['likes']} likes]" if c["likes"] else ""
             reply = f" (top reply: {c['reply']})" if c["reply"] else ""
             lines.append(f"C{i}{likes} {c['text']}{reply}")
+        if any(c["text"] == GIF_TEXT for c in comments):
+            lines.append(f"({GIF_TEXT}: a comment that is only a GIF or sticker, no words: a strong reaction)")
     lines += [f"{k}: {v}" for k in ("title", "description") if (v := clean(meta.get(k), 600))]
     return "\n".join(lines) or "(no title, description or comments)"
 

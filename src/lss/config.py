@@ -187,9 +187,9 @@ class InputSettings(_Strict):
 class FetchComments(_Strict):
     """Comment tree kept in the ingest bundle: `top` top-level comments, replies `depth` levels deep."""
 
-    top: int = Field(default=20, ge=0)  # 0 = no comments
+    top: int = Field(default=50, ge=0)  # 0 = no comments (script v4: was 20)
     depth: int = Field(default=2, ge=0)  # 0 = top-level only, 1 = plus direct replies, ...
-    max_replies: int | None = Field(default=10, ge=0)  # per comment; None = no cap
+    max_replies: int | None = Field(default=3, ge=0)  # per comment; None = no cap (script v4: was 10)
 
 
 class FetchSettings(_Strict):
