@@ -12,8 +12,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from lss.classes.model import BUILTIN, EFFECTIVE, MAX_PROPOSED_FROM, Edit, Fit, Status, VideoClass
+from lss.classes.model import BUILTIN, EFFECTIVE, MAX_PROPOSED_FROM, SOUNDS, Edit, Fit, Status, VideoClass
 from lss.config import TtsSettings, TtsVoice
+from lss.sounds.builtin import BUILTIN as BUILTIN_SOUNDS
+from lss.sounds.library import SoundLibrary
 
 DIR_ENV, DEFAULT_DIR = "LSS_CLASSES_DIR", "/data/classes"
 MAX_CLASSES = 20  # they all go into one prompt
@@ -22,7 +24,7 @@ UNUSED = ("disabled", "proposed")  # statuses a video is never given
 
 
 class ClassError(Exception):
-    """`code`: not_found, exists or limit."""
+    """`code`: not_found, exists, limit or invalid (names sounds that are not in the library)."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -76,11 +78,13 @@ def builtin_cats(voices: Mapping[str, TtsVoice] | None = None) -> VideoClass:
                 "voice": {lang: v.model_dump() for lang, v in voices.items() if lang in ("ja", "en")},
                 "subtitles": {"font": "Noto Sans CJK JP", "size_scale": 1.0},
                 "sound": {
-                    "sfx_tags": ["pop", "whoosh", "ding", "boing", "record-scratch", "laugh-short"],
+                    "sfx": {c.id: "all" for c in BUILTIN_SOUNDS if c.kind == "sfx"},
                     "sfx_max": 4,
                     "sfx_volume": 1.0,
                     "duck_db": -12,
                 },
+                "music": {"bgm": {}, "volume": 0.25, "duck_db": -10, "fade_sec": 1.0},
+                "frame": {"background": "#000000", "corner_radius_pct": 0},
             },
             "created_by": "builtin",
         }
@@ -107,8 +111,10 @@ class ClassStore:
         *,
         voices: Mapping[str, TtsVoice] | None = None,
         clock: Callable[[], float] = time.time,
+        sounds: SoundLibrary | None = None,
     ):
         self.dir = Path(folder or os.environ.get(DIR_ENV) or DEFAULT_DIR)
+        self.sounds = sounds or SoundLibrary()
         self.clock = clock
         self._cats = builtin_cats(voices)
         self._lock = threading.RLock()
@@ -135,11 +141,23 @@ class ClassStore:
         return [c for c in self.all().values() if c.status not in UNUSED]
 
     def snapshot(self, cls: VideoClass) -> dict:
-        """The class as it is now, with `effective`: its edit after the fallback to `cats`."""
+        """The class as it is now, with `effective` (its edit after the fallback to `cats`) and `sounds` (the clips
+        its selections stand for now, so a later change of the library does not change a job that has it)."""
         cats = self.all()[BUILTIN]
         base = cats.edit.over(self._cats.edit)
         edit = base if cls.id == BUILTIN else cls.edit.over(base)
-        return {**_dump(cls), EFFECTIVE: edit.model_dump(exclude_none=True)}
+        effective = edit.model_dump(exclude_none=True)
+        if cls.id != BUILTIN and cls.edit.sound.sfx is None:  # a class without a choice gets every category
+            effective["sound"].pop("sfx", None)
+        sfx, sfx_warnings = self.sounds.resolve("sfx", effective["sound"].get("sfx"))
+        bgm, bgm_warnings = self.sounds.resolve("bgm", effective["music"].get("bgm") or {})
+        sounds = {"sfx": sfx, "bgm": bgm, "warnings": sfx_warnings + bgm_warnings}
+        return {**_dump(cls), EFFECTIVE: effective, SOUNDS: sounds}
+
+    def _check_sounds(self, cls: VideoClass) -> None:
+        problems = self.sounds.check("sfx", cls.edit.sound.sfx) + self.sounds.check("bgm", cls.edit.music.bgm)
+        if problems:
+            raise ClassError("invalid", "; ".join(problems[:5]))
 
     def _load(self, path: Path) -> VideoClass | None:
         try:
@@ -194,6 +212,7 @@ class ClassStore:
             return cls
 
     def _add(self, cls: VideoClass) -> None:
+        self._check_sounds(cls)
         with self._lock:
             have = self.all()
             # Also a file that is there but broken: never overwrite what somebody wrote.
@@ -213,6 +232,7 @@ class ClassStore:
             merged = merge_patch(_dump(old), changes)
             merged |= {"version": old.version + 1, "updated_at": self.clock()}
             cls = VideoClass.model_validate(merged)
+            self._check_sounds(cls)
             self._write(cls)
         return cls
 

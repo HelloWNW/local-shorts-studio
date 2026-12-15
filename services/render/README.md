@@ -20,7 +20,7 @@ on the CPU, at low priority (`nice`) and within the container's `cpus` limit. Wi
 `render.concurrency` (default 2) renders run at once; a further request gets `503 busy`. They share the container's
 `cpus` limit, and each takes its own lease, on another card when the first has no room left.
 
-Sound effects come from `sfx/`; only files listed in `sfx/LICENSES.csv` are used.
+Sound effects and background music come from the job's class (docs/sounds.md): built-in clips from `sounds/` in the image (only files listed in `sounds/LICENSES.csv`), the user's clips from `/data/sounds`, mounted read-only.
 
 ## NVENC against libx264
 Measured on a GTX 1080 Ti: an 18.5 s 1080x1920 video with all text layers, container capped at 2 CPUs. SSIM and PSNR

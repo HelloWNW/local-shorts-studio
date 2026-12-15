@@ -36,6 +36,7 @@ services:
       LSS_JOBS_DIR: /data/jobs
       LSS_LIBRARY_DIR: /library  # approved videos (docs/mcp.md)
       LSS_CLASSES_DIR: /data/classes  # one JSON file per class (docs/classes.md)
+      LSS_SOUNDS_DIR: /data/sounds  # uploaded sound clips + library.json (docs/sounds.md)
       LSS_CONFIG: /config/config.yaml
       HOME: /tmp
       LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}  # empty = take no GPU leases
@@ -207,7 +208,7 @@ services:
       HOME: /tmp
       XDG_CACHE_HOME: /tmp/cache  # fontconfig
     volumes:
-      - ${LSS_DATA_DIR:-../data}:/data  # job bundles: reads the stage folders, writes <job>/out
+      - ${LSS_DATA_DIR:-../data}:/data  # job bundles: reads the stage folders, writes <job>/out; reads /data/sounds (docs/sounds.md)
       - ${LSS_CONFIG_FILE:-../config.yaml}:/config/config.yaml:ro
     networks: [lss-internal]
     restart: unless-stopped

@@ -13,6 +13,7 @@
     GET  /classes/<id>/sample.jpg[?job=]   one 9:16 frame of a job of that class (lss.orchestrator.propose)
     GET  /options           what a request may contain
     POST /tts/preview       {"lang", "voice", "text"?} -> audio/wav, ahead of queued tts work (lss.orchestrator.preview)
+    GET  /sounds, /render/options; POST/PATCH/DELETE /sounds/...   sound library, see lss.sounds.routes
     GET  /reviews, /system, /library/...; POST /jobs/<id>/review; GET /jobs/<id>/media/<file>   see lss.review.routes
     GET  /health            {"status": "ok", "queued", "active"}
 
@@ -55,6 +56,7 @@ from lss.review.library import Library
 from lss.review.routes import ReviewRoutes
 from lss.review.service import Reviews
 from lss.review.system import SystemStatus
+from lss.sounds.routes import SoundRoutes
 
 DB_NAME = ".orchestrator.sqlite3"
 MAX_QUEUE = 20
@@ -97,6 +99,7 @@ class Orchestrator:
         self.review_routes = ReviewRoutes(self.reviews, system or SystemStatus(store, runner.jobs_dir))
         propose = self._propose if callable(getattr(runner.stages, "propose_class", None)) else None
         self.proposals = Proposals(store, runner.jobs_dir, self.classes, propose, log=log)
+        self.sound_routes = SoundRoutes(self.classes.sounds, self.classes, log=log)
         self._wake, self._stop = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -162,6 +165,8 @@ class Orchestrator:
     def route(self, method: str, path: str, body: object) -> tuple[int, dict | FileReply]:
         if (answer := self.review_routes.route(method, path, body)) is not None:
             return answer
+        if (answer := self.sound_routes.route(method, path, body)) is not None:
+            return answer
         if (method, path) == ("GET", "/health"):
             return 200, {
                 "status": "ok" if self._thread and self._thread.is_alive() else "degraded",
@@ -207,7 +212,8 @@ class Orchestrator:
         except ValidationError as e:
             return 400, error("bad_request", BAD_INPUT, explain(e))
         except ClassError as e:
-            return 404 if e.code == "not_found" else 409, error(f"class_{e.code}", BAD_INPUT, str(e))
+            status = {"not_found": 404, "invalid": 400}.get(e.code, 409)
+            return status, error(f"class_{e.code}", BAD_INPUT, str(e))
         return None
 
     def _class_changed(self, status: int, class_id: str) -> tuple[int, dict]:
@@ -382,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     preview = tts_preview(runner.jobs_dir, runner.stages)
     orch = Orchestrator(store, runner, library_dir=os.environ.get("LSS_LIBRARY_DIR"), system=system, preview=preview)
     orch.start()
-    server = make_server("orchestrator", orch.route, args.host, args.port)
+    server = make_server("orchestrator", orch.route, args.host, args.port, raw=orch.sound_routes.upload_target)
     log("listening", port=args.port, config=config is not None)
     try:
         server.serve_forever()

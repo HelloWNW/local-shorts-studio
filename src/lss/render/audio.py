@@ -5,18 +5,17 @@ Pure functions; nothing here runs ffmpeg.
 
 from __future__ import annotations
 
-import csv
-import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from lss.sounds.builtin import LEGACY_TAGS
 
 MAX_STRETCH = 0.10
 MAX_HOLD_SEC = 3.0
 LINE_GAP_SEC = 0.05
 DUCK_GAIN = 0.25  # -12 dB
 ATTACK_SEC, RELEASE_SEC = 0.15, 0.35
-TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 
 
 def fit_tempo(duration: float, slot: float, max_stretch: float = MAX_STRETCH) -> float | None:
@@ -99,44 +98,55 @@ def duck_expression(windows: Sequence[tuple[float, float]], gain: float = DUCK_G
 
 @dataclass(frozen=True)
 class Effect:
-    tag: str
+    category: str
     time: float
     path: Path
+    clip: str = ""
 
 
-def load_sfx(root: str | Path) -> dict[str, list[Path]]:
-    """tag -> wav files under <root>/<tag>/. Only files listed in <root>/LICENSES.csv are loaded (README §7.9)."""
-    root = Path(root)
-    table = root / "LICENSES.csv"
-    if not table.is_file():
-        return {}
-    out: dict[str, list[Path]] = {}
-    with table.open(encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            rel = Path(row.get("file") or "")
-            if len(rel.parts) == 2 and TAG_RE.match(rel.parts[0]) and row.get("license") and (root / rel).is_file():
-                out.setdefault(rel.parts[0], []).append(root / rel)
-    return {k: sorted(v) for k, v in out.items()}
+@dataclass(frozen=True)
+class Music:
+    """Background music: one clip, looped or cut to the video, faded, ducked under our voice."""
+
+    category: str
+    clip: str
+    path: Path
+    volume: float = 0.25
+    duck_gain: float = 0.32  # -10 dB
+    fade_sec: float = 1.0
+    gain_db: float = 0.0  # brings the clip to MUSIC_LUFS before `volume`
+
+
+# (category, event index) -> (file, clip id), or None when the category has no usable clip
+Chooser = Callable[[str, int], "tuple[Path, str] | None"]
 
 
 def pick_sfx(
     wanted: Sequence[dict],
-    library: dict[str, list[Path]],
+    choose: Chooser,
     total_sec: float,
     *,
     max_count: int = 5,
     min_gap: float = 3.0,
 ) -> tuple[list[Effect], list[str]]:
-    """Known tags only, at most max_count, at least min_gap seconds apart, inside the video."""
+    """Usable categories only, at most max_count, at least min_gap seconds apart, inside the video. The clip of each
+    event comes from `choose` (random, seeded by the job and the event's index)."""
     out: list[Effect] = []
     warnings: list[str] = []
-    for x in sorted(wanted, key=lambda x: float(x["time_sec"])):
-        tag, at = str(x["tag"]), float(x["time_sec"])
-        files = library.get(tag)
-        if not files:
-            warnings.append(f"sound effect {tag!r} is not in the library")
+    for n, x in enumerate(sorted(wanted, key=lambda x: float(x["time_sec"]))):
+        category, at = sfx_category(x), float(x["time_sec"])
+        found = choose(category, n) if category else None
+        if not found:
+            warnings.append(f"sound effect {category or x!r} has no clip in this class")
         elif not 0 <= at < total_sec or len(out) >= max_count or (out and at - out[-1].time < min_gap):
-            warnings.append(f"sound effect {tag!r} at {at:.1f} s skipped (limit, spacing or outside the video)")
+            warnings.append(f"sound effect {category!r} at {at:.1f} s skipped (limit, spacing or outside the video)")
         else:
-            out.append(Effect(tag, at, files[len(out) % len(files)]))
+            out.append(Effect(category, at, found[0], found[1]))
     return out, warnings
+
+
+def sfx_category(event: dict) -> str:
+    """The category of a script's effect; scripts written before categories have a `tag`."""
+    if event.get("category"):
+        return str(event["category"])
+    return LEGACY_TAGS.get(str(event.get("tag") or ""), ("", ""))[0]

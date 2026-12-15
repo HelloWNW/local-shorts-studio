@@ -28,7 +28,11 @@ def test_cats_is_built_in_and_holds_the_defaults(classes):
     edit = effective(classes, "cats")
     usual = TtsSettings().voices
     assert edit["voice"] == {k: usual[k].model_dump(exclude_none=True) for k in ("ja", "en")}
-    assert edit["sound"] == {"sfx_tags": list(SFX_TAGS), "sfx_max": 4, "sfx_volume": 1.0, "duck_db": -12}
+    every = {c: "all" for c in ("surprise", "funny", "focus", "pop", "transition")}
+    assert edit["sound"] == {"sfx": every, "sfx_max": 4, "sfx_volume": 1.0, "duck_db": -12}
+    assert edit["music"] == {"bgm": {}, "volume": 0.25, "duck_db": -10, "fade_sec": 1.0}
+    assert edit["frame"] == {"background": "#000000", "corner_radius_pct": 0}
+    assert len(SFX_TAGS) == 6
     assert edit["prompts"] == {}
     assert not classes.dir.exists()  # reading creates nothing
 

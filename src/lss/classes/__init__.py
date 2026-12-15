@@ -5,7 +5,20 @@ of `cats`. The classify stage picks the class of a video and saves the class it 
 stages read their settings from that copy (`job_edit`), so a class that changes meanwhile never mixes two looks.
 """
 
-from lss.classes.model import SFX_TAGS, Edit, Fit, Prompts, Sound, SubtitleLook, VideoClass, job_edit, style_note
+from lss.classes.model import (
+    SFX_TAGS,
+    Edit,
+    Fit,
+    Frame,
+    Music,
+    Prompts,
+    Sound,
+    SubtitleLook,
+    VideoClass,
+    job_edit,
+    job_sounds,
+    style_note,
+)
 from lss.classes.store import ClassError, ClassStore
 
 __all__ = [
@@ -14,10 +27,13 @@ __all__ = [
     "ClassStore",
     "Edit",
     "Fit",
+    "Frame",
+    "Music",
     "Prompts",
     "Sound",
     "SubtitleLook",
     "VideoClass",
     "job_edit",
+    "job_sounds",
     "style_note",
 ]

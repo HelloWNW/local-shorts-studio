@@ -8,7 +8,6 @@ import pytest
 
 from brain_fixtures import fake_slots, make_job
 from lss.brain import BrainError, propose_class
-from lss.brain.propose import CATEGORY_TAGS
 from lss.classes import ClassStore
 from lss.classes.store import NewClass
 from lss.orchestrator import store as st
@@ -252,7 +251,9 @@ def test_propose_class_writes_a_valid_class(job, tmp_path):
     ja = new.edit.voice.ja
     assert (ja.reference, ja.speed, ja.tag) == ("bubbly", 1.3, "[cheerful]")
     assert (new.edit.subtitles.primary, new.edit.subtitles.accent) == ("#FFFFFF", "#FF8800")
-    assert new.edit.sound.sfx_tags == CATEGORY_TAGS["funny"] + CATEGORY_TAGS["pop"]  # until the sound library
+    assert new.edit.sound.sfx == {"funny": "all", "pop": "all"}
+    assert new.edit.music.bgm == {"upbeat": "all"}
+    assert (new.edit.frame.background, new.edit.frame.corner_radius_pct) == ("#202020", 6)
     assert new.edit.prompts.persona == "A dog lover."
     (prompt,) = fake.prompts()
     for part in ("Lake day", "A dog jumps.", "it is a dog", "id: dogs", "surprise:", "upbeat:", "bubbly"):

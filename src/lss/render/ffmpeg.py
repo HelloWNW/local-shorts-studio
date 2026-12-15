@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from lss.render.audio import DUCK_GAIN, MAX_STRETCH, Effect, Voice, duck_expression
+from lss.render.audio import DUCK_GAIN, MAX_STRETCH, Effect, Music, Voice, duck_expression
 from lss.subs.ass import HEIGHT, WIDTH, Layout
 
 TARGET_LUFS, TRUE_PEAK, LRA = -14.0, -1.5, 11.0
-MIX_LUFS = {"original": -18.0, "voice": -16.0}  # levels before the final loudnorm
+MIX_LUFS = {"original": -18.0, "voice": -16.0, "music": -20.0}  # levels before the final loudnorm (music: at volume 1)
 SFX_GAIN = 0.5
 MAX_GAIN_DB = 20.0
 MAX_FPS = 60
@@ -124,8 +124,10 @@ def mix_graph(
     effects: Sequence[Effect] = (),
     duck_gain: float = DUCK_GAIN,
     sfx_volume: float = 1.0,
+    music: Music | None = None,
 ) -> str:
-    """Input 0 = clip, then one input per voice line, then one per effect. Output label: [mix]."""
+    """Input 0 = clip, then one input per voice line, then one per effect, then the music (looped by its input
+    options, see `music_input`). Output label: [mix]."""
     parts = []
     if has_audio:
         chain = [AFMT, f"volume={original_gain:.2f}dB"]
@@ -146,22 +148,73 @@ def mix_graph(
     for n, e in enumerate(effects, start=1 + len(voices)):
         parts.append(f"[{n}:a:0]{AFMT},volume={SFX_GAIN * sfx_volume:.3g},adelay={round(e.time * 1000)}:all=1[s{n}]")
         labels.append(f"[s{n}]")
+    if music is not None and music.volume > 0:
+        n = 1 + len(voices) + len(effects)
+        chain = [AFMT, f"atrim=0:{total:.3f}", f"volume={music.gain_db:.2f}dB", f"volume={music.volume:.3g}"]
+        fade = min(music.fade_sec, total / 2)
+        if fade > 0:
+            chain += [f"afade=t=in:d={fade:.3f}", f"afade=t=out:st={total - fade:.3f}:d={fade:.3f}"]
+        duck = duck_expression([(v.start, v.end) for v in voices], music.duck_gain)
+        if duck:
+            chain.append(f"volume='{duck}':eval=frame")
+        parts.append(f"[{n}:a:0]{','.join(chain)}[bgm]")
+        labels.append("[bgm]")
     parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0[mix]")
     return ";\n".join(parts)
 
 
-def video_filter(fps: Fraction, hold: float, ass_file: str, layout: Layout) -> str:
-    """Crop the 9:16 clip to the video area, add the black bands, hold the last frame, burn the text."""
-    chain = [
+def music_input(path: Path) -> list[str]:
+    """Input options of the music: looped without end; the graph cuts it to the video."""
+    return ["-stream_loop", "-1", "-i", str(path)]
+
+
+def corner_radius(pct: float, layout: Layout) -> int:
+    """Pixels of a corner radius given in % of the video area's shorter side."""
+    return round(max(0.0, min(50.0, pct)) / 100 * min(WIDTH, layout.video_height))
+
+
+def corner_alpha(width: int, height: int, radius: int) -> str:
+    """geq expression: 255 in the corners outside the rounded rectangle, 0 inside, with one pixel of soft edge."""
+    cx = f"clip(X,{radius},{width - 1 - radius})"
+    cy = f"clip(Y,{radius},{height - 1 - radius})"
+    return f"255-255*clip({radius}+1-hypot(X-{cx},Y-{cy}),0,1)"
+
+
+def video_filter(
+    fps: Fraction, hold: float, ass_file: str, layout: Layout, background: str = "#000000", corner_pct: float = 0.0
+) -> str:
+    """Crop the 9:16 clip to the video area, put it on the background colour (bands and rounded corners), hold the
+    last frame, burn the text. A filter graph: input [0:v:0], output [vout].
+
+    Rounded corners: an image of the video area that is the background colour in the corners and clear elsewhere,
+    drawn once (one frame of geq, looped) and laid over the video, so they cost one overlay per frame."""
+    hexa = background.lstrip("#").upper()
+    colour = f"0x{hexa}"
+    head = [
         f"fps={fps.numerator}/{fps.denominator}",
         f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase",
         f"crop={WIDTH}:{layout.video_height}",
-        f"pad={WIDTH}:{HEIGHT}:0:{layout.top}:black",
         "setsar=1",
+        f"pad={WIDTH}:{HEIGHT}:0:{layout.top}:{colour}",
     ]
+    tail = []
     if hold > 0:
-        chain.append(f"tpad=stop_mode=clone:stop_duration={hold:.3f}")
-    return ",".join([*chain, f"ass={ass_file}", "format=yuv420p"])
+        tail.append(f"tpad=stop_mode=clone:stop_duration={hold:.3f}")
+    tail += [f"ass={ass_file}", "format=yuv420p"]
+    radius = corner_radius(corner_pct, layout)
+    if radius <= 0:
+        return f"[0:v:0]{','.join([*head, *tail])}[vout]"
+    w, h = WIDTH, layout.video_height
+    r, g, b = (int(hexa[i : i + 2], 16) for i in (0, 2, 4))
+    return ";".join(
+        [
+            f"[0:v:0]{','.join(head)}[base]",
+            f"color=c={colour}:s={w}x{h}:d=1,format=rgba,"
+            f"geq=r={r}:g={g}:b={b}:a='{corner_alpha(w, h, radius)}',"
+            "trim=end_frame=1,loop=loop=-1:size=1[corners]",
+            f"[base][corners]overlay=0:{layout.top}:shortest=1:eof_action=endall,{','.join(tail)}[vout]",
+        ]
+    )
 
 
 def loudnorm_filter(m: dict[str, float]) -> str | None:
