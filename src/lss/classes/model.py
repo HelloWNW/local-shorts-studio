@@ -135,8 +135,9 @@ class Effects(_Strict):
 
 
 class Prompts(_Strict):
-    """Plain text added to our own prompts; it never replaces them. An empty text adds nothing."""
+    """Optional writing mode and plain text added to the prompts. An empty text adds nothing."""
 
+    writer: Literal["default", "room"] | None = None
     persona: Prompt | None = None
     highlight: Prompt | None = None
     script: Prompt | None = None

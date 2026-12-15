@@ -74,6 +74,7 @@ When a job is held and its `expected_class` does not exist yet, the text model w
 | `edit.frame` | `background` `#RRGGBB`: colour of the bands above and below the video (default `#000000`); `corner_radius_pct` 0 to 50: rounded corners of the video area, in % of its shorter side (default 0) |
 | `edit.effects` | cuts and text animation, see [Effects](#effects). All optional; `cats` has the look from before effects |
 | `edit.prompts` | plain text, up to 2000 characters each: `persona` (who comments), `highlight` (what makes a good moment), `script` (how to write), `metadata` (title, description, hashtags) |
+| `edit.prompts.writer` | [Writing mode](#writing-mode), either `default` or `room` |
 
 - Every `edit` field is optional. A missing one has the value of `cats`, including changes made to `cats`. A voice counts as one field.
 - Exception: a class without `sound.sfx` gets every sfx category, also ones added later, not the choice of `cats`.
@@ -84,6 +85,25 @@ When a job is held and its `expected_class` does not exist yet, the text model w
 - Unknown keys are refused. A file that cannot be read is skipped with a log line.
 - The voices of the built-in `cats` come from `config.yaml`. Changing `cats` writes a file that keeps the voices of that moment.
 - There can be at most 20 classes.
+
+## Writing mode
+
+To try the writers' room on new jobs for one class, send this merge patch to `PATCH /classes/<id>`.
+
+```json
+{"edit": {"prompts": {"writer": "room"}}}
+```
+
+Use `"default"` to switch back or `null` to inherit the setting from `cats`. The built-in mode is `default`.
+Changing `cats` affects all classes that inherit its mode. Existing jobs keep their class snapshot.
+
+With at least two voice slots, `room` asks the text model to pick the detail that makes the joke work,
+pitch three endings (callback, reversal and deadpan), compare them and write an opening for the winner.
+Only the chosen ending and its setup go to the usual writer. The writer can adapt the wording to the clip.
+The regular timing, joke and fact checks still apply.
+
+Look for `room` in `narration/script.json` under `timings.llm` (one call plus at most one repair).
+If the room fails, the script falls back to the default prompt and records a warning.
 
 ## Effects
 
