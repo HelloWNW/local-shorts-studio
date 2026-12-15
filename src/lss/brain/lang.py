@@ -24,6 +24,8 @@ class Language:
     hook: int  # max units of the opening line: a twist or a question, said in the first 2 s
     hook_example: str
     generic: tuple[str, ...]  # praise that says nothing; the script names the specific detail instead
+    proof: tuple[str, ...]  # words that sell a detail as proof of an opinion ("the badge proves it")
+    story_example: str  # a script that keeps its joke from the hook to the payoff (another video), for the prompt
 
 
 LANGUAGES: dict[str, Language] = {
@@ -34,13 +36,22 @@ LANGUAGES: dict[str, Language] = {
         "(開封, not 开箱)",
         12, "BMWよりツインゴ!?",
         ("最高", "別格", "可愛い", "かわいい", "カワイイ", "すごい", "凄い", "スゴい", "素晴らしい", "綺麗", "きれい",
-         "素敵"),
+         "素敵", "かっこいい", "カッコいい", "カッコイイ", "格好いい", "格好良い", "美しい", "見事", "圧巻"),
+        ("証拠", "証明", "何よりの証"),
+        "0.0 クリスマスに一番欲しいものは？ / 2.6 BMWに、ルノーのツインゴ。 / 5.2 そして最後に、大きく「君」。 / "
+        "7.8 なんだ、意外とロマンチック… / 10.9 って、ツインゴの映像始まったぞ。 / "
+        "14.0 しかもエンブレムまでじっくり。 / 17.0 君、完全に車に負けてる。",
     ),
     "en": Language(
         "English", "Latn", "words", 3.2, 24, 30, 4,
         "casual spoken English of a popular Shorts narrator (short punchy sentences, contractions)",
         6, "Wait, the Twingo wins?",
-        ("amazing", "awesome", "so cute", "adorable", "the best", "incredible", "beautiful", "stunning"),
+        ("amazing", "awesome", "so cute", "adorable", "the best", "incredible", "beautiful", "stunning", "so cool",
+         "gorgeous", "legendary", "iconic"),
+        ("proof", "proves", "evidence"),
+        "0.0 What's top of the Christmas list? / 2.6 A BMW, a Renault Twingo... / 5.2 and, in big letters, you. / "
+        "7.8 Aw, romantic after all... / 10.9 Wait, why is the Twingo video starting? / 14.0 Now a close-up of the "
+        "badge. / 17.0 You just lost to a car.",
     ),
 }  # fmt: skip
 
@@ -72,12 +83,21 @@ def budget(seconds: float, code: str, per_sec: float) -> int:
     return max(1, int(seconds * per_sec))
 
 
+def _found(words: Sequence[str], text: str, code: str) -> list[str]:
+    low = text.casefold()
+    if language(code).unit == "words":
+        return [w for w in words if re.search(rf"(?<!\w){re.escape(w.casefold())}(?!\w)", low)]
+    return [w for w in words if w.casefold() in low]
+
+
 def generic_words(text: str, code: str) -> list[str]:
     """The generic praise words in `text` (case ignored)."""
-    lang, low = language(code), text.casefold()
-    if lang.unit == "words":
-        return [w for w in lang.generic if re.search(rf"(?<!\w){re.escape(w.casefold())}(?!\w)", low)]
-    return [w for w in lang.generic if w.casefold() in low]
+    return _found(language(code).generic, text, code)
+
+
+def proof_words(text: str, code: str) -> list[str]:
+    """Words in `text` that sell a detail as proof ("the 16V badge is the proof"): a joke never needs one."""
+    return _found(language(code).proof, text, code)
 
 
 def wrong_language(texts: Sequence[str], code: str) -> bool:

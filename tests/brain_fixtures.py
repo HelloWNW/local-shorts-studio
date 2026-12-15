@@ -45,8 +45,12 @@ class ScriptedLlama(FakeLlama):
         super().__init__(models)
         self._replies = list(replies)
         self.reply = self._next
+        self.ran_out = False
 
     def _next(self, body: dict) -> str:
+        if not self._replies:  # not JSON: the call fails at once instead of waiting for transport retries
+            self.ran_out = True
+            return "out of scripted replies"
         r = self._replies.pop(0)
         return r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)
 
@@ -65,3 +69,7 @@ def fake_slots(text: list | None = None, vision: list | None = None):
     with ScriptedLlama(["text-llm"], text or []) as a, ScriptedLlama(["vlm"], vision or []) as b:
         env = {"LSS_LLM_TEXT_URL": a.url, "LSS_LLM_VISION_URL": b.url}
         yield open_slots(env=env, poll=0), (a if text is not None else b)
+        for fake in (a, b):  # the test scripted the conversation it expected
+            asked = [x.splitlines()[0][:50] for x in fake.prompts()]
+            assert not fake.ran_out, f"the code asked more often than the test scripted: {asked}"
+        assert not a._replies, f"scripted text replies left over: {a._replies}"

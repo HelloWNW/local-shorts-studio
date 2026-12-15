@@ -15,6 +15,7 @@ Span = tuple[float, float]
 MIN_SHOWN_SEC = 0.8  # a caption shorter than this can't be read
 SHIFT_SEC = 1.5  # how far a caption may move to find a free moment
 MAX_QUIET_SEC = 3.0  # longest stretch without our voice or any caption
+MAX_VOICE_GAP_SEC = 4.0  # longest stretch without our voice or dialogue that matters (script v3)
 PAUSE_BEFORE_PUNCH_SEC = 4.5  # a deliberate pause right before the punchline may be this long
 
 
@@ -89,12 +90,14 @@ def one_layer(
     return sorted([*narration, *placed], key=lambda c: c["start"]), said
 
 
-def quiet_stretches(spans: Sequence[Span], clip: float, punch_at: float | None = None) -> list[Span]:
-    """Stretches longer than MAX_QUIET_SEC in [0, clip] that no span covers. The one that ends at the punchline
-    (`punch_at`, within 0.5 s) may last up to PAUSE_BEFORE_PUNCH_SEC: a deliberate pause."""
+def quiet_stretches(
+    spans: Sequence[Span], clip: float, punch_at: float | None = None, limit: float = MAX_QUIET_SEC
+) -> list[Span]:
+    """Stretches longer than `limit` in [0, clip] that no span covers. The one that ends at the punchline
+    (`punch_at`, within 0.5 s) may last up to PAUSE_BEFORE_PUNCH_SEC (or `limit`, if longer): a deliberate pause."""
     out = []
+    pause = max(limit, PAUSE_BEFORE_PUNCH_SEC)
     for a, b in free_windows(spans, 0.0, clip):
-        limit = PAUSE_BEFORE_PUNCH_SEC if punch_at is not None and abs(b - punch_at) <= 0.5 else MAX_QUIET_SEC
-        if b - a > limit:
+        if b - a > (pause if punch_at is not None and abs(b - punch_at) <= 0.5 else limit):
             out.append((round(a, 2), round(b, 2)))
     return out

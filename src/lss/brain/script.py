@@ -12,6 +12,7 @@ The code then enforces what a weak model forgets: the hook's length, one caption
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections.abc import Sequence
@@ -38,11 +39,12 @@ from lss.brain.lang import (
     language,
     narration_captions,
     plain,
+    proof_words,
     rate,
     units,
     wrong_language,
 )
-from lss.brain.layers import merge_spans, one_layer, quiet_stretches
+from lss.brain.layers import MAX_VOICE_GAP_SEC, merge_spans, one_layer, quiet_stretches
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings, traced_script
 from lss.classes.model import SFX_TAGS, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
@@ -59,7 +61,6 @@ MAX_HASHTAGS = 8
 MAX_HOLD_SEC = 3.0  # the last frame may be held this long for a closing remark
 SPEECH_PAD_SEC = 0.2  # distance kept from the original speech
 MIN_SLOT_SEC, SLOT_SEC, SLOT_GAP_SEC = 1.5, 4.0, 0.15
-MINIMAL_LINES = 2
 INTRO_SEC = 2.5  # the opening line, spoken over the speech when the video starts with someone talking
 INTRO_LATEST_SEC = 0.3  # global rule: narration starts every video, at the latest this far in
 CUT_RATIO_FULL = 0.5  # a clip that keeps less than this of its source needs the story told
@@ -74,6 +75,7 @@ SYSTEM = (
     "and spoken exactly as it is: plain text only, no markdown, no asterisks, no emoji, no quotation marks around it."
 )
 INT: dict = {"type": "integer"}
+BOOL: dict = {"type": "boolean"}
 MAX_JOKE_COMMENTS = 5
 
 
@@ -128,13 +130,23 @@ def intro_slot(speech: Sequence[Span], clip: float) -> Span:
     return 0.0, max(min(clip, INTRO_SEC), min(clip, MIN_SLOT_SEC))
 
 
-def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]:
-    """Where voice lines go, in clip time. Slot 1 is always the intro at 0 s (`intro_slot`).
+def protected_speech(speech: Sequence[Span], dialogue: Sequence[dict]) -> list[Span]:
+    """The speech our voice must not talk over (script v3): the words inside dialogue lines that carry the story
+    (`key`). Exclamations, greetings, crowd and singing may be talked over, ducked. Without labelled dialogue (the
+    dialogue step failed) all speech is kept clear, as before."""
+    if not dialogue:
+        return list(speech)
+    keys = [(float(c["start"]), float(c["end"])) for c in dialogue if c.get("key")]
+    return [(s, e) for s, e in speech if any(s < b and e > a for a, b in keys)]
 
-    minimal: the intro and the longest pause after it; after the clip's end the last frame can be held for a
-    closing remark.
-    full: the intro, then all free time cut into slots of about SLOT_SEC. If there is hardly any, the voice talks
-    over the speech.
+
+def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]:
+    """Where voice lines go, in clip time. `speech`: what must stay clear (`protected_speech`). Slot 1 is always the
+    intro at 0 s (`intro_slot`); after it all free time is cut into slots of about SLOT_SEC, so that our voice can
+    speak at least every ~4 s (script v3: a 12 s silence after the hook lost the viewers).
+
+    minimal: free time only; when the speech runs to the end, the last frame is held for a closing remark.
+    full: if there is hardly any free time, the voice talks over the speech.
     """
     if level == "none":
         return []
@@ -146,11 +158,14 @@ def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]
         return [g for g in spans if g[1] - g[0] >= MIN_SLOT_SEC]
 
     if level == "minimal":
-        gaps = [(s, min(e, s + SLOT_SEC)) for s, e in free(clip + MAX_HOLD_SEC)]
-        return [intro, *sorted(sorted(gaps, key=lambda g: g[0] - g[1])[: MINIMAL_LINES - 1])]
-    gaps = free(clip)
-    if sum(e - s for s, e in gaps) + intro[1] < MIN_FREE_RATIO * clip:
-        gaps = [(after, clip)] if clip - after >= MIN_SLOT_SEC else []
+        gaps = free(clip + MAX_HOLD_SEC)
+        if gaps and gaps[-1][1] > clip:  # hold the last frame only when the clip has no room left at its end
+            s, e = gaps[-1]
+            gaps[-1] = (s, clip) if clip - s >= MIN_SLOT_SEC else (s, min(e, s + SLOT_SEC))
+    else:
+        gaps = free(clip)
+        if sum(e - s for s, e in gaps) + intro[1] < MIN_FREE_RATIO * clip:
+            gaps = [(after, clip)] if clip - after >= MIN_SLOT_SEC else []
     out = [intro]
     for s, e in gaps:
         n = max(1, round((e - s) / SLOT_SEC))
@@ -209,8 +224,10 @@ Return:
 - joke_comments: {cite}
 - angle: one sentence, our own take on that joke: an opinion, a comparison or a running premise of the series, not a
   retelling of what happens.
-- setup, twist, punchline: one short sentence each, a small story: setup (what we expect), twist (what really happens),
-  punchline (our verdict). Each must be something seen, said or pointed out in a comment.
+- setup, twist, punchline: one short sentence each, the joke told as a small story in three steps: setup (what the
+  video makes us expect), twist (the misdirection or reveal: what really happens), punchline (the payoff: the joke
+  itself, said plainly, as our verdict). Each must be something seen, said or pointed out in a comment, and the
+  punchline must agree with the joke: never soften it or take it back.
 - callback: a detail from the first seconds that the last line can come back to.
 - characters: short labels in {lang_name} for who appears (like "man", "cat"), used above captions."""
 
@@ -239,6 +256,8 @@ Lines, in order:
 For every line return:
 - id: its number.
 - speaker: who says it, one of {", ".join(plan["characters"]) or "(no labels)"}; empty string if you can't tell.
+- key: true if a viewer must read this line to get the joke or the story; false for exclamations, greetings, filler,
+  cheering, singing and lines that only say what is seen anyway (our commentary may talk over those).
 {task}"""
 
 
@@ -253,29 +272,34 @@ def _write_prompt(
     n_sfx: int,
     sfx: dict[str, str] | None = None,
     bgm: dict[str, str] | None = None,
+    speech: Sequence[Span] = (),
 ) -> str:
+    """`speech`: when somebody speaks (clip time); a slot over it is marked, our voice talks over it (ducked)."""
     lang = language(code)
     if slots:
         rows = "\n".join(
             f"- slot {i}: {s:.1f}-{e:.1f} s, at most {slot_limit(i, e - s, code, per_sec)} {lang.unit}"
             + (" (opens the video: kind intro, the hook)" if i == 1 else "")
             + (" (after the video ends: closing remark)" if i > 1 and s >= clip - 0.5 else "")
+            + (" (over their talk, which is turned down)" if i > 1 and any(a < e and b > s for a, b in speech) else "")
             for i, (s, e) in enumerate(slots, 1)
         )
         amount = (
-            "Fill every slot. Together the lines tell one small story: setup, twist, then your verdict as the last "
-            "line, coming back to the callback."
-            if level == "full"
-            else "The video speaks for itself: besides slot 1, use a slot only for a remark that adds a laugh or a "
-            "judgement."
+            "Fill every slot: our voice speaks at least every 4 s. The only slot you may leave empty is the one right "
+            "before the punchline, for a short pause."
         )
         voice = f"""- lines: what our voice says, one line per slot.
 {rows}
   {amount}
+  The lines tell the joke as one small story, in this order: setup (what we are led to expect), misdirection
+  (the twist), payoff (the joke itself, said plainly, as the last or second-to-last line), and the last line comes
+  back to the callback. No line may contradict, soften or take back the joke.
   Slot 1 is always used: our voice opens every video at 0 s with the hook (kind intro), before anything else. The
   hook is a twist or a question that makes people stay, at most {lang.hook} {lang.unit}, like: {lang.hook_example}
   Each line must match what is on screen at that time. Use 60 to 100% of the limit; longer lines get cut.
-  kind: intro (hook, slot 1 only), comment (reaction), critique (opinion or verdict), outro (closing remark)."""
+  kind: intro (hook, slot 1 only), comment (reaction), critique (opinion or verdict), outro (closing remark).
+  How another video's script kept its joke from the hook to the payoff (seconds and line; don't copy it, it is
+  about something else): {lang.story_example}"""
     else:
         voice = "- lines: empty list (this short has no voice-over)."
     sfx = sfx or {}
@@ -310,6 +334,7 @@ Rules:
 - Never leave more than 3 s without our voice or a caption, except one short pause right before the punchline. Make
   an observation at least every 4 s: something specific that is on screen right then.
 - No generic praise ({generic}): name the exact detail that makes it special instead.
+- A detail is never "proof" of an opinion (no "the badge proves it's the right choice"): say what it shows.
 - Only one text is on screen at a time: captions show only while our voice is silent and nobody's words are
   subtitled, so put them in the pauses.
 
@@ -435,15 +460,34 @@ def ensure_intro(
     return [{"start": 0.0, "end": round(slot[1], 3), "text": text, "kind": "intro"}, *lines]
 
 
-def planned_spans(d: dict, places: list[Span], dialogue: list[dict], lang: str, per_sec: float) -> list[Span]:
-    """What a written reply would put on screen, before any clean-up: the lines (as long as they take to say),
-    the captions and the dialogue."""
-    out = [(c["start"], c["end"]) for c in dialogue]
+def spoken_spans(d: dict, places: list[Span], lang: str, per_sec: float) -> list[Span]:
+    """When the lines of a written reply are spoken: from the start of their slot, as long as they take to say."""
+    out = []
     for x in d["lines"]:
         if 1 <= x["slot"] <= len(places) and has_words(x["text"]):
             s, e = places[x["slot"] - 1]
             out.append((s, s + min(e - s, units(plain(x["text"]), lang) / per_sec)))
+    return out
+
+
+def planned_spans(d: dict, places: list[Span], dialogue: list[dict], lang: str, per_sec: float) -> list[Span]:
+    """What a written reply would put on screen, before any clean-up: the lines (as long as they take to say),
+    the captions and the dialogue."""
+    out = [(c["start"], c["end"]) for c in dialogue] + spoken_spans(d, places, lang, per_sec)
     out += [(float(c["start"]), min(float(c["end"]), float(c["start"]) + MAX_CAPTION_SEC)) for c in d["captions"]]
+    return out
+
+
+def voice_gaps(
+    d: dict, places: list[Span], kept: Sequence[Span], clip: float, lang: str, per_sec: float
+) -> list[tuple[Span, int | None]]:
+    """Stretches longer than MAX_VOICE_GAP_SEC without our voice or speech that matters (`kept`), except a short
+    pause before the punchline; each with the first slot inside it (None if there is none)."""
+    spans = [*kept, *spoken_spans(d, places, lang, per_sec)]
+    out = []
+    for a, b in quiet_stretches(spans, clip, punch_at(d, places), MAX_VOICE_GAP_SEC):
+        slot = next((i for i, (s, e) in enumerate(places, 1) if a - 0.2 <= s < b), None)
+        out.append(((a, b), slot))
     return out
 
 
@@ -561,9 +605,12 @@ Texts:
 
 Flag a text only if it states something about the real world as true (animals and how they see, hear or behave,
 car makes and models and their specs, brands, places, history, science) that is wrong, or that you are not sure about
-and the material above does not show or say. Jokes, opinions, exaggeration, and the playful imagined thoughts of an
-animal or a person are fine, as is anything the material shows or says. Most texts are fine: flag few.
-Example of a wrong claim: "cats see everything in black and white" (cats do see some colours, mainly blue and yellow).
+and the material above does not show or say. Also flag a claim that does not follow: a detail sold as proof or as
+the reason for an opinion it cannot prove ("the 16V badge proves it is the right choice"). Jokes, opinions,
+exaggeration, and the playful imagined thoughts of an animal or a person are fine, as is anything the material shows
+or says. Most texts are fine: flag few.
+Example of a wrong claim: "cats see everything in black and white" (cats do see some colours, mainly blue and yellow);
+"cats can't see colours" is wrong too.
 
 Return flagged: for each flagged text, its id, the problem in a few English words, and fix: the text rewritten in
 {name} without the wrong claim, same tone and about the same length; an empty string if it should be dropped."""
@@ -594,6 +641,60 @@ Return flagged: for each flagged text, its id, the problem in a few English word
     return flagged, drop
 
 
+def joke_problems(verdict: dict, texts: Sequence[str], joke: str) -> list[str]:
+    """What the joke check found wrong, as advice for a rewrite: the setup, misdirection and payoff must be there and
+    in this order, the payoff must say the joke, and no line may go against it. Ids count from 1; 0 = missing."""
+    n = len(texts)
+    parts = {k: int(verdict.get(k) or 0) for k in ("setup", "misdirection", "payoff")}
+    parts = {k: v if 1 <= v <= n else 0 for k, v in parts.items()}
+    problems = [f"no line is the {k} of the joke" for k, v in parts.items() if not v]
+    setup, twist, payoff = parts.values()
+    if all(parts.values()) and not setup <= twist < payoff:
+        problems.append(
+            f"the story is out of order (setup: line {setup}, misdirection: line {twist}, payoff: line {payoff}): "
+            "setup first, then the misdirection, then the payoff"
+        )
+    if payoff and not verdict.get("payoff_tells_joke"):
+        problems.append(f"the payoff (line {payoff}, {texts[payoff - 1]!r}) must say the joke itself: {joke}")
+    for i in sorted({int(x) for x in verdict.get("against") or [] if 1 <= int(x) <= n}):
+        problems.append(f"line {i} ({texts[i - 1]!r}) contradicts or undercuts the joke: rewrite it to support it")
+    return problems
+
+
+def _joke_check(slots, system: dict, plan: dict, texts: list[str], lang: str, calls: list[dict]) -> dict:
+    """Script v3: the plan finds the joke, but a weak writer loses it (lines that contradict it, a payoff that never
+    says it). One short call reads the voice lines in order and says which line is the setup, the misdirection and
+    the payoff, whether the payoff says the joke, and which lines go against it. Returns {setup, misdirection,
+    payoff, payoff_tells_joke, against, problems}."""
+    ids = list(range(0, len(texts) + 1))
+    rows = "\n".join(f"{i}. {x}" for i, x in enumerate(texts, 1))
+    prompt = f"""Check that this short's voice-over tells its joke. The lines are in {language(lang).name}, in order.
+
+The joke: {plan.get("joke") or plan["angle"]}
+Planned story: setup: {plan["setup"]} / misdirection: {plan["twist"]} / payoff: {plan["punchline"]}
+
+Lines:
+{rows}
+
+Return:
+- setup: the number of the line that sets up what we expect; 0 if none does.
+- misdirection: the number of the line with the misdirection or twist; 0 if none.
+- payoff: the number of the line that delivers the joke; 0 if no line does.
+- payoff_tells_joke: true only if that payoff line itself says the joke above (in other words is fine).
+- against: the numbers of lines that contradict the joke, soften it, take it back or make a different point that
+  undercuts it (like a comeback for the one the joke is on). Usually none.
+- problem: one short English sentence on what is wrong, or an empty string."""
+    num, line = {"type": "integer", "enum": ids}, {"type": "integer", "enum": ids[1:] or [1]}
+    schema = obj(setup=num, misdirection=num, payoff=num, payoff_tells_joke=BOOL,
+                 against=arr(line, max_items=len(texts)), problem=STR)  # fmt: skip
+    reply = ask(
+        slots, "text_llm", [system, user_message(prompt)], schema, step="jokecheck", max_tokens=300, temperature=0.1
+    )
+    calls += reply.calls
+    verdict = {k: reply.data[k] for k in ("setup", "misdirection", "payoff", "payoff_tells_joke", "against")}
+    return {**verdict, "problems": joke_problems(verdict, texts, plan.get("joke") or plan["angle"])}
+
+
 # ---------- stage ----------
 
 
@@ -617,7 +718,7 @@ def _source_cues(job_dir: Path, t: Transcript, start: float, end: float) -> list
 def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], lang: str, translate: bool):
     """(dialogue captions with speaker labels, timing records). Text that needs no translation is kept as it is."""
     ids = list(range(1, len(cues) + 1))
-    item = obj(id={"type": "integer", "enum": ids}, speaker=enum(*plan["characters"], ""), text=STR)
+    item = obj(id={"type": "integer", "enum": ids}, speaker=enum(*plan["characters"], ""), key=BOOL, text=STR)
 
     def check(d: dict) -> list[str]:
         problems = []
@@ -639,6 +740,7 @@ def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], 
             "end": c["end"],
             "text": plain(clean(by_id[i]["text"])) if translate else c["source_text"],
             "speaker": by_id[i]["speaker"] or None,
+            "key": bool(by_id[i]["key"]),
             "source_text": c["source_text"],
         }
         for i, c in enumerate(cues, 1)
@@ -724,7 +826,6 @@ def write_script(
     level = voice_level(
         voiceover or settings.voiceover, content_type, speechless=not speech, cut_ratio=clip / source if source else 1.0
     )
-    places = voice_slots(speech, clip, level)
     dialogue: list[dict] = []
     if cues := _source_cues(job_dir, t, start, end):
         try:
@@ -732,6 +833,8 @@ def write_script(
             calls = calls + used
         except BrainError as e:  # the plain translation in subs/cues.json still works
             warnings.append(f"no speaker-labelled dialogue: {e}")
+    clear = protected_speech(speech, dialogue)
+    places = voice_slots(clear, clip, level)
 
     def check(d: dict) -> list[str]:
         used = [x["slot"] for x in d["lines"]]
@@ -759,6 +862,11 @@ def write_script(
         for text in texts:
             if found := generic_words(text, lang):
                 problems.append(f"generic praise ({', '.join(found)}) in {text!r}: name the specific detail instead")
+            if found := proof_words(text, lang):
+                problems.append(f"{text!r} sells a detail as proof ({', '.join(found)}): say what it shows instead")
+        for (a, b), slot in voice_gaps(d, places, clear, clip, lang, per_sec) if places else ():
+            where = f"write a line for slot {slot}" if slot else "move a line or add a caption there"
+            problems.append(f"our voice is silent from {a:.1f} to {b:.1f} s: {where} (at least every 4 s)")
         problems += [
             f"nothing is said or shown from {a:.1f} to {b:.1f} s: add a caption there (inner_voice, reaction or "
             "emphasis) or a line in that slot"
@@ -766,14 +874,39 @@ def write_script(
         ]
         return problems
 
-    prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx, sfx_kinds, moods)
+    prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx, sfx_kinds, moods, speech)
+    schema = _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods))
     reply = ask(
-        slots, "text_llm", [writer, user_message(prompt)],
-        _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods)),
-        step="write", check=check, advise=advise, max_tokens=write_tokens(clip), temperature=0.6,
+        slots, "text_llm", [writer, user_message(prompt)], schema, step="write", check=check, advise=advise,
+        max_tokens=write_tokens(clip), temperature=0.6,
     )  # fmt: skip
     d = reply.data
     calls = calls + reply.calls
+    joke_check = None
+    voiced = [plain(x["text"]) for x in sorted(d["lines"], key=lambda x: x["slot"]) if has_words(x["text"])]
+    if len(voiced) >= 2:
+        try:
+            joke_check = _joke_check(slots, system, plan, voiced, lang, calls)
+        except BrainError as e:
+            warnings.append(f"joke check skipped: {e}")
+    if joke_check and joke_check["problems"]:
+        fix = (
+            "The joke got lost in your lines (lines counted from 1, in slot order):\n- "
+            + "\n- ".join(joke_check["problems"])
+            + f"\nThe joke: {plan.get('joke') or plan['angle']}\nRewrite the lines so that setup, misdirection and "
+            "payoff come in this order and the payoff says the joke. Keep every other rule. Send the whole JSON again."
+        )
+        convo = [writer, user_message(prompt), {"role": "assistant", "content": json.dumps(d, ensure_ascii=False)},
+                 user_message(fix)]  # fmt: skip
+        try:
+            fixed = ask(
+                slots, "text_llm", convo, schema, step="jokefix", check=check, max_tokens=write_tokens(clip),
+                temperature=0.4,
+            )  # fmt: skip
+            calls = calls + fixed.calls
+            d, joke_check["fixed"] = fixed.data, True
+        except BrainError as e:
+            warnings.append(f"the joke may be lost: {'; '.join(joke_check['problems'][:2])} ({e})")
     fact_check: list[dict] = []
     try:
         checked = [(d, k) for k in ("hook_title_1", "hook_title_2", "title", "description")]
@@ -820,6 +953,12 @@ def write_script(
     on_screen = [(c["start"], c["end"]) for c in [*captions, *dialogue]]
     last = lines[-1]["start"] if len(lines) > 1 else None
     warnings += [f"quiet from {a:.1f} to {b:.1f} s" for a, b in quiet_stretches(on_screen, clip, last)]
+    if lines:
+        voice = [*clear, *((x["start"], x["start"] + units(x["text"], lang) / per_sec) for x in lines)]
+        warnings += [
+            f"our voice is silent from {a:.1f} to {b:.1f} s"
+            for a, b in quiet_stretches(voice, clip, last, MAX_VOICE_GAP_SEC)
+        ]
     result = {
         "lang": lang,
         "style": "commentary",
@@ -829,6 +968,7 @@ def write_script(
         "joke": clean(plan["joke"]),
         "joke_comments": [comments[n - 1]["text"] for n in plan["joke_comments"]],
         "callback": clean(plan["callback"]),
+        "joke_check": joke_check,
         "fact_check": fact_check,
         "clip_sec": round(clip, 3),
         "hook_title": hook_title,
