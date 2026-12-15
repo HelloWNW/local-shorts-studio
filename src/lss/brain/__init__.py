@@ -5,12 +5,14 @@ Each stage reads a job folder, talks to the inference slots through `lss.slots`,
     classify_video   -> classify/classify.json
     select_highlight -> highlight/segments.json    describe_scene -> scene/scene.json
     write_script     -> narration/script.json      shorten        -> shorter text for the TTS fit loop
+    propose_class    -> a new class for a held video (not a stage: runs after the job ends out_of_class)
 """
 
 from lss.brain.classify import classify_video
 from lss.brain.highlight import HighlightRequest, select_highlight
 from lss.brain.lang import narration_captions
 from lss.brain.llm import BrainError, open_slots
+from lss.brain.propose import propose_class
 from lss.brain.scene import describe_scene, locate_burned_in
 from lss.brain.script import shorten, write_script
 
@@ -22,6 +24,7 @@ __all__ = [
     "locate_burned_in",
     "narration_captions",
     "open_slots",
+    "propose_class",
     "select_highlight",
     "shorten",
     "write_script",

@@ -16,7 +16,9 @@ SFX_TAGS = ("pop", "whoosh", "ding", "boing", "record-scratch", "laugh-short")  
 SNAPSHOT = "classify/class_snapshot.json"
 EFFECTIVE = "effective"  # key of the snapshot: the class's edit with every fallback filled in
 
-Status = Literal["active", "draft", "disabled"]
+Status = Literal["active", "draft", "disabled", "proposed"]  # proposed: written by the model, not used until set
+JOB_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+MAX_PROPOSED_FROM = 20
 FontName = Literal["Noto Sans CJK JP", "Noto Serif CJK JP"]  # each has a Latin sister that other languages get
 Colour = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
 Item = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -96,7 +98,10 @@ class VideoClass(_Strict):
     version: int = Field(default=1, ge=1)
     fit: Fit
     edit: Edit = Edit()
-    created_by: Literal["builtin", "mcp"] = "mcp"
+    created_by: Literal["builtin", "mcp", "auto"] = "mcp"
+    proposed_from: list[Annotated[str, StringConstraints(pattern=JOB_ID)]] = Field(
+        default_factory=list, max_length=MAX_PROPOSED_FROM
+    )  # held jobs the automatic proposal was made for (newest last)
     created_at: float = 0.0
     updated_at: float = 0.0
 

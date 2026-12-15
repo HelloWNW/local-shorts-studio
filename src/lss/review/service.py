@@ -1,7 +1,9 @@
 """Review decisions on finished jobs.
 
-Approve: copy to the library (verified) -> record it in the store -> delete the job folder. A crash leaves either a
-job that still waits for its review, or an approved job whose folder `recover` deletes at the next start.
+Approve answers at once with `approving`; the copy runs in the background, one at a time: copy to the library
+(verified) -> record it in the store -> delete the job folder. A copy that fails puts the job back to `pending` with
+`review_error`. A crash leaves a job that is still `approving` (its copy starts again at the next start), or an approved
+job whose folder `recover` deletes at the next start.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import re
 import shutil
 import threading
+from collections import deque
 from pathlib import Path
 
 from lss.orchestrator import store as st
@@ -18,7 +21,7 @@ from lss.orchestrator.store import JobStore
 from lss.review.library import Library, LibraryError
 from lss.review.youtube import MockYouTube
 
-STATUSES = (st.PENDING, st.APPROVED, st.REJECTED)
+STATUSES = (st.PENDING, st.APPROVING, st.APPROVED, st.REJECTED)
 MAX_PAGE = 50
 MAX_REASON = 2000
 TRASH = ".trash-"
@@ -46,11 +49,14 @@ class Reviews:
         self.uploader = uploader or MockYouTube()
         self.log = log or (lambda event, **fields: None)
         self._moving = threading.Lock()  # one copy at a time: the library disk is slow
+        self._waiting: deque[str] = deque()  # approvals whose copy has not finished
+        self._queue_lock = threading.Lock()
+        self._worker: threading.Thread | None = None
 
     # ---------- decisions ----------
     def decide(self, job_id: str, decision: str, reason: str | None = None) -> dict:
         if decision == "approve":
-            return self.approve(job_id)
+            return self.begin_approve(job_id)
         reason = (reason or "").strip()
         if not reason:
             raise ReviewError(400, "reason_required", "a rejection needs a reason")
@@ -68,6 +74,8 @@ class Reviews:
         row = self._reviewable(job_id)
         if row["review"] == st.APPROVED:
             raise ReviewError(409, "already_approved", "the video is already in the library")
+        if row["review"] == st.APPROVING:
+            raise ReviewError(409, "approving", "the video is being copied to the library")
         row = self._settle(row, st.REJECTED, reason=reason)
         self._write_job(row)
         self.log("review", job_id=job_id, review=st.REJECTED)
@@ -103,8 +111,72 @@ class Reviews:
                 keys = ("review", "review_reason", "reviewed_at", "delivered_at")
                 write_json(path, data | {k: row[k] for k in keys})
 
+    def begin_approve(self, job_id: str) -> dict:
+        """Answers at once with `approving`; the copy runs in the background. Safe to repeat."""
+        with self.store._lock:
+            row = self._reviewable(job_id)
+            if row["review"] in (st.APPROVED, st.APPROVING):
+                return self._answer(row)
+            if not (self.jobs_dir / job_id / "out" / "final.mp4").is_file():
+                raise ReviewError(409, "video_missing", "the finished video is not in the job folder")
+            row = self._settle(row, st.APPROVING, review_error=None)
+        self._write_job(row)
+        self.log("review", job_id=job_id, review=st.APPROVING)
+        self._enqueue(job_id)
+        return self._answer(row)
+
+    def _enqueue(self, job_id: str) -> None:
+        with self._queue_lock:
+            if job_id not in self._waiting:
+                self._waiting.append(job_id)
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._copy_all, name="approve", daemon=True)
+                self._worker.start()
+
+    def _copy_all(self) -> None:
+        while True:
+            with self._queue_lock:
+                if not self._waiting:
+                    self._worker = None
+                    return
+                job_id = self._waiting[0]
+            try:
+                self._finish_approve(job_id)
+            except Exception as e:  # noqa: BLE001  the next approval must still run
+                self.log("approve_error", job_id=job_id, error=f"{type(e).__name__}: {e}")
+            finally:
+                with self._queue_lock:
+                    self._waiting.popleft()
+
+    def wait(self, timeout: float = 30.0) -> bool:
+        """Block until every background copy has finished (tests, shutdown). False on timeout."""
+        with self._queue_lock:
+            worker = self._worker
+        if worker:
+            worker.join(timeout)
+            return not worker.is_alive()
+        return True
+
+    def _finish_approve(self, job_id: str) -> None:
+        with self._moving:
+            row = self.store.get(job_id)
+            if row is None or row["status"] != st.SUCCEEDED or row["review"] != st.APPROVING:
+                return  # run again or cancelled meanwhile
+            try:
+                row = self._move(row)
+            except Exception as e:  # noqa: BLE001  whatever it was, the video waits again and nothing is deleted
+                why = str(e) if isinstance(e, ReviewError) else f"the copy failed ({type(e).__name__})"
+                back = self.store.settle_review(row, st.PENDING, note={"error": why}, review_error=why)
+                if back:
+                    self._write_job(back)
+                self.log("review", job_id=job_id, review=st.PENDING, error=why)
+                return
+            self._write_job(row)
+            self.log("review", job_id=job_id, review=st.APPROVED)
+            self._discard(row)
+
     def approve(self, job_id: str) -> dict:
-        """Safe to repeat: an approved job answers as approved."""
+        """The whole approval in this thread (`lss` tools, tests). Safe to repeat."""
         with self._moving:
             row = self._reviewable(job_id)
             if row["review"] != st.APPROVED:
@@ -129,7 +201,7 @@ class Reviews:
             why = str(e) if isinstance(e, LibraryError) else "the library could not be written"
             raise ReviewError(500, "library_failed", f"{why}; nothing was deleted, the video still waits") from e
         try:
-            return self._settle(row, st.APPROVED, library_path=path)
+            return self._settle(row, st.APPROVED, library_path=path, review_error=None)
         except (ReviewError, KeyError):
             self.library.remove(job_id)  # run again or rejected while it was copied
             raise
@@ -141,7 +213,8 @@ class Reviews:
         return new
 
     def _answer(self, row: dict) -> dict:
-        return {k: row[k] for k in ("job_id", "class_id", "review", "review_reason", "reviewed_at", "library_path")}
+        keys = ("job_id", "class_id", "review", "review_reason", "review_error", "reviewed_at", "library_path")
+        return {k: row[k] for k in keys}
 
     def _metadata(self, row: dict, now: float, youtube: dict) -> dict:
         job_dir = self.jobs_dir / row["job_id"]
@@ -191,6 +264,8 @@ class Reviews:
                 row = self.store.get(folder.name) if folder.is_dir() else None
                 if row and row["status"] == st.SUCCEEDED and row["review"] == st.APPROVED:
                     self._discard(row)
+        for row in self.store.reviews(st.APPROVING, None, limit=10_000)[0]:  # copies a restart interrupted
+            self._enqueue(row["job_id"])
 
     # ---------- reading ----------
     def result(self, row: dict) -> dict:
@@ -212,7 +287,7 @@ class Reviews:
             "sha256": row["video_sha256"],
             "size_bytes": row["video_size"],
             "delivered": row["delivered_at"] is not None,
-            **{k: row[k] for k in ("review", "review_reason", "reviewed_at", "history")},
+            **{k: row[k] for k in ("review", "review_reason", "review_error", "reviewed_at", "history")},
         }
 
     def page(self, *, status: str | None = st.PENDING, class_id: str | None = None, limit: int = 20,
@@ -257,5 +332,6 @@ class Reviews:
             "uploader": uploader,
             "platform": platform,
             "has_thumbnail": bool(clip.get("thumbnail")),
-            **{k: row[k] for k in ("review", "review_reason", "reviewed_at", "created_at", "updated_at", "history")},
+            **{k: row[k] for k in ("review", "review_reason", "review_error", "reviewed_at", "history")},
+            **{k: row[k] for k in ("created_at", "updated_at")},
         }

@@ -17,7 +17,20 @@ The `classify` stage runs after the transcription and before anything is cut.
 
 The job ends with the status `out_of_class`. That is not a failure: the job folder stays with the source video, and `GET /held` lists it with the reason and the expected class.
 
-Held jobs are checked again by themselves when a class is added or changed. Each job remembers the class versions it was compared with, so it is checked once per change, also if the change came while the service was down. A job that now fits goes on to a finished video without a new download or transcription. To discard a held job, cancel it.
+Held jobs are checked again by themselves when a class is added or changed (not when a `proposed` class is written or edited: only when it becomes `draft` or `active`). Each job remembers the class versions it was compared with, so it is checked once per change, also if the change came while the service was down. A job that now fits goes on to a finished video without a new download or transcription. To discard a held job, cancel it.
+
+### Proposed classes
+
+When a job is held and its `expected_class` does not exist yet, the text model writes that class in full, so that the owner starts the class editor from a sample instead of an empty form: `fit` (from `expected_class`, the reason and the post), and an edit setup (voice with a built-in reference, font, colours, frame, sound effect categories, a music mood, the four prompt texts). It is saved with `"status": "proposed"`, `"created_by": "auto"` and `"proposed_from": [job ids]`.
+
+- A `proposed` class takes no part in classification, cannot be forced in a request or a rerun, and its changes recheck nothing. Set it to `draft` or `active` (`PATCH /classes/<id>` `{"status": "draft"}`) to use it; that rechecks the held jobs as usual.
+- A second held job that expects the same class only adds its id to `proposed_from` (no new model call; nothing else in the class changes, also not the version).
+- A class that exists as `draft`, `active` or `disabled` is left alone (the classify step missed it: logged). An existing file is never replaced, not even a broken one.
+- The proposal runs in the orchestrator when no job is queued, with the lease of the text model's GPU, one held job at a time. A failure is logged and tried again after 15 minutes, three times at most; the job stays `out_of_class` either way.
+- At most 10 proposals can wait; they do not count towards the 20 classes.
+- Fields that the class model does not have yet (`frame`, `music`, sound categories before the sound library) are left out of the proposal.
+
+`GET /classes/<id>/sample.jpg?job=<id>` is one frame of a job of the class (the middle frame `classify` sampled, centre-cropped to 9:16 and cached as `classify/sample.jpg`). Without `job`: the first of `samples`. `GET /classes/<id>` lists `samples`: up to five job ids with a frame, the jobs it was proposed for first (newest first), then held jobs that expect it, then jobs that were given it. 404 when there is none.
 
 ## Class file
 
@@ -46,7 +59,8 @@ Held jobs are checked again by themselves when a class is added or changed. Each
 | Field | Meaning |
 |---|---|
 | `id` | `a-z`, `0-9`, `-`; 2 to 32 characters; cannot change |
-| `status` | `active` and `draft` classes take part in classification, `disabled` ones do not |
+| `status` | `active` and `draft` classes take part in classification, `disabled` and `proposed` ones do not |
+| `created_by`, `proposed_from` | `builtin`, `mcp` or `auto` (proposed by the model); the held jobs a proposal was written for. Set by the service |
 | `version` | goes up with every change; set by the service |
 | `fit` | what the vision model reads. `description` up to 500 characters, `include` and `exclude` up to 10 items of 120 |
 | `edit.voice.<ja\|en>` | a voice as in `tts.voices` of `config.yaml`: `voice_caption`, `style_caption`, `tag`, `reference` (`cute`, `bubbly`), `seed`, `speed`. The script length follows `speed` |
@@ -72,7 +86,8 @@ classes the pipeline proposed. It uses the routes below through the monitor.
 | Call | Answer |
 |---|---|
 | `GET /classes` | `{"classes": [...]}` |
-| `GET /classes/<id>` | the class plus `effective` |
+| `GET /classes/<id>` | the class plus `effective` and `samples` (job ids) |
+| `GET /classes/<id>/sample.jpg?job=` | one 9:16 frame of a job of the class (see Proposed classes); 404 if none |
 | `POST /classes` `{"id", "name", "fit", "status"?, "edit"?}` | 201 with the class and `rechecking` (held jobs that run again); 409 if the id exists |
 | `PATCH /classes/<id>` with any of `name`, `status`, `fit`, `edit` | JSON merge patch: parts you leave out stay, `null` removes a value |
 | `GET /held` | `{"held": [{"job_id", "url", "title", "uploader", "target_lang", "reason", "expected_class", "confidence", "candidates", "created_at", "held_since"}]}` |
@@ -80,8 +95,8 @@ classes the pipeline proposed. It uses the routes below through the monitor.
 
 ## Adding a class
 
-1. Look at `GET /held`: `expected_class` is a good start for `id`, `name` and `fit`.
-2. Add it with `POST /classes`. Held videos that fit are made right away.
+1. Look at `GET /classes` for a `proposed` class, or at `GET /held`: `expected_class` is a good start for `id`, `name` and `fit`.
+2. Set the proposal to `draft` (or add the class with `POST /classes`). Held videos that fit are made right away.
 3. Look at a finished video, adjust the class with `PATCH`, and make the video again with `rerun`.
 4. Set `status` to `active`.
 

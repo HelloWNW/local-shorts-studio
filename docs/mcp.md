@@ -25,7 +25,7 @@ cloudflared-mcp ──► mcp-gateway (checks the JWT again) ──► orchestra
 | `list_classes`, `get_class` | Classes (edit presets): what fits, edit setup, `version`, `updated_at` |
 | `add_class`, `update_class` | Add a class (always as `draft`) or change one. Held videos are checked again automatically |
 | `list_reviews` | Finished videos by review status (`pending` by default), newest first, grouped by class, with links. `limit` up to 50, `cursor` |
-| `approve_video` | Move the video to the library and delete the job folder, source video included (marked destructive) |
+| `approve_video` | Answers at once with `review: "approving"`; the server then moves the video to the library and deletes the job folder, source video included (marked destructive). Poll `list_reviews`/`get_result` |
 | `reject_video` | Keep the files and record the `reason` (required) |
 | `ack_delivery` | Confirm a downloaded video by its `sha256`; sets `delivered`. Nothing is deleted |
 | `list_held` | Videos that fit no class: `reason` and `expected_class` |
@@ -39,14 +39,14 @@ YouTube upload is a mock: `youtube.status` is `mock_held` and nothing leaves the
 For an agent (for example Muse) that shows the videos in its own dashboard and asks the owner about each one.
 
 1. **List.** Call `list_reviews()`. The answer has one group per class: `{"classes": [{"class_id", "count", "videos": [...]}], "total", "next_cursor"}`. `count` and `total` cover all pages; a group holds only the videos of this page, so merge groups by `class_id` when you load the next page with `cursor`.
-   Each video has `job_id`, `title`, `description`, `hashtags`, `duration_sec`, `source_url`, `uploader`, `class_version`, `class_snapshot` (the class as it was used), `created_at`, `updated_at`, `review`, `review_reason`, `sha256` and `size_bytes` of the video, `delivered` and `history` (`[{status, at, reason?}]`; `delivered` is one of the statuses). Times are Unix seconds.
+   Each video has `job_id`, `title`, `description`, `hashtags`, `duration_sec`, `source_url`, `uploader`, `class_version`, `class_snapshot` (the class as it was used), `created_at`, `updated_at`, `review` (`pending`, `approving`, `approved`, `rejected`), `review_reason`, `review_error`, `sha256` and `size_bytes` of the video, `delivered` and `history` (`[{status, at, reason?, error?}]`; `delivered` is one of the statuses). Times are Unix seconds.
 2. **Download and confirm.** For every video with `delivered: false`, download `video_url` to your own storage, compute the SHA-256 of the file and call `ack_delivery(job_id, sha256)`. On `checksum_mismatch` (a broken download, or the video was edited again) get a fresh link and download again. The server keeps its copy until the decision. After a rerun `delivered` is `false` again and `sha256` is new.
 3. **Play.** Play your own copy, or put `video_url` in `<video src>` and `thumbnail_url` in `<img src>`. The links are signed, need no token, work with seeking (Range) and stop working at `media_expires_at` (1 hour). Do not store them: call `list_reviews` or `get_result` again for fresh ones. Anyone who has a link can watch that one video until it expires.
 4. **Decide.** Two buttons per video, used only by the owner:
-   - **Okay** → `approve_video(job_id)`. It can take up to a minute. Repeating it is safe.
+   - **Okay** → `approve_video(job_id)`. It answers at once with `review: "approving"` while the server copies the video to the library (about a minute; one copy at a time). Poll `list_reviews(status="approving")` or `get_result` every 10-30 seconds: `review` becomes `approved`, or goes back to `pending` with `review_error` if the copy failed (nothing is deleted then; approve again later). Repeating it is safe. A video that is `approving` cannot be rejected.
    - **Not okay** → a text field, then `reject_video(job_id, reason)` with the owner's own words.
    If a call answers `changed`, the video was edited again meanwhile: reload it before deciding.
-5. **Held videos.** `list_held()` shows what fits no class yet. With the owner's consent, `add_class(...)` based on `expected_class`; the held videos are then checked again without further calls. `rerun_job(job_id, class_id)` forces a class.
+5. **Held videos.** `list_held()` shows what fits no class yet. The server proposes a class for each new `expected_class` by itself (`status: "proposed"`, `created_by: "auto"`, `proposed_from`: the held jobs); a proposal is not used until the owner sets it to `draft` or `active` (`update_class(class_id, status="draft")`), and then the held videos are checked again without further calls. Without a proposal, and with the owner's consent, `add_class(...)` based on `expected_class`. `rerun_job(job_id, class_id)` forces a class.
 6. **Status.** Poll `get_system_status()` every 10-30 seconds at most. Show GPU numbers as outdated when `stale` is true. `links.monitor` and `links.sessions`, if set, are pages to open in a new tab; they have their own sign-in.
 
 After approval the same job still answers `get_result`, with working links: the files now come from the library.

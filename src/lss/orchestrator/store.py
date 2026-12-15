@@ -18,6 +18,7 @@ OUT_OF_CLASS = "out_of_class"  # no class fits the video: held with its files un
 ACTIVE = (RUNNING, WAITING_GPU)  # a runner owns the job
 PARKED = (DEFERRED,)  # resumes by itself at next_run_at
 PENDING, APPROVED, REJECTED = "pending", "approved", "rejected"  # the review of a succeeded job
+APPROVING = "approving"  # approved, the copy to the library runs in the background
 FINAL = (SUCCEEDED, FAILED, CANCELLED, OUT_OF_CLASS)
 
 _JSON = ("request", "done", "timings", "live", "warnings", "error", "history")
@@ -47,7 +48,8 @@ _COLUMNS = {
     "video_sha256": "TEXT",
     "video_size": "INTEGER",
     "delivered_at": "REAL",  # the client has its own copy of this video
-    "history": "TEXT NOT NULL DEFAULT '[]'",  # [{"status", "at"[, "reason"]}], reviews and deliveries
+    "history": "TEXT NOT NULL DEFAULT '[]'",  # [{"status", "at"[, "reason"][, "error"]}], reviews and deliveries
+    "review_error": "TEXT",  # why the last approval could not copy the video (it waits again)
 }
 
 
@@ -163,15 +165,18 @@ class JobStore:
             return job
 
     # ---------- review ----------
-    def settle_review(self, seen: dict, review: str, *, reason: str | None = None, **fields: Any) -> dict | None:
-        """Write a review decision, unless the job was run again or reviewed since `seen` was read (then None)."""
+    def settle_review(
+        self, seen: dict, review: str, *, reason: str | None = None, note: dict | None = None, **fields: Any
+    ) -> dict | None:
+        """Write a review decision, unless the job was run again or reviewed since `seen` was read (then None).
+        `note`: more keys for the history entry."""
         with self._lock:
             row = self.require(seen["job_id"])
             same = all(row[k] == seen[k] for k in ("status", "finished_at", "review", "reviewed_at"))
             if not same or row["status"] != SUCCEEDED:
                 return None
             now = self.clock()
-            event = {"status": review, "at": round(now, 2)} | ({"reason": reason} if reason else {})
+            event = {"status": review, "at": round(now, 2)} | ({"reason": reason} if reason else {}) | (note or {})
             return self.update(
                 row["job_id"],
                 review=review,
@@ -208,6 +213,11 @@ class JobStore:
                 where, args = f"{where} AND (created_at, job_id) < (?, ?)", [*args, *before]
             sql = f"SELECT * FROM jobs WHERE {where} ORDER BY created_at DESC, job_id DESC LIMIT ?"
             return self._rows(sql, (*args, limit)), counts
+
+    def with_class(self, class_id: str, limit: int) -> list[dict]:
+        """Newest jobs that were given this class and still have their job folder."""
+        sql = "SELECT * FROM jobs WHERE class_id = ? AND library_path IS NULL ORDER BY created_at DESC LIMIT ?"
+        return self._rows(sql, (class_id, limit))
 
     def by_status(self) -> dict[str, int]:
         with self._lock:

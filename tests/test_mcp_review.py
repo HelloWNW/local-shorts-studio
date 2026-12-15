@@ -150,11 +150,14 @@ def test_results_and_reviews_carry_links(client, up):
     assert "/m/j1/final.mp4?" in out["video_url"] and out["thumbnail_url"] is None and "has_thumbnail" not in out
     assert up.calls[-1][1] == "/reviews?status=pending&limit=5&class_id=cats&cursor=1.5~j1"
     assert tool(client, "list_reviews", limit=51)["isError"]
+    ok(client, "list_reviews", status="approving")
+    assert up.calls[-1][1].startswith("/reviews?status=approving")
 
 
 def test_approve_and_reject(client, up):
-    up.answers["POST", "/jobs/j1/review"] = 200, {"job_id": "j1", "review": "approved"}
-    assert "mock" in ok(client, "approve_video", job_id="j1")["upload"]
+    up.answers["POST", "/jobs/j1/review"] = 200, {"job_id": "j1", "review": "approving"}
+    out = ok(client, "approve_video", job_id="j1")
+    assert out["review"] == "approving" and "mock" in out["upload"]
     assert up.calls[-1][2] == {"decision": "approve"}
     ok(client, "reject_video", job_id="j1", reason="dull")
     assert up.calls[-1][2] == {"decision": "reject", "reason": "dull"}

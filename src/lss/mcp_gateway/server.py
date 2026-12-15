@@ -29,11 +29,12 @@ EDIT_HELP = (
     "outline, accent, size_scale}, sound {sfx_tags, sfx_max, sfx_volume, duck_db}, prompts {persona, highlight, "
     "script, metadata}. See get_class for an example."
 )
-APPROVE_TIMEOUT = 90.0  # copies the video to a slow disk
+APPROVE_TIMEOUT = 90.0  # older orchestrators copied the video before answering
 INSTRUCTIONS = (
     "Turns a video URL into a subtitled vertical short on the owner's own machine. Jobs take minutes: "
     "call submit_job, then poll get_status until it is succeeded, failed or out_of_class, then get_result. "
-    "Each video belongs to a class (an edit preset); out_of_class means that no class fits yet (list_held). "
+    "Each video belongs to a class (an edit preset); out_of_class means that no class fits yet (list_held). For such "
+    "a video a class is proposed automatically (status proposed, not used until the owner sets it to draft or active). "
     "A finished video waits for the owner's review: show it, and call approve_video or reject_video only with the "
     "owner's own decision. "
     "Only submit videos the user has the right to use."
@@ -153,7 +154,8 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
 
     @mcp.tool(annotations=read_only)
     def get_class(class_id: str) -> dict[str, Any]:
-        """One class in full: what fits, voice, subtitle colours, sound and prompts."""
+        """One class in full: what fits, voice, subtitle colours, sound and prompts. `samples`: jobs whose frame shows
+        what such a video looks like; a proposed class has `proposed_from`, the held jobs it was written for."""
         return ask("GET", f"/classes/{_class(class_id)}")
 
     @mcp.tool(annotations=change)
@@ -174,7 +176,10 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
     def update_class(
         class_id: str,
         name: str | None = None,
-        status: Literal["active", "draft", "disabled"] | None = None,
+        status: Annotated[
+            Literal["active", "draft", "disabled", "proposed"] | None,
+            Field(description="a proposed class is not used until it is set to draft or active"),
+        ] = None,
         description: str | None = None,
         include: list[str] | None = None,
         exclude: list[str] | None = None,
@@ -193,7 +198,7 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
     @mcp.tool(annotations=read_only)
     def list_reviews(
         class_id: str | None = None,
-        status: Literal["pending", "approved", "rejected", "all"] = "pending",
+        status: Literal["pending", "approving", "approved", "rejected", "all"] = "pending",
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
         cursor: Annotated[str | None, Field(description="next_cursor of the previous page")] = None,
     ) -> dict[str, Any]:
@@ -211,8 +216,11 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     def approve_video(job_id: str) -> dict[str, Any]:
-        """Approve a finished video: it moves to the library under its class, and the job folder with the source video
-        is deleted. Only on the owner's explicit decision. Nothing is uploaded: YouTube is a mock for now."""
+        """Approve a finished video. Only on the owner's explicit decision. Answers at once with review "approving";
+        the server then copies the video to the library under its class in the background and deletes the job folder
+        with the source video. Poll list_reviews or get_result: review becomes "approved", or goes back to "pending"
+        with review_error if the copy failed (nothing is deleted then; approve again later). Nothing is uploaded:
+        YouTube is a mock for now."""
         path = f"/jobs/{_checked(job_id)}/review"
         try:
             return {**call("POST", path, {"decision": "approve"}), "upload": NO_UPLOAD}

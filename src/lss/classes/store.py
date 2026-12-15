@@ -12,11 +12,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from lss.classes.model import BUILTIN, EFFECTIVE, Edit, Fit, Status, VideoClass
+from lss.classes.model import BUILTIN, EFFECTIVE, MAX_PROPOSED_FROM, Edit, Fit, Status, VideoClass
 from lss.config import TtsSettings, TtsVoice
 
 DIR_ENV, DEFAULT_DIR = "LSS_CLASSES_DIR", "/data/classes"
 MAX_CLASSES = 20  # they all go into one prompt
+MAX_PROPOSED = 10  # automatic proposals waiting for the owner (not in the prompt)
+UNUSED = ("disabled", "proposed")  # statuses a video is never given
 
 
 class ClassError(Exception):
@@ -130,7 +132,7 @@ class ClassStore:
 
     def candidates(self) -> list[VideoClass]:
         """The classes a video may be given: active ones and drafts."""
-        return [c for c in self.all().values() if c.status != "disabled"]
+        return [c for c in self.all().values() if c.status not in UNUSED]
 
     def snapshot(self, cls: VideoClass) -> dict:
         """The class as it is now, with `effective`: its edit after the fallback to `cats`."""
@@ -165,15 +167,44 @@ class ClassStore:
         new = NewClass.model_validate(body)
         now = self.clock()
         cls = VideoClass.model_validate({**new.model_dump(), "created_at": now, "updated_at": now})
+        self._add(cls)
+        return cls
+
+    def propose(self, body: object, job_id: str) -> VideoClass:
+        """Save a class the model proposed for a held job, with the status `proposed`. Never replaces a class:
+        ClassError `exists` if the id is taken (also by a broken file), `limit` if too many proposals wait."""
+        new = NewClass.model_validate({**(body if isinstance(body, dict) else {}), "status": "proposed"})
+        now = self.clock()
+        cls = VideoClass.model_validate(
+            {**new.model_dump(), "created_by": "auto", "proposed_from": [job_id], "created_at": now, "updated_at": now}
+        )
+        self._add(cls)
+        return cls
+
+    def add_proposed_from(self, class_id: str, job_id: str) -> VideoClass | None:
+        """Note one more held job for a proposed class. Only that list changes: not the version, not what the
+        owner may have edited. None if the class is not (or no longer) a proposal, or already has the job."""
+        with self._lock:
+            cls = self.all().get(class_id)
+            if cls is None or cls.status != "proposed" or job_id in cls.proposed_from:
+                return None
+            jobs = [*cls.proposed_from, job_id][-MAX_PROPOSED_FROM:]
+            cls = cls.model_copy(update={"proposed_from": jobs})
+            self._write(cls)
+            return cls
+
+    def _add(self, cls: VideoClass) -> None:
         with self._lock:
             have = self.all()
             # Also a file that is there but broken: never overwrite what somebody wrote.
             if cls.id in have or self._path(cls.id).exists():
                 raise ClassError("exists", f"class {cls.id!r} exists already; change it instead")
-            if len(have) >= MAX_CLASSES:
+            proposed = sum(c.status == "proposed" for c in have.values())
+            if cls.status == "proposed" and proposed >= MAX_PROPOSED:
+                raise ClassError("limit", f"at most {MAX_PROPOSED} proposed classes can wait")
+            if cls.status != "proposed" and len(have) - proposed >= MAX_CLASSES:
                 raise ClassError("limit", f"there can be at most {MAX_CLASSES} classes")
             self._write(cls)
-        return cls
 
     def patch(self, class_id: str, body: object) -> VideoClass:
         changes = ClassPatch.model_validate(body).model_dump(exclude_unset=True)

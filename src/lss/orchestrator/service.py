@@ -9,7 +9,8 @@
     POST /jobs/<id>/rerun   {"class_id"?}   run a finished job again from the choice of the class on
     GET  /held              jobs that wait because no class fits their video
     GET  /classes           all classes; POST adds one (docs/classes.md)
-    GET  /classes/<id>      one class; PATCH changes it (JSON merge patch)
+    GET  /classes/<id>      one class with `samples` (job ids); PATCH changes it (JSON merge patch)
+    GET  /classes/<id>/sample.jpg[?job=]   one 9:16 frame of a job of that class (lss.orchestrator.propose)
     GET  /options           what a request may contain
     POST /tts/preview       {"lang", "voice", "text"?} -> audio/wav, ahead of queued tts work (lss.orchestrator.preview)
     GET  /reviews, /system, /library/...; POST /jobs/<id>/review; GET /jobs/<id>/media/<file>   see lss.review.routes
@@ -45,8 +46,9 @@ from lss.orchestrator.held import UNCHANGED, NotPossible, decision, held_jobs, r
 from lss.orchestrator.http import FileReply, error, make_server
 from lss.orchestrator.leases import VRAM_MB, BrokerLeases
 from lss.orchestrator.preview import TtsPreview, broker_turn
+from lss.orchestrator.propose import Proposals
 from lss.orchestrator.request import TARGET_LANGS, JobRequest, SubmitRequest
-from lss.orchestrator.runner import JobRunner, log, progress_of, remove_outputs
+from lss.orchestrator.runner import STAGES, JobRunner, log, progress_of, remove_outputs
 from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.store import JobStore
 from lss.review.library import Library
@@ -93,6 +95,8 @@ class Orchestrator:
         self.reviews = Reviews(store, runner.jobs_dir, Library(library_dir), log=log)
         self.preview = preview
         self.review_routes = ReviewRoutes(self.reviews, system or SystemStatus(store, runner.jobs_dir))
+        propose = self._propose if callable(getattr(runner.stages, "propose_class", None)) else None
+        self.proposals = Proposals(store, runner.jobs_dir, self.classes, propose, log=log)
         self._wake, self._stop = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -131,7 +135,28 @@ class Orchestrator:
                 log("queue_error", error=f"{type(e).__name__}: {e}")
                 busy = False
             if not busy:
+                busy = self._propose_one()
+            if not busy:
                 self._wake.wait(self.idle_sec)
+
+    def _propose_one(self) -> bool:
+        """Low priority: a class proposal for one held job, only when no job waits."""
+        if self.store.count(st.QUEUED) or self._stop.is_set():
+            return False
+        try:
+            return self.proposals.step()
+        except Exception as e:  # noqa: BLE001
+            log("propose_error", error=f"{type(e).__name__}: {e}")
+            return False
+
+    def _propose(self, job_dir: Path) -> dict:
+        """The text model writes the class, with the lease of its GPU (no stage holds one between batches)."""
+        lane, model = self.runner.stages.lane("script")
+        self.runner.leases.hold(lane, model, timeout=STAGES["script"].timeout, waiting=lambda: None)
+        try:
+            return self.runner.stages.propose_class(job_dir)
+        finally:
+            self.runner.leases.release(lane)
 
     # ---------- API ----------
     def route(self, method: str, path: str, body: object) -> tuple[int, dict | FileReply]:
@@ -143,6 +168,8 @@ class Orchestrator:
                 "queued": self.store.count(st.QUEUED, *st.PARKED),
                 "active": self.store.count(*st.ACTIVE),
             }
+        if (answer := self.proposals.route(method, path)) is not None:
+            return answer
         if (answer := self.class_routes(method, path, body)) is not None:
             return answer
         if self.preview and (answer := self.preview.route(method, path, body)) is not None:
@@ -170,7 +197,7 @@ class Orchestrator:
             if (method, path) == ("POST", "/classes"):
                 return self._class_changed(201, self.classes.create(body).id)
             if one and method == "GET":
-                return 200, self.classes.snapshot(self.classes.get(one.group(1)))
+                return 200, self._class_view(one.group(1))
             if one and method == "PATCH":
                 return self._class_changed(200, self.classes.patch(one.group(1), body).id)
             if (method, path) == ("GET", "/held"):
@@ -186,7 +213,11 @@ class Orchestrator:
     def _class_changed(self, status: int, class_id: str) -> tuple[int, dict]:
         """The answer to a change; `rechecking` = held jobs that now get another chance."""
         queued = self.recheck_held()
-        return status, {**self.classes.snapshot(self.classes.get(class_id)), "rechecking": queued}
+        return status, {**self._class_view(class_id), "rechecking": queued}
+
+    def _class_view(self, class_id: str) -> dict:
+        """The class with its fallbacks, and the jobs whose frame the editor can show (sample.jpg?job=)."""
+        return {**self.classes.snapshot(self.classes.get(class_id)), "samples": self.proposals.samples(class_id)}
 
     def recheck_held(self) -> list[str]:
         queued = recheck(self.store, self.runner.jobs_dir, self.classes)
