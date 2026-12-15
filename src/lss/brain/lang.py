@@ -21,18 +21,26 @@ class Language:
     caption: int  # max characters in one on-screen caption
     chunk: int  # max units in one narration-caption chunk
     style: str  # register for the narration voice
+    hook: int  # max units of the opening line: a twist or a question, said in the first 2 s
+    hook_example: str
+    generic: tuple[str, ...]  # praise that says nothing; the script names the specific detail instead
 
 
 LANGUAGES: dict[str, Language] = {
     "ja": Language(
-        "Japanese", "Jpan", "chars", 7.6, 13, 16, 8,
+        "Japanese", "Jpan", "chars", 7.6, 11, 16, 8,
         "casual spoken Japanese of a popular Shorts narrator (short sentences, plain form or light です/ます). "
         "Write only Japanese kana and Japanese kanji: never simplified Chinese characters or English words "
         "(開封, not 开箱)",
+        12, "BMWよりツインゴ!?",
+        ("最高", "別格", "可愛い", "かわいい", "カワイイ", "すごい", "凄い", "スゴい", "素晴らしい", "綺麗", "きれい",
+         "素敵"),
     ),
     "en": Language(
         "English", "Latn", "words", 3.2, 24, 30, 4,
         "casual spoken English of a popular Shorts narrator (short punchy sentences, contractions)",
+        6, "Wait, the Twingo wins?",
+        ("amazing", "awesome", "so cute", "adorable", "the best", "incredible", "beautiful", "stunning"),
     ),
 }  # fmt: skip
 
@@ -62,6 +70,14 @@ def rate(code: str, overrides: Mapping[str, float] | None = None) -> float:
 def budget(seconds: float, code: str, per_sec: float) -> int:
     """Units that fit in `seconds`."""
     return max(1, int(seconds * per_sec))
+
+
+def generic_words(text: str, code: str) -> list[str]:
+    """The generic praise words in `text` (case ignored)."""
+    lang, low = language(code), text.casefold()
+    if lang.unit == "words":
+        return [w for w in lang.generic if re.search(rf"(?<!\w){re.escape(w.casefold())}(?!\w)", low)]
+    return [w for w in lang.generic if w.casefold() in low]
 
 
 def wrong_language(texts: Sequence[str], code: str) -> bool:

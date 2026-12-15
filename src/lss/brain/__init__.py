@@ -11,6 +11,7 @@ Each stage reads a job folder, talks to the inference slots through `lss.slots`,
 from lss.brain.classify import classify_video
 from lss.brain.highlight import HighlightRequest, select_highlight
 from lss.brain.lang import narration_captions
+from lss.brain.layers import one_layer
 from lss.brain.llm import BrainError, open_slots
 from lss.brain.propose import propose_class
 from lss.brain.scene import describe_scene, locate_burned_in
@@ -23,6 +24,7 @@ __all__ = [
     "describe_scene",
     "locate_burned_in",
     "narration_captions",
+    "one_layer",
     "open_slots",
     "propose_class",
     "select_highlight",

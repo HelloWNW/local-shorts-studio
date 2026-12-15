@@ -143,7 +143,9 @@ Return:
   keywords = colour, or colour_scale (key words also bigger). title = static, slide or pop.
   shake = yes for a tiny shake on surprise sound effects, else no.
 - prompts: short plain-English notes added to our own instructions, 1-3 sentences each.
-  persona = who the narrator is and the tone of the comments; highlight = which moments of such a video matter;
+  persona = who the narrator is, the tone of the comments, and one running premise of the series that every video
+  comes back to (like: the cats secretly run the house, and every clip is one of their schemes);
+  highlight = which moments of such a video matter;
   script = what the commentary should point out and how it critiques; metadata = the style of titles, descriptions
   and hashtags."""
 

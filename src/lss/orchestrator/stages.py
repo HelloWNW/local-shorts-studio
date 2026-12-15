@@ -71,6 +71,7 @@ class Libraries:
     script: Callable[..., dict] | None = None
     shorten: Callable[..., str] | None = None
     captions: Callable[..., list[dict]] | None = None
+    layers: Callable[..., Any] | None = None
     subs: Callable[..., dict] | None = None
     tts_client: Callable[..., Any] | None = None
     tts_settings: Callable[..., Any] | None = None
@@ -87,6 +88,7 @@ class Libraries:
         "script": ("lss.brain", "write_script"),
         "shorten": ("lss.brain", "shorten"),
         "captions": ("lss.brain", "narration_captions"),
+        "layers": ("lss.brain", "one_layer"),
         "subs": ("lss.subs", "run_subs"),
         "tts_client": ("lss.tts", "TtsClient"),
         "tts_settings": ("lss.config", "TtsSettings"),
@@ -374,7 +376,8 @@ class PipelineStages:
         fitted, warnings = fit_lines(ctx.dir, record, shorten=shorten, synthesize=synthesize)
         write_json(path, fitted)
         script_path = ctx.dir / "narration" / "script.json"
-        write_json(script_path, retime_captions(read_json(script_path), fitted, self.libs.use("captions")))
+        retimed = retime_captions(read_json(script_path), fitted, self.libs.use("captions"), self.libs.use("layers"))
+        write_json(script_path, retimed)
         self._free_tts()  # for the next job's LLM stages
         return {"warnings": warnings}
 

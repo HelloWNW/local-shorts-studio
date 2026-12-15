@@ -100,32 +100,50 @@ def load_meta(job_dir: Path) -> dict:
     return read_json(job_dir / "src" / "meta.json", {}) or {}
 
 
+def _likes(c: dict) -> int:
+    """`likes` (bundle format), or `like_count` as the platform calls it; 0 when unknown."""
+    value = c.get("likes") if c.get("likes") is not None else c.get("like_count")
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def top_comments(job_dir: Path, limit: int = 10, max_chars: int = 200) -> list[dict]:
     """The most liked comments with their top reply: {text, likes, reply}. Commenter names are left out on purpose,
-    so they can never reach the output. Comments without letters (emoji only) say nothing about the video."""
+    so they can never reach the output. Comments without letters (emoji only) say nothing about the video.
+    Without like counts the order of the file stands (the platform's own order)."""
     raw = read_json(job_dir / "src" / "comments.json", []) or []
+    if isinstance(raw, dict):  # {"comments": [...], ...} as well as the plain list
+        raw = raw.get("comments") or []
     out: list[dict] = []
     seen: set[str] = set()
-    for c in sorted((c for c in raw if isinstance(c, dict)), key=lambda c: -(c.get("likes") or 0)):
+    for c in sorted((c for c in raw if isinstance(c, dict)), key=lambda c: -_likes(c)):
         text = clean(c.get("text"), max_chars)
         if not any(ch.isalpha() for ch in text) or text.casefold() in seen:
             continue
         seen.add(text.casefold())
         replies = [clean(r.get("text"), max_chars) for r in c.get("replies") or [] if isinstance(r, dict)]
-        out.append({"text": text, "likes": c.get("likes") or 0, "reply": next((r for r in replies if r), None)})
+        out.append({"text": text, "likes": _likes(c), "reply": next((r for r in replies if r), None)})
         if len(out) == limit:
             break
     return out
 
 
 def context_text(meta: dict, comments: list[dict]) -> str:
-    """Metadata and comments as a prompt block."""
-    lines = [f"{k}: {v}" for k in ("title", "description") if (v := clean(meta.get(k), 600))]
+    """Comments and metadata as a prompt block. The comments come first and are numbered (C1, C2...), so a step can
+    say which ones it relies on: what viewers found funny is the best hint at the joke a weak model would miss."""
+    lines = []
     if comments:
-        lines.append("Viewer comments, most liked first:")
-        for c in comments:
-            reply = f" (reply: {c['reply']})" if c["reply"] else ""
-            lines.append(f"- [{c['likes']} likes] {c['text']}{reply}")
+        if any(c["likes"] for c in comments):
+            lines.append("What viewers found funny or interesting, most liked first (more likes = more viewers agree):")
+        else:
+            lines.append("What viewers wrote (no like counts, so it is unknown how many agree):")
+        for i, c in enumerate(comments, 1):
+            likes = f" [{c['likes']} likes]" if c["likes"] else ""
+            reply = f" (top reply: {c['reply']})" if c["reply"] else ""
+            lines.append(f"C{i}{likes} {c['text']}{reply}")
+    lines += [f"{k}: {v}" for k in ("title", "description") if (v := clean(meta.get(k), 600))]
     return "\n".join(lines) or "(no title, description or comments)"
 
 

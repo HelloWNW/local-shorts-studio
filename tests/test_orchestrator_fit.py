@@ -94,3 +94,18 @@ def test_hold_of_the_last_frame_follows_the_closing_line():
 
     assert hold(first, {"i": 1, "text": "bye", "duration": 2.5}) == 1.5
     assert hold(first) == 0.0  # dropped: no silent freeze
+
+
+def test_longer_recorded_voice_moves_a_caption_off_it():
+    from lss.brain import narration_captions, one_layer
+
+    script = {
+        "lines": [{"start": 0, "end": 4, "text": "one two three four five six"}],
+        "captions": [{"start": 2.5, "end": 3.5, "text": "wow", "kind": "emphasis", "speaker": None}],
+        "dialogue": [{"start": 3.0, "end": 3.5, "text": "hi", "speaker": None}],
+        "clip_sec": 6.0,
+    }
+    spoken = {"lang": "en", "lines": [{"i": 0, "text": "one two three four five six", "duration": 3.6}]}
+    out = retime_captions(script, spoken, narration_captions, one_layer)
+    assert out["dialogue"] == []  # under the voice, too short to read after it
+    assert [(c["text"], c["start"]) for c in out["captions"] if c["kind"] == "emphasis"] == [("wow", 3.6)]

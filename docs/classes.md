@@ -152,6 +152,15 @@ classes the pipeline proposed. It uses the routes below through the monitor.
 
 The decision is only as good as `fit`: describe the main subject, and use `exclude` for what is easily confused.
 
+### Prompts that make a series
+
+Give every class **one running premise** in `persona`, so that its videos feel like one show and not like re-posted clips (YouTube judges originality across the channel). Example for cats:
+
+- `persona`: "A sports commentator who is sure the cats secretly run the house: every clip is one of their schemes, told like a match report."
+- `script`: "Tell a small story (setup, twist, verdict). Give the cat a voice with inner_voice captions. End with a callback to the hook."
+
+Proposed classes get such a premise from the model. Don't put a premise into the built-in `cats` itself: a class without its own prompts takes those of `cats`.
+
 ## Global rule: our voice opens every video
 
 Whatever the class, the narration starts at 0 s with the hook (the first line has `kind: intro`). When the video starts with a pause, the intro fills it; when somebody talks right away, the intro lasts about 2.5 s and the original sound is ducked under it. The script prompt asks for it, and the code enforces it: an intro written for a later slot moves to 0 s, and a script without one is spoken from the hook title. Only `narration.voiceover: "none"` in a job request turns the voice off.
