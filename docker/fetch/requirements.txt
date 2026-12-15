@@ -2,3 +2,5 @@
 # Update: change the version, `docker compose build fetch`, then re-run the docs/fetch-platforms.md samples.
 # curl-cffi lets the TikTok extractor impersonate a browser; default brings yt-dlp-ejs for YouTube.
 yt-dlp[default,curl-cffi]==2026.12.6
+# Opens the sealed Instagram session (lss.sessions) for ranked comments; the video download stays anonymous.
+cryptography==51.0.1

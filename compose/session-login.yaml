@@ -8,7 +8,10 @@
 # Own project (lss-login), separate from the inference slots:
 #   docker compose -f compose/session-login.yaml --profile local up -d --build    # local test, 127.0.0.1:8090
 #   docker compose -f compose/session-login.yaml --profile tunnel up -d --build   # behind Cloudflare Access
-#   docker compose -f compose/session-login.yaml --profile check run --rm session-check   # daily health check
+#   docker compose -f compose/session-login.yaml --profile check run --rm session-check   # one health check now
+# session-checker (always on) checks every session daily and when the page's "Check now" button asks.
+# The fetch service reads the Instagram session for ranked comments: add compose/fetch-sessions.yaml to the
+# main stack (docs/fetch-platforms.md, "Instagram comments with a session").
 # Values come from .env next to this file's project directory or the shell; never use env_file here.
 name: lss-login
 
@@ -47,6 +50,8 @@ services:
     volumes:
       - lss-sessions:/sessions
       - lss-session-status:/status:ro
+      - lss-session-usage:/usage:ro  # consumers' last use, for the status panel
+      - lss-session-requests:/requests  # "Check now": a request file per platform, nothing secret
     networks: [lss-session-ui, lss-session-proxy]
     depends_on: [egress-proxy]
     restart: unless-stopped
@@ -97,6 +102,35 @@ services:
     depends_on: [egress-proxy]
     restart: "no"
 
+  # Long-running checker: every platform at start and daily, plus "Check now" requests from the page
+  # (polled every 5 s, at most one a minute per platform). Same rights as session-check.
+  session-checker:
+    image: lss/session-login:local
+    entrypoint: ["python3", "-m", "lss.sessions.cli", "check", "--watch"]
+    user: "10001:10001"
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      LSS_EGRESS_PROXY: http://egress-proxy:3128
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-}
+      SESSION_ENCRYPTION_KEY_X: ${SESSION_ENCRYPTION_KEY_X:-}
+      SESSION_ENCRYPTION_KEY_TIKTOK: ${SESSION_ENCRYPTION_KEY_TIKTOK:-}
+      SESSION_ENCRYPTION_KEY_INSTAGRAM: ${SESSION_ENCRYPTION_KEY_INSTAGRAM:-}
+      SESSION_NOTIFY_URL: ${SESSION_NOTIFY_URL:-}
+    volumes:
+      - lss-sessions:/sessions:ro
+      - lss-session-status:/status
+      - lss-session-requests:/requests
+    networks: [lss-session-proxy]
+    depends_on: [egress-proxy, session-login]
+    restart: unless-stopped
+
   # Cloudflare Tunnel for login.example.com only (its own tunnel; never joins lss-internal).
   cloudflared-login:
     profiles: [tunnel]
@@ -143,3 +177,6 @@ volumes:
   # Fixed names so consumers in other projects can mount them as external volumes (one subpath each, read-only).
   lss-sessions: { name: "${LSS_SESSIONS_VOLUME:-lss-sessions}" }
   lss-session-status: { name: "${LSS_SESSION_STATUS_VOLUME:-lss-session-status}" }
+  # Consumers write their last use here (fetch: instagram/ only); session-login reads it.
+  lss-session-usage: { name: "${LSS_SESSION_USAGE_VOLUME:-lss-session-usage}" }
+  lss-session-requests: { name: "${LSS_SESSION_REQUESTS_VOLUME:-lss-session-requests}" }
