@@ -44,7 +44,12 @@ def test_session_login_hardening(doc):
     assert seccomp == ["seccomp=../services/session-login/seccomp-chromium.json"]
     assert set(s["networks"]) == {"lss-session-ui", "lss-session-proxy"}
     assert any(t.startswith("/run/lss:") and "uid=10001" in t for t in s["tmpfs"])
-    assert s["volumes"] == ["lss-sessions:/sessions", "lss-session-status:/status:ro"]
+    assert s["volumes"] == [
+        "lss-sessions:/sessions",
+        "lss-session-status:/status:ro",
+        "lss-session-usage:/usage:ro",
+        "lss-session-requests:/requests",
+    ]
 
 
 def test_session_login_holds_only_the_public_key(doc):
@@ -57,7 +62,7 @@ def test_session_login_holds_only_the_public_key(doc):
         "SESSION_PUBLIC_KEY_INSTAGRAM",
     }
     for name, svc in doc["services"].items():
-        if name != "session-check":
+        if name not in ("session-check", "session-checker"):
             assert not any("ENCRYPTION_KEY" in k for k in svc.get("environment", {})), name
 
 
@@ -72,6 +77,7 @@ def test_networks(doc):
     # Only the proxy reaches the internet from the session side.
     assert set(doc["services"]["egress-proxy"]["networks"]) == {"lss-session-proxy", "lss-session-egress"}
     assert set(doc["services"]["session-check"]["networks"]) == {"lss-session-proxy"}
+    assert set(doc["services"]["session-checker"]["networks"]) == {"lss-session-proxy"}
     assert set(doc["services"]["cloudflared-login"]["networks"]) == {"lss-session-ui", "lss-login-tunnel"}
 
 
@@ -153,3 +159,23 @@ def test_allowlist_covers_every_platform_login_domain():
     for p in PLATFORMS.values():
         for base in p.cookie_domains:
             assert "." + base in allow, base
+
+
+def test_checker_reads_sessions_read_only(doc):
+    c = doc["services"]["session-checker"]
+    assert c["entrypoint"][-2:] == ["check", "--watch"]
+    assert "lss-sessions:/sessions:ro" in c["volumes"] and "lss-session-requests:/requests" in c["volumes"]
+    assert not any(v.startswith("lss-session-usage") for v in c["volumes"])
+
+
+def test_fetch_overlay_mounts_only_instagram():
+    ov = yaml.safe_load((ROOT / "compose" / "fetch-sessions.yaml").read_text())
+    f = ov["services"]["fetch"]
+    env = f["environment"]
+    assert {k for k in env if "ENCRYPTION_KEY" in k} == {"SESSION_ENCRYPTION_KEY_INSTAGRAM"}
+    mounts = {m["target"]: m for m in f["volumes"]}
+    sess = mounts["/sessions/instagram"]
+    assert sess["read_only"] is True and sess["volume"]["subpath"] == "instagram"
+    assert mounts["/session-status"]["read_only"] is True
+    assert mounts["/session-usage"].get("read_only") is not True  # last-use reports only, nothing secret
+    assert all(v.get("external") is True for v in ov["volumes"].values())

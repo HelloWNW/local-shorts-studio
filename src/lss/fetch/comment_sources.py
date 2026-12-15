@@ -7,6 +7,10 @@ A source returns raw comments in either form, or None when it has none for this 
 - nested:             [{id, author, text, like_count | likes, timestamp, replies: [...]}]
 The bundle tries a platform's sources in order and uses the first that returns a list.
 
+A source may raise CommentSourceSkipped (lss.fetch.instagram_comments) to step aside for the next source;
+its `warning` (e.g. "comments_anonymous") becomes a job warning. Optional attribute `ranks_by_likes`
+(default True): False when the source has no real like counts (comments_summary.ranked_by = "none").
+
 Adding a source (e.g. twscrape for X): implement CommentSource and register it, e.g.
     fetch_bundle(..., comment_sources={**DEFAULT_SOURCES, "x": (TwscrapeComments(...),)})
 """
@@ -17,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
 from lss.fetch.comments import CommentOptions
+from lss.fetch.instagram_comments import CommentSourceSkipped, InstagramSessionComments  # noqa: F401
 
 MAX_COMMENTS_REQUESTED = 5000
 _REPLY_FALLBACK = 100  # per-thread fetch cap when max_replies is None
@@ -58,9 +63,10 @@ class YtDlpComments:
 
     name = "yt-dlp"
 
-    def __init__(self, *, platform_sorted: bool = False, max_depth: int | None = None):
+    def __init__(self, *, platform_sorted: bool = False, max_depth: int | None = None, ranks_by_likes: bool = True):
         self.platform_sorted = platform_sorted
         self.max_depth = max_depth
+        self.ranks_by_likes = ranks_by_likes
 
     def ydl_params(self, platform: str, opts: CommentOptions) -> dict:
         params: dict = {"getcomments": True}
@@ -78,7 +84,9 @@ _YOUTUBE = (YtDlpComments(platform_sorted=True),)  # we ask for comment_sort=top
 DEFAULT_SOURCES: dict[str, tuple[CommentSource, ...]] = {
     "youtube": _YOUTUBE,
     "youtube_shorts": _YOUTUBE,
-    "instagram": (YtDlpComments(max_depth=0),),  # top-level only through yt-dlp
+    # With the saved session: up to 150 comments with like counts, ranked, replies of the top 5. Without one
+    # (or when Instagram refuses it): anonymous yt-dlp, top-level only, no like counts.
+    "instagram": (InstagramSessionComments(), YtDlpComments(max_depth=0, ranks_by_likes=False)),
     "tiktok": (),  # #22: Evil0ctal/Douyin_TikTok_Download_API sidecar
     "x": (),  # #22: twscrape
 }

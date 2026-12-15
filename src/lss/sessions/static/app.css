@@ -9,7 +9,9 @@ button, select { font: inherit; padding: 10px 14px; border-radius: 8px; border: 
 button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
 button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
 button:disabled { opacity: .45; }
-.platform { display: flex; gap: 6px; align-items: center; border: 1px solid #8884; border-radius: 10px; padding: 4px 6px; }
+.platform { display: flex; flex-direction: column; gap: 2px; border: 1px solid #8884; border-radius: 10px; padding: 4px 6px; }
+.platform .row { gap: 6px; margin-bottom: 0; }
+.details { margin: 0; padding: 0 0 2px 4px; list-style: none; font-size: 13px; }
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #8883; }
 .badge.ok, .badge.saved { background: #16a34a33; }
 .badge.expired, .badge.error { background: #dc262633; }

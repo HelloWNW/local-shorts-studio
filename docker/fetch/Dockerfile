@@ -16,7 +16,8 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-cache-dir -r /tmp/requirements.txt '.[fetch]'
 
-RUN useradd --uid 10001 --create-home lss
+RUN useradd --uid 10001 --create-home lss \
+    && mkdir -p /session-usage && chown lss /session-usage  # a new usage volume takes this owner
 USER lss
 ENV PYTHONUNBUFFERED=1 \
     XDG_CACHE_HOME=/tmp/cache \

@@ -23,7 +23,7 @@ class CommentOptions:
 
 
 def _node(c: dict) -> dict:
-    return {
+    node = {
         "id": str(c.get("id")),
         "author": c.get("author"),
         "text": c.get("text") or "",
@@ -31,6 +31,9 @@ def _node(c: dict) -> dict:
         "timestamp": c.get("timestamp"),
         "replies": [],
     }
+    if c.get("reply_count") is not None:  # the platform's total, when the source knows it (Instagram session)
+        node["reply_count"] = c["reply_count"]
+    return node
 
 
 def build_tree(flat: Iterable[dict]) -> list[dict]:

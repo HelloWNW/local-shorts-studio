@@ -128,3 +128,26 @@ def test_classify_instagram():
     assert health.classify("instagram", *resp(302, {"Location": "https://www.instagram.com/"})).state == "unknown"
     assert health.classify("instagram", *resp(429)).state == "unknown"
     assert health.get_platform("instagram").probe_url == "https://www.instagram.com/accounts/edit/"
+
+
+def test_watch_runs_all_then_requested_platforms(tmp_path):
+    from lss.sessions import usage
+
+    st, sd, rq = tmp_path / "store", tmp_path / "status", tmp_path / "req"
+    t = [0.0]
+    seen = []
+
+    def sleep(sec):
+        t[0] += sec
+        if len(seen) == 1 and t[0] >= 10:
+            usage.request_check(rq, "instagram", now=1.0)
+            usage.request_check(rq, "x", now=1.0)
+
+    health.watch(
+        st, sd, rq, env={}, http=None, interval=100, poll=5, sleep=sleep, clock=lambda: t[0], rounds=30,
+        on_rows=lambda rows: seen.append([r["platform"] for r in rows]),
+    )  # fmt: skip
+    # t=0 all; t=10 the two requests; t=100 all again (rounds 30 * 5 s = 150 s)
+    assert seen[0] == ["x", "tiktok", "instagram"]
+    assert seen[1] == ["x", "instagram"]
+    assert seen[2] == ["x", "tiktok", "instagram"] and len(seen) == 3

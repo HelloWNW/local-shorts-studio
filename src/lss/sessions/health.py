@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from lss.sessions import crypto, store
+from lss.sessions import crypto, store, usage
 from lss.sessions.cookies import Cookie, CookieError, check_required, cookie_header
 from lss.sessions.platforms import PLATFORMS, get_platform
 
@@ -179,3 +179,43 @@ def _check_one(s: store.SessionStore, name: str, env: Mapping[str, str], http: H
 
 def _writable(path: Path) -> bool:
     return os.access(path, os.W_OK)
+
+
+def watch(
+    store_dir: str | Path,
+    status_dir: str | Path,
+    requests_dir: str | Path,
+    env: Mapping[str, str] | None = None,
+    http: HttpFn | None = None,
+    notify: Callable[[dict], None] | None = None,
+    interval: float = 86400.0,
+    poll: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    rounds: int | None = None,
+    on_rows: Callable[[list[dict]], None] | None = None,
+) -> None:
+    """Long-running checker: every platform at start and then every `interval` seconds, plus any platform
+    the session-login page asked for ("check now"), polled every `poll` seconds. `rounds` limits the polls
+    (tests); None runs forever. One platform is checked at most once per poll, whatever the number of requests.
+    """
+    next_all = clock()
+    done = 0
+    while rounds is None or done < rounds:
+        wanted: list[str] = []
+        if clock() >= next_all:
+            wanted = list(PLATFORMS)
+            next_all = clock() + interval
+            usage.take_requests(requests_dir)  # a full round answers pending requests too
+        else:
+            try:
+                wanted = usage.take_requests(requests_dir)
+            except OSError as e:
+                log.warning("cannot read check requests (%s)", type(e).__name__)
+        if wanted:
+            rows = run_checks(store_dir, status_dir, wanted, env=env, http=http, notify=notify)
+            if on_rows:
+                on_rows(rows)
+        done += 1
+        if rounds is None or done < rounds:
+            sleep(poll)

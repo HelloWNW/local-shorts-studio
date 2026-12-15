@@ -12,8 +12,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 lss \
  && useradd -u 10001 -g 10001 -M -d /run/lss/home -s /usr/sbin/nologin lss \
- && mkdir -p /sessions /status /etc/chromium/policies/managed \
- && chown 10001:10001 /sessions /status \
+ && mkdir -p /sessions /status /usage /requests /etc/chromium/policies/managed \
+ && chown 10001:10001 /sessions /status /usage /requests \
  && chmod 0750 /sessions
 
 COPY services/session-login/chromium-policy.json /etc/chromium/policies/managed/lss.json

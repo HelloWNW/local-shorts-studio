@@ -51,12 +51,22 @@ def cmd_check(args: argparse.Namespace) -> int:
     http = None if args.offline else health.urllib_http(proxy)
     url = os.environ.get("SESSION_NOTIFY_URL")
     notify = health.webhook_notifier(url, proxy) if url else None
-    rows = health.run_checks(st, sd, platforms=args.platform or None, http=http, notify=notify)
-    for r in rows:
-        extra = f" ({r['reason']})" if r.get("reason") else ""
-        print(f"{r['platform']:7} {r['state']}{extra}")
-        if r["state"] in ("expired", "missing"):
-            print(f"        -> {store.RELOGIN_HINT}")
+
+    def show(rows: list[dict]) -> None:
+        for r in rows:
+            extra = f" ({r['reason']})" if r.get("reason") else ""
+            print(f"{r['platform']:7} {r['state']}{extra}", flush=True)
+            if r["state"] in ("expired", "missing"):
+                print(f"        -> {store.RELOGIN_HINT}", flush=True)
+
+    if args.watch:
+        from lss.sessions import usage
+
+        rq = Path(args.requests_dir or usage.requests_root())
+        print(f"watching: all every {args.interval:g} s, check-now requests every {args.poll:g} s", flush=True)
+        health.watch(st, sd, rq, http=http, notify=notify, interval=args.interval, poll=args.poll, on_rows=show)
+        return 0
+    show(health.run_checks(st, sd, platforms=args.platform or None, http=http, notify=notify))
     return 0
 
 
@@ -123,6 +133,10 @@ def register(sub: argparse._SubParsersAction) -> None:
     common(c)
     c.add_argument("--platform", action="append", choices=list(PLATFORMS))
     c.add_argument("--offline", action="store_true", help="only check presence and expiry, no request")
+    c.add_argument("--watch", action="store_true", help="keep running: daily checks plus 'check now' requests")
+    c.add_argument("--interval", type=float, default=86400.0, help="--watch: seconds between full checks")
+    c.add_argument("--poll", type=float, default=5.0, help="--watch: seconds between looks for requests")
+    c.add_argument("--requests-dir", help="--watch: check-now requests (default $LSS_SESSION_REQUESTS or /requests)")
     c.set_defaults(func=cmd_check)
 
     i = ssub.add_parser("import", help="encrypt a Netscape cookies.txt into the store (needs the public key)")

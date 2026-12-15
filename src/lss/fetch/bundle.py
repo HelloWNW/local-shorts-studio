@@ -38,6 +38,7 @@ from lss.fetch.fetcher import (
     _Logger,
     download,
 )
+from lss.fetch.instagram_comments import CommentSourceSkipped
 
 # Only single-video extractors of the supported platforms. Excludes `generic`, so the service cannot be
 # pointed at arbitrary (internal) URLs, and playlist/channel extractors. Names are regexes, lowercased.
@@ -73,6 +74,7 @@ class Bundle:
             "comments": "comments.json",
             "meta": "meta.json",
             "missing": self.meta["missing"],
+            "warnings": list(self.meta.get("job_warnings") or []),  # short codes for job.json, e.g. comments_anonymous
         }
 
 
@@ -305,9 +307,16 @@ def _complete(
     raw: list[dict] | None = None
     used: CommentSource | None = None
     errors = [comments_error] if comments_error else []
+    skipped: list[str] = []
+    job_warnings: list[str] = []
     for source in sources:
         try:
             got = source.fetch(url, info, opts)
+        except CommentSourceSkipped as e:  # steps aside for the next source (e.g. no session -> yt-dlp)
+            skipped.append(f"{source.name}: {e.reason}"[:300])
+            if e.warning and e.warning not in job_warnings:
+                job_warnings.append(e.warning)
+            continue
         except Exception as e:  # a broken source must not fail the job
             errors.append(f"comment source {source.name} failed: {e}"[:300])
             continue
@@ -319,7 +328,9 @@ def _complete(
     elif not sources:
         missing["comments"] = no_source_reason(platform)
     elif used is None:
-        missing["comments"] = "; ".join(errors) or "platform returned no comments (disabled, or login cookies needed)"
+        missing["comments"] = (
+            "; ".join(skipped + errors) or "platform returned no comments (disabled, or login cookies needed)"
+        )
     else:
         tree = trim(
             to_tree(raw),
@@ -361,6 +372,11 @@ def _complete(
             "requested": asdict(opts),
             "source": used.name if used else None,
             "sort": None if used is None else ("top" if used.platform_sorted else "likes"),
+            # "likes": comments.json is ordered by real like counts; "none": platform order or no counts
+            "ranked_by": (
+                "likes" if used and not used.platform_sorted and getattr(used, "ranks_by_likes", True) else "none"
+            ),
+            "skipped": skipped,
             "returned_by_platform": None if raw is None else len(raw),
             "top_level": len(tree),
             "total": count(tree),
@@ -369,6 +385,7 @@ def _complete(
         },
         "missing": missing,
         "warnings": list(dict.fromkeys(warnings)),
+        "job_warnings": job_warnings,
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     tmp = src / "meta.json.tmp"

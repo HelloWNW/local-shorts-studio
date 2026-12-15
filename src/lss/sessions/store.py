@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from lss.sessions import crypto
+from lss.sessions import crypto, usage
 from lss.sessions.cookies import Cookie
 from lss.sessions.platforms import PLATFORMS, get_platform
 
@@ -41,6 +41,9 @@ def _parse_iso(s: str | None) -> float | None:
         return datetime.fromisoformat(s).timestamp()
     except ValueError:
         return None
+
+
+parse_iso = _parse_iso
 
 
 def store_root(env: Mapping[str, str] | None = None) -> Path:
@@ -136,24 +139,46 @@ def read_status(root: str | Path, platform: str) -> dict | None:
         return None
 
 
-def combined_status(store: str | Path, status: str | Path, platforms: list[str] | None = None) -> list[dict]:
-    """One row per platform: state is the last check, or `saved` if a save happened after it."""
+def combined_status(
+    store: str | Path,
+    status: str | Path,
+    platforms: list[str] | None = None,
+    usage_dir: str | Path | None = None,
+) -> list[dict]:
+    """One row per platform: state is the last check, or `saved` if a save happened after it.
+
+    With `usage_dir`, a consumer's rejected use (login wall, checkpoint) newer than both the save and the
+    last check also makes the state `expired`; `last_used`, `last_result` and `last_reason` show that use.
+    """
     s = SessionStore(store)
     rows = []
     for name in platforms or list(PLATFORMS):
         meta = s.meta(name) if s.exists(name) else None
         st = read_status(status, name)
+        use = usage.read_use(usage_dir, name)
         row = {
             "platform": name,
             "label": get_platform(name).label,
             "saved_at": meta.get("saved_at") if meta else None,
             "source": meta.get("source") if meta else None,
             "checked_at": st.get("checked_at") if st else None,
+            "check_state": st.get("state") if st else None,
             "reason": st.get("reason") if st else None,
+            "last_used": use.get("used_at") if use else None,
+            "last_result": use.get("result") if use else None,
+            "last_reason": use.get("reason") if use else None,
         }
+        saved = _parse_iso(row["saved_at"]) or 0
+        checked = _parse_iso(row["checked_at"]) or 0
+        used = _parse_iso(row["last_used"]) or 0
         if meta is None:
             row["state"] = "missing"
-        elif st is None or (_parse_iso(meta.get("saved_at")) or 0) > (_parse_iso(st.get("checked_at")) or 0):
+        elif use and use.get("result") == "expired" and used > saved and used > checked:
+            row["state"] = "expired"
+            row["reason"] = f"rejected when used by {use.get('consumer') or 'a consumer'}" + (
+                f" ({use['reason']})" if use.get("reason") else ""
+            )
+        elif st is None or saved > checked:
             row["state"] = "saved"
         else:
             row["state"] = st.get("state", "unknown")
@@ -184,10 +209,13 @@ def load_for_consumer(
     store: str | Path | None = None,
     status: str | Path | None = None,
     env: Mapping[str, str] | None = None,
+    usage_dir: str | Path | None = None,
 ) -> SessionLoad:
     """Cookies for a consumer (comment sources, #21), or a reason. Never raises: jobs must not fail on this.
 
     Reasons: unknown_platform, session_missing, session_expired, session_key_missing, session_unreadable.
+    A session that a consumer saw rejected (usage_dir, default $LSS_SESSION_USAGE) counts as expired until
+    a newer save or check, so consumers don't keep sending a dead session.
     """
     env = os.environ if env is None else env
     if platform not in PLATFORMS:
@@ -196,7 +224,9 @@ def load_for_consumer(
     try:
         if not s.exists(platform):
             return SessionLoad(None, "session_missing")
-        row = next(iter(combined_status(s.root, status if status is not None else status_root(env), [platform])))
+        status = status if status is not None else status_root(env)
+        usage_dir = usage_dir if usage_dir is not None else usage.usage_root(env)
+        row = next(iter(combined_status(s.root, status, [platform], usage_dir)))
         saved_at = row.get("saved_at")
         if row["state"] in ("expired", "missing"):
             reason = "session_expired" if row["state"] == "expired" else "session_missing"
@@ -215,6 +245,7 @@ def reload_after_auth_failure(
     store: str | Path | None = None,
     status: str | Path | None = None,
     env: Mapping[str, str] | None = None,
+    usage_dir: str | Path | None = None,
 ) -> SessionLoad:
     """Call when the platform rejected `previous`'s cookies. Never raises.
 
@@ -227,7 +258,7 @@ def reload_after_auth_failure(
         meta = SessionStore(store if store is not None else store_root(env)).meta(platform) or {}
         current = meta.get("saved_at")
         if current and (_parse_iso(current) or 0) > (_parse_iso(previous.saved_at) or 0):
-            return load_for_consumer(platform, store, status, env)
+            return load_for_consumer(platform, store, status, env, usage_dir)
         return SessionLoad(None, "session_expired", current or previous.saved_at)
     except Exception:  # noqa: BLE001
         return SessionLoad(None, "session_unreadable")

@@ -39,12 +39,29 @@ Details:
 - **Subtitles.** Every uploaded track is kept (preferred languages first). Auto-generated tracks are kept in the source language and in `fetch.subtitle_langs` (default `ja`, `en`). `.vtt` is preferred, then `.srt`. Each entry in `meta.json` → `subtitles[]` records `lang`, `kind` (`manual` or `auto`), `source_language` and `file`; a failed track gets a `reason` instead. `subtitle_languages_available` lists every track the platform offered.
 - **Comments.**
   - Comments come from pluggable **comment sources** (`lss.fetch.comment_sources`). The pipeline is source → raw comments (flat with `parent` ids, or nested with `replies`) → `to_tree` → top-X / depth-Y trim → `comments.json`.
-  - Default sources: yt-dlp for YouTube, Shorts and Instagram. For YouTube we ask for "top" order with a capped count (`max_comments` derived from top / depth / max_replies); other sources are ranked by likes.
+  - Default sources: yt-dlp for YouTube and Shorts; for Instagram, the saved session first (next section), then yt-dlp. For YouTube we ask for "top" order with a capped count (`max_comments` derived from top / depth / max_replies); other sources are ranked by likes.
   - yt-dlp returns no comments for X or TikTok (only `comment_count`), so they have no default source: comments stay empty with the reason `not supported by yt-dlp; see #22`.
   - The cut to top-X / depth-Y and the per-comment reply cap (`max_replies`) happen in our own code (`lss.fetch.comments`), whatever the platform returned.
-  - `comments_summary` records the request, `source`, `sort`, how many the platform returned, and what was kept.
+  - `comments_summary` records the request, `source`, `sort`, `ranked_by` (`likes` when `comments.json` is ordered by real like counts, else `none`), `skipped` (sources that stepped aside, with why), how many the platform returned, and what was kept.
   - A follow-up adds sources by implementing `CommentSource` (`name`, `platform_sorted`, `max_depth`, `ydl_params()`, `fetch()`) and registering them per platform, e.g. twscrape for X and a client for the Evil0ctal TikTok sidecar (research: #22). Sources are tried in order; a failing source is recorded in `missing.comments` and the job still succeeds.
 - **Supported sites only.** yt-dlp runs with only the YouTube, TikTok, Instagram and X extractors enabled. Any other URL, including internal hosts like `http://llm-a:8080/`, is refused as `unsupported` before any request is made. Playlists and channel pages are refused too. `lss fetch --any-site` lifts this for local experiments.
+
+### Instagram comments with a session
+
+Anonymous yt-dlp returns 3 to 12 top-level comments of a reel, with no like counts, in no useful order. The script stage needs the comments viewers liked most ("what viewers found funny"), so the fetch service can read them with the owner's saved Instagram session (session-login, `docs/security/session-login.md`).
+
+> ⚠️ **Use a secondary Instagram account.** Reading comments automatically may be against Instagram's terms, and Instagram can limit or lock an account that does it. The fetch service is slow on purpose (below), but there is no guarantee.
+
+- **Source** `instagram_session` (`lss.fetch.instagram_comments`), tried before yt-dlp. It asks for what the Instagram web client asks for: `GET /api/v1/media/<id>/comments/?can_support_threading=true&permalink_enabled=false`, then the next pages (`min_id`), then `…/comments/<comment id>/child_comments/`. Headers: the session cookies, `X-CSRFToken` from the `csrftoken` cookie, the web app id. `<id>` is the reel's shortcode decoded (as yt-dlp does).
+- **What it collects:** up to 150 top-level comments, each with `like_count`, `reply_count`, author handle and time; then the replies of the 5 most liked comments (at most 10 each, most liked first). `comments.json` keeps the request's top-X / depth-Y cut, sorted by likes. Nodes keep the usual fields (`likes` is the like count) plus `reply_count`.
+- **Polite:** at most one request a second, at most 20 requests per reel, stop at the last page or a page with nothing new. About 10 to 15 s for a busy reel.
+- **Only for comments:** the video download and the metadata pass stay anonymous.
+- **No session, or Instagram refuses** (redirect to login, `login_required`, a checkpoint or challenge, HTTP 429, "please wait"):
+  - the source steps aside, the bundle uses anonymous yt-dlp, and the job gets the warning `comments_anonymous` (`manifest.warnings` → `job.json`); `comments_summary.skipped` says why;
+  - no retry with the same session, no challenge solving, no captcha handling. If the owner saved a newer session since this one was loaded, that one is tried once;
+  - the fetch service records the use (`ok`, `expired`, `rate_limited`, `error`; times and reasons only) in the `lss-session-usage` volume. A rejected session then shows as **expired** on the session-login page and is not sent again until a new Save or a successful check. After a 429 the session rests for an hour.
+- **Setup:** save the Instagram session on the session-login page, put `SESSION_ENCRYPTION_KEY_INSTAGRAM` (or the shared `SESSION_ENCRYPTION_KEY`) in the main `.env`, and add `compose/fetch-sessions.yaml` to `COMPOSE_FILE`. The overlay mounts only the `instagram` folder of the store, read-only. Without the overlay, everything works as before (anonymous yt-dlp, warning `comments_anonymous`).
+- ⚠️ **Unverified until a real session is used:** the endpoints, the pagination cursor and the refusal answers come from the yt-dlp and instagrapi code and public write-ups. The tests use recorded-shape synthetic responses only. Record the first real run here.
 
 ### Fetch service
 

@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from aiohttp import WSMsgType, web
 from aiohttp.abc import AbstractAccessLogger
 
-from lss.sessions import crypto, redact, store
+from lss.sessions import crypto, redact, store, usage
 from lss.sessions.access import AccessError, AccessVerifier, OneTimeTokens
 from lss.sessions.browser import BrowserConfig, LocalBrowser, wipe_profiles
 from lss.sessions.cookies import MAX_COOKIES_TXT_BYTES, CookieError, extract_platform_cookies, parse_netscape
@@ -68,6 +68,8 @@ class Settings:
     max_seconds: float = 1800
     store_dir: Path = Path(store.DEFAULT_STORE)
     status_dir: Path = Path(store.DEFAULT_STATUS)
+    usage_dir: Path = Path(usage.DEFAULT_USAGE)  # consumers' last use (read-only here)
+    requests_dir: Path = Path(usage.DEFAULT_REQUESTS)  # "check now" requests for the checker
     run_dir: Path = Path("/run/lss")
     proxy: str = "http://egress-proxy:3128"
     novnc_dir: Path = Path("/usr/share/novnc")
@@ -93,6 +95,8 @@ class Settings:
             max_seconds=float(env.get("LSS_LOGIN_MAX_SECONDS", 1800)),
             store_dir=store.store_root(env),
             status_dir=store.status_root(env),
+            usage_dir=usage.usage_root(env),
+            requests_dir=usage.requests_root(env),
             run_dir=Path(env.get("LSS_RUN_DIR", "/run/lss")),
             proxy=env.get("LSS_EGRESS_PROXY", "http://egress-proxy:3128"),
             novnc_dir=Path(env.get("LSS_NOVNC_DIR", "/usr/share/novnc")),
@@ -247,8 +251,35 @@ def _platform(request: web.Request) -> str:
 
 async def status(request: web.Request) -> web.Response:
     ctl = _ctl(request)
-    rows = store.combined_status(ctl.s.store_dir, ctl.s.status_dir)
+    rows = store.combined_status(ctl.s.store_dir, ctl.s.status_dir, usage_dir=ctl.s.usage_dir)
+    for row in rows:  # times and states only; never a cookie name or value
+        pending = usage.pending_check(ctl.s.requests_dir, row["platform"])
+        row["check_requested_at"] = pending.get("requested_at") if pending else None
     return _json({"browser": ctl.limits(), "platforms": rows})
+
+
+async def check_now(request: web.Request) -> web.Response:
+    """Ask the checker (`lss sessions check --watch`) to probe one platform now. It holds the private key;
+    this process does not. At most one request a minute per platform."""
+    ctl = _ctl(request)
+    name = _platform(request)
+    ctl.touch()
+    if not ctl.store.exists(name):
+        return _json({"error": "session_missing", "message": "save a session first"}, 409)
+    last = store.read_status(ctl.s.status_dir, name) or {}
+    checked = store.parse_iso(last.get("checked_at"))
+    now = ctl.clock()
+    if checked is not None and 0 <= now - checked < usage.MIN_CHECK_INTERVAL:
+        return _json({"error": "too_soon", "retry_after": int(usage.MIN_CHECK_INTERVAL - (now - checked)) + 1}, 429)
+    try:
+        accepted, wait = usage.request_check(ctl.s.requests_dir, name, now=now)
+    except OSError as e:
+        log.error("check request failed (%s)", type(e).__name__)
+        return _json({"error": "checker_unavailable"}, 503)
+    if not accepted:
+        return _json({"error": "too_soon", "retry_after": int(wait) + 1}, 429)
+    store.audit(ctl.s.store_dir, name, "check_requested", True)
+    return _json({"requested": name}, 202)
 
 
 async def activity(request: web.Request) -> web.Response:
@@ -421,6 +452,7 @@ def create_app(
     app.router.add_post("/api/open/{platform}", open_platform)
     app.router.add_post("/api/save/{platform}", save)
     app.router.add_post("/api/upload/{platform}", upload)
+    app.router.add_post("/api/check/{platform}", check_now)
     app.router.add_static("/static", STATIC_DIR)
     if settings.novnc_dir.is_dir():
         app.router.add_static("/novnc", settings.novnc_dir, follow_symlinks=True)

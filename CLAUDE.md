@@ -96,7 +96,9 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
   fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),
                            comments.py (tree + top-X/depth-Y trim), comment_sources.py (pluggable
-                           sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py
+                           sources: yt-dlp now; X/TikTok in #22), server.py (HTTP API), settings.py,
+                           instagram_comments.py (saved session -> 150 comments ranked by likes + replies of
+                           the top 5; falls back to yt-dlp with warning comments_anonymous; compose/fetch-sessions.yaml)
   mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), media.py (signed /m/ links), auth.py
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
   review/                  approve (answers at once, copies in the background) -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,
@@ -125,6 +127,7 @@ services/render/           render image (ffmpeg, libass, Noto fonts); sounds/ = 
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)
   sessions/                platform login sessions (#26): sealed-box store, per-platform cookie extraction,
                            cookies.txt parsing, log redaction, Access JWT check, health check, controller (web.py)
+                           usage.py: consumers' last use + "Check now" requests (session-checker, `check --watch`)
 services/session-login/    session-login image (Chromium + Xvnc + noVNC), seccomp profile, egress proxy (squid allowlist)
 services/tts/              tts image (Irodori-TTS v5, torch cu126 for Pascal), pinned requirements, README
 services/orchestrator/     orchestrator image (CPU, ffmpeg)

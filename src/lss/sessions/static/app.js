@@ -35,6 +35,18 @@ function fmt(ts) {
   return ts ? new Date(ts).toLocaleString() : "never";
 }
 
+const RESULT = { ok: "ok", expired: "expired", rate_limited: "rate limited", error: "error", unknown: "unclear" };
+
+// Status panel lines: times and results only. The API never sends cookie names or values.
+function details(p) {
+  const used = p.last_used ? `${fmt(p.last_used)} (${RESULT[p.last_result] || p.last_result})` : "never";
+  const checked = p.checked_at ? `${fmt(p.checked_at)} (${RESULT[p.check_state] || p.check_state})` : "never";
+  const lines = [`Saved: ${p.saved_at ? fmt(p.saved_at) : "no session"}`, `Last used: ${used}`, `Last check: ${checked}`];
+  if (p.check_requested_at) lines.push("Check requested, waiting for the checker…");
+  if (p.reason && (p.state === "expired" || p.state === "error")) lines.push(p.reason);
+  return lines;
+}
+
 function render(data) {
   running = data.browser.running;
   $("#start").disabled = running;
@@ -58,12 +70,13 @@ function render(data) {
     for (const p of data.platforms) {
       const el = document.createElement("div");
       el.className = "platform";
-      el.innerHTML = `<b></b><span class="badge"></span><button data-open>Open login</button><button data-save>Save session</button>`;
+      el.innerHTML = `<div class="row"><b></b><span class="badge"></span><button data-open>Open login</button><button data-save>Save session</button><button data-check>Check now</button></div><ul class="details muted"></ul>`;
       el.querySelector("b").textContent = p.label;
       el.querySelector("[data-open]").textContent = `Open ${p.label} login`;
       el.querySelector("[data-save]").textContent = `Save ${p.label} session`;
       el.querySelector("[data-open]").addEventListener("click", () => openLogin(p.platform));
       el.querySelector("[data-save]").addEventListener("click", () => save(p.platform, p.label));
+      el.querySelector("[data-check]").addEventListener("click", () => checkNow(p.platform, p.label));
       el.dataset.platform = p.platform;
       box.appendChild(el);
       const opt = document.createElement("option");
@@ -78,7 +91,14 @@ function render(data) {
     badge.className = `badge ${p.state}`;
     badge.textContent = p.state;
     badge.title = `saved: ${fmt(p.saved_at)}; checked: ${fmt(p.checked_at)}${p.reason ? "; " + p.reason : ""}`;
-    for (const b of el.querySelectorAll("button")) b.disabled = !running;
+    for (const b of el.querySelectorAll("[data-open], [data-save]")) b.disabled = !running;
+    el.querySelector("[data-check]").disabled = !p.saved_at || !!p.check_requested_at;
+    const list = el.querySelector(".details");
+    list.replaceChildren(...details(p).map((t) => {
+      const li = document.createElement("li");
+      li.textContent = t;
+      return li;
+    }));
   }
 }
 
@@ -112,6 +132,14 @@ async function save(platform, label) {
   if (r.ok) say(`${label} session saved (${r.j.cookies} cookies).`);
   else if (r.j.error === "not_logged_in") say(`${label}: not logged in yet (missing ${r.j.missing.join(", ")}).`, true);
   else say(`${label}: save failed (${r.j.message || r.j.error || r.status}).`, true);
+  await refresh();
+}
+
+async function checkNow(platform, label) {
+  const r = await api(`/api/check/${platform}`);
+  if (r.ok) say(`${label}: check requested. The result shows here in a few seconds.`);
+  else if (r.j.error === "too_soon") say(`${label}: checked a moment ago; try again in ${r.j.retry_after} s.`, true);
+  else say(`${label}: check failed (${r.j.message || r.j.error || r.status}).`, true);
   await refresh();
 }
 
