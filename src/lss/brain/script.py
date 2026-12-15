@@ -47,6 +47,7 @@ from lss.brain.lang import (
 )
 from lss.brain.layers import merge_spans, one_layer, quiet_stretches, voice_deadline, voice_silences
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings, traced_script
+from lss.brain.writers import room_brief
 from lss.classes.model import SFX_TAGS, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
 from lss.slots.client import user_message
@@ -1076,6 +1077,9 @@ def write_script(
         return problems
 
     prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx, sfx_kinds, moods, speech)
+    if prompts.writer == "room" and len(places) >= 2:
+        limits = [(s, slot_limit(i, e - s, lang, per_sec)) for i, (s, e) in enumerate(places, 1)]
+        prompt += room_brief(slots, planner, material, plan, lang, limits, calls, warnings)
     schema = _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods))
     reply = ask(
         slots, "text_llm", [writer, user_message(prompt)], schema, step="write", check=check, advise=advise,
