@@ -7,13 +7,14 @@ GPU (the vision model, ASR) never sees an out-of-memory error caused by us.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import os
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 from lss.asr.devices import Candidate
@@ -57,6 +58,61 @@ def free_vram_mb(uuid: str) -> int | None:
         return None
 
 
+class TurnLock:
+    """A lock where an urgent waiter (an editor's voice preview) gets the next turn, ahead of ordinary waiters
+    (job lines). The holder is never interrupted: the urgent one waits until the request in progress is done."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._held = False
+        self._urgent = 0  # urgent waiters
+
+    def acquire(self, blocking: bool = True, *, urgent: bool = False) -> bool:
+        with self._cond:
+            if not blocking:
+                if self._held or self._urgent:
+                    return False
+                self._held = True
+                return True
+            if urgent:
+                self._urgent += 1
+            try:
+                while self._held or (not urgent and self._urgent):
+                    self._cond.wait()
+                self._held = True
+            finally:
+                if urgent:
+                    self._urgent -= 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            self._held = False
+            self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def turn(self, *, urgent: bool = False) -> Iterator[None]:
+        self.acquire(urgent=urgent)
+        try:
+            yield
+        finally:
+            self.release()
+
+    def __enter__(self) -> TurnLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+    def locked(self) -> bool:
+        return self._held
+
+    @property
+    def urgent_waiting(self) -> int:
+        return self._urgent
+
+
 class Engine:
     """One child server at a time. `request()` starts it when needed and moves down the list when a device fails."""
 
@@ -82,7 +138,7 @@ class Engine:
         self.request_timeout = request_timeout
         self._free_vram = free_vram
         self._env = dict(os.environ if env is None else env)
-        self._lock = threading.Lock()  # one synthesis (or load, or unload) at a time
+        self._lock = TurnLock()  # one synthesis (or load, or unload) at a time; previews go first
         self._proc: subprocess.Popen | None = None
         self._index = 0  # candidate the child runs on
         self.device: str | None = None
@@ -175,9 +231,11 @@ class Engine:
         raise EngineError(f"tts failed on every device: {last}", attempts)
 
     # ---------- public ----------
-    def request(self, path: str, body: bytes) -> Reply:
-        """POST to the child. On a device failure (crash, out of memory) retry on the next device in the list."""
-        with self._lock:
+    def request(self, path: str, body: bytes, *, urgent: bool = False) -> Reply:
+        """POST to the child. On a device failure (crash, out of memory) retry on the next device in the list.
+
+        `urgent` (a voice preview): served right after the request in progress, before the others that wait."""
+        with self._lock.turn(urgent=urgent):
             attempts: list[dict] = []
             first = 0
             try:

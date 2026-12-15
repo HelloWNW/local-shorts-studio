@@ -101,11 +101,12 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
   review/                  approve -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,
                            library.py, routes.py (reviews, media with Range, /system), youtube.py (mock); docs/mcp.md
-  monitor/                 read-only web page of queue, GPUs and timeline (:8097, /monitor/): jobs.py (job folders),
-                           system.py (nvidia-smi, broker), collector.py (shared cached reading), server.py, static/
+  monitor/                 web page of queue, GPUs and timeline (:8097, /monitor/): jobs.py (job folders),
+                           system.py (nvidia-smi, broker), collector.py (shared cached reading), server.py, static/;
+                           class editor tab (/monitor/editor): editor.py = checked proxy to the orchestrator
   orchestrator/            store.py (SQLite queue), scheduler.py (lanes, what runs next), share.py (jobs on
                            one source share stages), leases.py (broker), runner.py (retries, cancel, resume), stages.py (the only
-                           module that knows the other packages' APIs), fit.py (TTS fit loop), held.py (out_of_class jobs, rerun), result.py, service.py, cli.py
+                           module that knows the other packages' APIs), fit.py (TTS fit loop), preview.py (POST /tts/preview), held.py (out_of_class jobs, rerun), result.py, service.py, cli.py
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)

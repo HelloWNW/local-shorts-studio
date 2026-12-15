@@ -18,7 +18,7 @@ class FakeEngine:
     def __init__(self, body):
         self.body, self.sent = body, []
 
-    def request(self, path, data):
+    def request(self, path, data, *, urgent=False):
         self.sent.append(json.loads(data))
         return Reply(200, self.body, "audio/wav", "gpu0")
 
@@ -78,7 +78,7 @@ class Replies(FakeEngine):
         super().__init__(None)
         self.bodies = list(bodies)
 
-    def request(self, path, data):
+    def request(self, path, data, *, urgent=False):
         self.body = self.bodies.pop(0)
         return super().request(path, data)
 

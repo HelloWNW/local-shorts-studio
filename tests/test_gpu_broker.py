@@ -62,9 +62,9 @@ class World:
         body = {"gpu": gpu, "vram_mb": vram, "owner": "t", "purpose": "p", "wait": wait, "ttl_sec": 60, **more}
         return self.broker.request(body)
 
-    def resident(self, name: str, mb: int, gpu: str = "gpu1") -> dict:
+    def resident(self, name: str, mb: int, gpu: str = "gpu1", **more) -> dict:
         url = f"http://llm-a:8080/{name}"
-        got = self.ask(mb, gpu, unload_url=url, ttl_sec=0)
+        got = self.ask(mb, gpu, unload_url=url, ttl_sec=0, **more)
         uuid = self.broker.cfg.gpus[gpu].uuid
         self.used[uuid] += mb
         self.holds[url] = (uuid, mb)
@@ -152,6 +152,18 @@ def test_heartbeat_marks_a_resident_as_used_or_busy():
     w.broker.heartbeat(first["id"], {"busy": True})
     assert w.ask(5000)["state"] == "queued"
     assert len(w.unloaded) == 1
+
+
+def test_a_resident_may_start_busy_and_is_not_evicted_before_its_first_heartbeat():
+    w = World()
+    held = w.ask(6000)
+    waiting = w.resident("preview", 4000, busy=True, priority=100)  # granted, model not loaded yet
+    assert waiting["busy"] and waiting["state"] == "active"
+    assert w.ask(6000)["state"] == "queued"  # the request behind it waits instead of evicting it
+    assert w.unloaded == []
+    assert not w.ask(100, busy=True)["busy"]  # only a resident can be busy
+    w.broker.release(held["id"])
+    w.broker.heartbeat(waiting["id"], {"busy": False})
 
 
 def test_no_eviction_when_it_would_not_help():

@@ -18,6 +18,7 @@ ENGINE = "irodori-tts-v5"
 CREDIT = "Irodori-TTS (Aratako, MIT)"
 SAMPLE_RATE = 48_000
 DEVICE_HEADER = "X-LSS-TTS-Device"
+PRIORITY_HEADER = "X-LSS-Priority"  # "preview": served before queued job lines
 
 
 class TtsError(RuntimeError):
@@ -58,8 +59,10 @@ class TtsClient:
     def from_settings(cls, settings: TtsSettings) -> TtsClient:
         return cls(os.environ.get("LSS_TTS_URL") or settings.url, api_key=os.environ.get("LSS_TTS_API_KEY") or None)
 
-    def _post(self, path: str, payload: dict) -> tuple[bytes, dict[str, str]]:
+    def _post(self, path: str, payload: dict, *, preview: bool = False) -> tuple[bytes, dict[str, str]]:
         headers = {"Content-Type": "application/json"}
+        if preview:
+            headers[PRIORITY_HEADER] = "preview"
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -85,9 +88,9 @@ class TtsClient:
             "irodori": {k: v for k, v in irodori.items() if v is not None},
         }
 
-    def speech(self, text: str, voice: TtsVoice) -> tuple[bytes, str | None]:
-        """(48 kHz mono WAV, device used)."""
-        data, headers = self._post("/v1/audio/speech", self.payload(text, voice))
+    def speech(self, text: str, voice: TtsVoice, *, preview: bool = False) -> tuple[bytes, str | None]:
+        """(48 kHz mono WAV, device used). `preview`: the next turn on the model, ahead of waiting job lines."""
+        data, headers = self._post("/v1/audio/speech", self.payload(text, voice), preview=preview)
         device = next((v for k, v in headers.items() if k.lower() == DEVICE_HEADER.lower()), None)
         return data, device
 

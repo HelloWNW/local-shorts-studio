@@ -63,7 +63,7 @@ lss gpu acquire --gpu gpu1 --vram 11000 --purpose qwen4 --owner llm-a --ttl 0 \
 
 | Call | Body | Answer |
 |---|---|---|
-| `POST /leases` | `gpu` (name, UUID, `any`), `vram_mb`, `owner`, `purpose`, `ttl_sec` (120), `priority` (0), `wait` (false), `unload_url`, `unload_body` | 201 lease, or 202 queued with `position`; 409 not now (`wait` false); 422 never fits |
+| `POST /leases` | `gpu` (name, UUID, `any`), `vram_mb`, `owner`, `purpose`, `ttl_sec` (120), `priority` (0), `wait` (false), `unload_url`, `unload_body`, `busy` (false; a resident only: not evicted until it clears the mark) | 201 lease, or 202 queued with `position`; 409 not now (`wait` false); 422 never fits |
 | `GET /leases/<id>` | | the lease; keeps a queued request alive; 404 when gone |
 | `POST /leases/<id>/heartbeat` | `busy`, `used` (optional) | renews for another `ttl_sec` |
 | `DELETE /leases/<id>` | | released |

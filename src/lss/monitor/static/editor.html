@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Class editor · Local Shorts Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="monitor.css">
+<link rel="stylesheet" href="editor.css">
+<script type="module" src="editor.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>Shorts Studio</h1>
+  <nav aria-label="Pages">
+    <a href="./">Monitor</a>
+    <a href="editor" aria-current="page">Class editor</a>
+    <a href="/">Session login</a>
+  </nav>
+  <p id="fresh" class="fresh" role="status"></p>
+  <button id="theme" type="button" class="quiet">Theme: auto</button>
+</header>
+
+<p id="lost" class="lost" role="alert" hidden></p>
+
+<main class="editor">
+  <aside class="classes" aria-labelledby="h-classes">
+    <div class="head">
+      <h2 id="h-classes">Classes</h2>
+      <button id="new-class" type="button" class="btn">New class</button>
+    </div>
+    <ul id="class-list" class="class-list"></ul>
+  </aside>
+
+  <section id="form" class="form" aria-labelledby="h-class" hidden>
+    <div class="head">
+      <h2 id="h-class">Class</h2>
+      <p id="version" class="sub num"></p>
+    </div>
+
+    <div id="proposed" class="banner" hidden>
+      <p>This class was proposed automatically from <b id="proposed-count">0</b> video(s) that fitted no class.
+        Videos are not sorted into it and nothing is made with it until you turn it on.</p>
+      <div class="row">
+        <button type="button" class="btn" data-activate="draft">Turn on as draft</button>
+        <button type="button" class="btn primary" data-activate="active">Turn on</button>
+      </div>
+    </div>
+
+    <div class="layout">
+      <div class="fields">
+        <details open>
+          <summary>Which videos</summary>
+          <div class="grid">
+            <label id="id-row" hidden>ID <span class="sub">(a–z, 0–9, -)</span>
+              <input id="f-id" maxlength="32" autocapitalize="off" spellcheck="false"></label>
+            <label>Name <input id="f-name" maxlength="60"></label>
+            <label>Status <select id="f-status"></select></label>
+            <label class="wide">What fits <textarea id="f-desc" rows="2" maxlength="500"></textarea></label>
+            <label class="wide">Include <span class="sub">(one per line)</span><textarea id="f-include" rows="3"></textarea></label>
+            <label class="wide">Exclude <span class="sub">(one per line)</span><textarea id="f-exclude" rows="3"></textarea></label>
+          </div>
+        </details>
+
+        <details open>
+          <summary>Look</summary>
+          <div class="grid">
+            <label>Font <select id="f-font"></select></label>
+            <label>Text size <span id="o-size" class="sub num"></span>
+              <input id="f-size" type="range" min="0.6" max="1.4" step="0.05"></label>
+            <label class="colour">Text <input id="f-primary" type="color"></label>
+            <label class="colour">Outline <input id="f-outline" type="color"></label>
+            <label class="colour">Accent <input id="f-accent" type="color"></label>
+            <label class="colour">Background <input id="f-background" type="color"></label>
+            <label class="wide">Rounded corners <span id="o-radius" class="sub num"></span>
+              <input id="f-radius" type="range" min="0" max="50" step="1"></label>
+          </div>
+        </details>
+
+        <details>
+          <summary>Sound effects</summary>
+          <div class="grid">
+            <label>Most per video <span id="o-sfx-max" class="sub num"></span>
+              <input id="f-sfx-max" type="range" min="0" max="5" step="1"></label>
+            <label>Volume <span id="o-sfx-vol" class="sub num"></span>
+              <input id="f-sfx-vol" type="range" min="0" max="2" step="0.05"></label>
+            <label class="wide">Original sound under our voice <span id="o-duck" class="sub num"></span>
+              <input id="f-duck" type="range" min="-40" max="0" step="1"></label>
+          </div>
+          <div id="sfx" class="sounds"></div>
+        </details>
+
+        <details>
+          <summary>Music</summary>
+          <div class="grid">
+            <label>Volume <span id="o-bgm-vol" class="sub num"></span>
+              <input id="f-bgm-vol" type="range" min="0" max="1" step="0.05"></label>
+            <label>Under our voice <span id="o-bgm-duck" class="sub num"></span>
+              <input id="f-bgm-duck" type="range" min="-40" max="0" step="1"></label>
+            <label class="wide">Fade in and out <span id="o-fade" class="sub num"></span>
+              <input id="f-fade" type="range" min="0" max="3" step="0.1"></label>
+          </div>
+          <p class="sub help">No music while no music category is ticked.</p>
+          <div id="bgm" class="sounds"></div>
+        </details>
+
+        <details>
+          <summary>Voice</summary>
+          <div id="voice-langs" class="seg" role="group" aria-label="Language"></div>
+          <div class="grid">
+            <label>Voice clip <select id="v-reference"></select></label>
+            <label>Speed <span id="o-speed" class="sub num"></span>
+              <input id="v-speed" type="range" min="0.5" max="2" step="0.05"></label>
+            <label class="wide">Who speaks <textarea id="v-voice" rows="2" maxlength="2000"></textarea></label>
+            <label class="wide">How it is spoken <textarea id="v-style" rows="2" maxlength="2000"></textarea></label>
+            <label>Tag before every line <input id="v-tag" maxlength="200"></label>
+            <label>Seed <input id="v-seed" type="number" min="0" step="1" inputmode="numeric"></label>
+            <label class="wide">Line to try <span class="sub">(empty: a sample line)</span>
+              <input id="v-text" maxlength="200"></label>
+          </div>
+          <div class="row">
+            <button id="v-preview" type="button" class="btn">Preview voice</button>
+            <audio id="v-audio" controls hidden></audio>
+            <p id="v-status" class="sub" role="status"></p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Prompts</summary>
+          <p class="sub help">Added to our own prompts for this class. They set tone and taste, never the rules.</p>
+          <div class="grid">
+            <label class="wide">Persona <textarea id="p-persona" rows="3" maxlength="2000"></textarea></label>
+            <label class="wide">Highlight <textarea id="p-highlight" rows="3" maxlength="2000"></textarea></label>
+            <label class="wide">Script <textarea id="p-script" rows="3" maxlength="2000"></textarea></label>
+            <label class="wide">Title and description <textarea id="p-metadata" rows="3" maxlength="2000"></textarea></label>
+          </div>
+        </details>
+      </div>
+
+      <figure class="preview">
+        <div id="canvas" class="canvas" role="img" aria-label="Preview of the look">
+          <div id="video" class="video"><img id="sample" alt="" hidden></div>
+          <p id="pv-top" class="pv-top"></p>
+          <p id="pv-sub" class="pv-sub"></p>
+        </div>
+        <figcaption class="sub">Fonts may look different on this device.</figcaption>
+      </figure>
+    </div>
+
+    <div class="savebar">
+      <p id="save-status" class="sub" role="status"></p>
+      <button id="discard" type="button" class="btn">Discard</button>
+      <button id="save" type="button" class="btn primary">Save</button>
+    </div>
+  </section>
+  <p id="pick" class="empty">Pick a class.</p>
+</main>
+</body>
+</html>

@@ -61,6 +61,12 @@ Held jobs are checked again by themselves when a class is added or changed. Each
 - The voices of the built-in `cats` come from `config.yaml`. Changing `cats` writes a file that keeps the voices of that moment.
 - There can be at most 20 classes.
 
+## Editing in the browser
+
+The monitor's **Class editor** tab (`/monitor/editor`, [monitor.md](monitor.md#class-editor)) edits all of this on a
+phone: fit, look with a live preview, sound effects and music, voice with a preview, prompts; it also turns on
+classes the pipeline proposed. It uses the routes below through the monitor.
+
 ## HTTP API (orchestrator, port 8095 on `lss-internal`)
 
 | Call | Answer |
