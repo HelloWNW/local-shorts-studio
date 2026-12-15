@@ -424,7 +424,8 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
     )  # fmt: skip
     seen = {"setting": "a room", "people": "a cat", "action": "it falls", "objects": [], "overlay_text": []}
     seen["frames"] = [f"frame {i}" for i in range(5)]
-    plan = {"content_type": "situation", "angle": "a", "setup": "s", "twist": "t", "punchline": "p", "characters": []}
+    plan = {"content_type": "situation", "joke": "j", "joke_comments": [], "angle": "a", "setup": "s", "twist": "t",
+            "punchline": "p", "callback": "c", "characters": []}  # fmt: skip
     written = {
         "hook_title_1": "One jump",
         "hook_title_2": "Nobody saw it",
@@ -439,7 +440,8 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
     request = JobRequest(target_lang="en", focus="the fall")
     ctx = JobContext("j1", job, request)
 
-    with fake_slots(text=[plan, written], vision=[seen]) as (slots, _):
+    # The short lines leave quiet stretches: one repair round that changes nothing, then the fact check.
+    with fake_slots(text=[plan, written, written, {"flagged": []}], vision=[seen]) as (slots, _):
         pipe = PipelineStages(None, urls={})
         pipe._slots = slots  # the scripted LLM instead of the compose slots
         assert pipe.run("highlight", ctx)["mode"] == "whole"  # 12 s source: used whole
