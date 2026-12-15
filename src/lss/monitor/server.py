@@ -1,6 +1,10 @@
-"""monitor service: the pipeline monitor page on port 8097, under /monitor/ (docs/monitor.md). Read-only.
+"""monitor service: the pipeline monitor page on port 8097, under /monitor/ (docs/monitor.md).
+
+Read-only, except the class editor, whose writes go to the orchestrator through lss.monitor.editor.
 
     GET /monitor/                 the page
+    GET /monitor/editor           the class editor page
+    *   /monitor/api/editor/...   the class editor's calls, passed to the orchestrator (lss.monitor.editor)
     GET /monitor/api/state        queue, stages, GPUs, server
     GET /monitor/thumbs/<id>.jpg  one frame of a job's source video
     GET /monitor/icons/<id>.svg   our own drawing, or the file of that name in the override folder
@@ -27,13 +31,22 @@ from urllib.parse import parse_qs, urlsplit
 from lss.config import load_config
 from lss.monitor import system
 from lss.monitor.collector import Collector, Thumbnails
+from lss.monitor.editor import EditorProxy
 from lss.monitor.jobs import Jobs
 from lss.sessions.access import AccessError, AccessVerifier, OneTimeTokens
 
 PORT = 8097
 BASE = "/monitor"
 STATIC = Path(__file__).with_name("static")
-FILES = {"": "index.html", "monitor.css": "monitor.css", "monitor.js": "monitor.js"}
+FILES = {
+    "": "index.html",
+    "monitor.css": "monitor.css",
+    "monitor.js": "monitor.js",
+    "editor": "editor.html",
+    "editor.css": "editor.css",
+    "editor.js": "editor.js",
+}
+EDITOR_API = "api/editor/"
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -47,6 +60,7 @@ ICON = re.compile(r"^icons/([a-z0-9-]{1,32})\.svg$")
 THUMB = re.compile(r"^thumbs/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.jpg$")
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+    "media-src 'self' blob:; "  # the editor plays clips and the voice preview (fetched, then a blob: URL)
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 ICON_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"  # an SVG opened by itself
@@ -61,21 +75,26 @@ class Auth:
         self.verifier, self.tokens = verifier, tokens
 
     def allowed(self, headers) -> bool:
+        return self.identity(headers) is not None
+
+    def identity(self, headers) -> str | None:
+        """Who is signed in: the Access email, "local" with a one-time token sign-in, None if nobody."""
         jar = cookies.SimpleCookie()
         try:
             jar.load(headers.get("Cookie") or "")
         except cookies.CookieError:
             pass
         if self.tokens:
-            return SESSION_COOKIE in jar and self.tokens.valid(jar[SESSION_COOKIE].value)
+            ok = SESSION_COOKIE in jar and self.tokens.valid(jar[SESSION_COOKIE].value)
+            return "local" if ok else None
         token = headers.get("Cf-Access-Jwt-Assertion")
         if not token and "CF_Authorization" in jar:
             token = jar["CF_Authorization"].value
         try:
-            self.verifier.verify(token)
+            claims = self.verifier.verify(token)
         except AccessError:
-            return False
-        return True
+            return None
+        return str(claims.get("email") or claims.get("common_name") or "unknown")[:120]
 
 
 def icon_file(name: str, override: Path | None) -> Path | None:
@@ -88,7 +107,14 @@ def icon_file(name: str, override: Path | None) -> Path | None:
     return path if path.is_file() else None
 
 
-def make_server(collector: Collector, auth: Auth, override: Path | None, host: str, port: int) -> ThreadingHTTPServer:
+def make_server(
+    collector: Collector,
+    auth: Auth,
+    override: Path | None,
+    host: str,
+    port: int,
+    editor: EditorProxy | None = None,
+) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         server_version = "lss-monitor"
         sys_version = ""
@@ -100,19 +126,24 @@ def make_server(collector: Collector, auth: Auth, override: Path | None, host: s
         def _send(self, status: int, body: bytes, ctype: str, *, csp: str = CSP, cache: str = "no-store",
                   headers: tuple = ()) -> None:  # fmt: skip
             self.send_response(status)
+            for key, value in (("Content-Type", ctype), ("Content-Length", str(len(body))), *headers):
+                self.send_header(key, value)
+            self.send_security_headers(csp=csp, cache=cache)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def send_security_headers(self, *, csp: str = CSP, cache: str = "no-store") -> None:
             for key, value in (
-                ("Content-Type", ctype),
-                ("Content-Length", str(len(body))),
                 ("Content-Security-Policy", csp),
                 ("X-Content-Type-Options", "nosniff"),
                 ("Referrer-Policy", "no-referrer"),
                 ("Cache-Control", cache),
-                *headers,
             ):
                 self.send_header(key, value)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+
+        def send_refusal(self, status: int, message: str) -> None:
+            self._json(status, {"error": message})
 
         def _json(self, status: int, obj: dict) -> None:
             self._send(status, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -129,6 +160,27 @@ def make_server(collector: Collector, auth: Auth, override: Path | None, host: s
         def _redirect(self, to: str, headers: tuple = ()) -> None:
             self._send(303, b"", "text/plain", headers=(("Location", to), *headers))
 
+        def _signed_in(self) -> str | None:
+            who = auth.identity(self.headers)
+            if who is None:
+                sys.stderr.write("monitor: refused a request without a valid sign-in\n")
+                self._json(401 if auth.tokens else 403, {"error": "sign in first"})
+            return who
+
+        def _write(self) -> None:
+            """POST, PATCH, DELETE: the class editor's only; everything else stays read-only."""
+            url = urlsplit(self.path)
+            path = url.path[len(BASE) + 1 :] if url.path.startswith(f"{BASE}/") else None
+            if editor is None or path is None or not path.startswith(EDITOR_API):
+                self.close_connection = True
+                return self._json(405 if path is not None else 404, {"error": "read-only"})
+            if (who := self._signed_in()) is None:
+                self.close_connection = True
+                return
+            editor.handle(self, self.command, path[len(EDITOR_API) :], url.query, who)
+
+        do_POST = do_PATCH = do_DELETE = _write
+
         def do_GET(self) -> None:  # noqa: N802
             url = urlsplit(self.path)
             if url.path == "/health":
@@ -144,9 +196,10 @@ def make_server(collector: Collector, auth: Auth, override: Path | None, host: s
                     return self._json(403, {"error": "wrong or used token"})
                 cookie = f"{SESSION_COOKIE}={sid}; Path={BASE}; HttpOnly; SameSite=Strict; Max-Age={SESSION_SEC}"
                 return self._redirect(f"{BASE}/", (("Set-Cookie", cookie),))
-            if not auth.allowed(self.headers):
-                sys.stderr.write("monitor: refused a request without a valid sign-in\n")
-                return self._json(401 if auth.tokens else 403, {"error": "sign in first"})
+            if (who := self._signed_in()) is None:
+                return
+            if path.startswith(EDITOR_API) and editor is not None:
+                return editor.handle(self, "GET", path[len(EDITOR_API) :], url.query, who)
             if path == "api/state":
                 return self._json(200, collector.state())
             if path in FILES:
@@ -201,7 +254,13 @@ def main() -> None:
     )
     override = env.get("LSS_MONITOR_ICONS_OVERRIDE") or "/icons-override"
     port = int(env.get("LSS_MONITOR_PORT") or PORT)
-    server = make_server(collector, build_auth(env), Path(override), "0.0.0.0", port)
+    auth = build_auth(env)
+    editor = EditorProxy(
+        env.get("LSS_ORCHESTRATOR_URL") or "http://orchestrator:8095",
+        origin=env.get("LSS_MONITOR_ORIGIN") or None,
+        allow_http=bool(auth.tokens),  # plain http only on the machine itself
+    )
+    server = make_server(collector, auth, Path(override), "0.0.0.0", port, editor)
     print(f"monitor: listening on {port}, auth: {env.get('LSS_MONITOR_AUTH') or 'access'}", flush=True)
     server.serve_forever()
 

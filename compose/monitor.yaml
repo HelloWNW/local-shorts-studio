@@ -2,8 +2,9 @@
 #   COMPOSE_FILE=compose/compose.yaml:...:compose/monitor.yaml
 #   docker compose up -d --build monitor                            # behind Cloudflare Access
 #   LSS_MONITOR_AUTH=token docker compose --profile monitor-local up -d --build monitor monitor-local   # this machine
-# Read-only: it shows the queue and the machine, it takes no requests to do anything. No published port (the local
-# profile adds one on loopback). Its only way out is a one-domain proxy for the Access public keys.
+# Read-only, except the class editor: its writes are passed to the orchestrator on lss-internal (checked sign-in,
+# origin, header, size caps; docs/monitor.md). No published port (the local profile adds one on loopback). Its only way
+# out is a one-domain proxy for the Access public keys.
 services:
   monitor:
     build: { context: .., dockerfile: services/monitor/Dockerfile }
@@ -13,6 +14,8 @@ services:
       LSS_JOBS_DIR: /data/jobs
       LSS_CONFIG: /config/config.yaml
       LSS_GPU_BROKER_URL: ${LSS_GPU_BROKER_URL-http://gpu-broker:8098}
+      LSS_ORCHESTRATOR_URL: ${LSS_ORCHESTRATOR_URL:-http://orchestrator:8095}  # the class editor's writes
+      LSS_MONITOR_ORIGIN: ${LSS_MONITOR_ORIGIN:-}  # e.g. https://login.example.com; empty: the Host it was asked on
       LSS_MONITOR_AUTH: ${LSS_MONITOR_AUTH:-access}
       ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
       ACCESS_AUD: ${ACCESS_AUD:-}  # the same Access application as session-login

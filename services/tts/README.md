@@ -30,6 +30,10 @@ GET  /health
 
 If `LSS_TTS_API_KEY` is set, POST requests need `Authorization: Bearer <key>`.
 
+One request is synthesized at a time. A request with `X-LSS-Priority: preview` (the class editor's voice preview,
+sent by the orchestrator's `POST /tts/preview`) is served next, right after the one in progress and before the job
+lines that wait; the running request is never stopped.
+
 GPU leases ([docs/gpu-broker.md](../../docs/gpu-broker.md)): the service does not take one itself. Whoever uses it on a
 shared machine registers it as a resident (7500 MB; int8: 6000) with `POST http://tts:8093/unload` as its unload URL;
 the orchestrator does this. The broker sends no token, so that only works with `LSS_TTS_API_KEY` unset.

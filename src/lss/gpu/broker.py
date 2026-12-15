@@ -289,7 +289,8 @@ class Broker:
             "last_used": now,
             "unload_url": unload_url,
             "unload_body": json.dumps(unload_body) if unload_body is not None else None,
-            "busy": 0,
+            # a resident that asks to start busy is never evicted between its grant and its first heartbeat
+            "busy": int(bool(unload_url and body.get("busy"))),
         }
 
     def get(self, lease_id: str) -> dict:

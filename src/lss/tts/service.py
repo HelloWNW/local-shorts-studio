@@ -14,6 +14,9 @@ uploads, continuation and LoRA paths of the upstream server are refused: the pro
 voices. A line whose speech runs into the end of its length budget is generated again with a longer one.
 Devices follow placement.tts with fallback, then CPU (lss.tts.engine). If LSS_TTS_API_KEY is set, POST requests need
 `Authorization: Bearer <key>`.
+
+A request with the header `X-LSS-Priority: preview` (the class editor's voice preview, sent by the orchestrator) is
+served right after the request in progress and before the job lines that wait; the running one is never stopped.
 """
 
 from __future__ import annotations
@@ -53,6 +56,8 @@ MODELS: dict[str, tuple[str, list[str] | None]] = {
 REFERENCES = {p.stem: p for p in (Path(__file__).parent / "voices").glob("*.wav")}  # our own synthetic voices
 LONGER_BUDGETS = (1.15, 1.3)  # duration_scale factors for a line whose speech was cut at the end
 SPEECH_PATHS = ("/v1/audio/speech", "/v1/audio/speech/duration")
+PRIORITY_HEADER = "X-LSS-Priority"
+PRIORITY_PREVIEW = "preview"
 TOP_FIELDS = {"model", "input", "voice", "response_format", "speed", "irodori"}
 IRODORI_FIELDS = {
     "voice_caption",
@@ -124,7 +129,7 @@ class TtsService:
             return True
         return hmac.compare_digest((header or "").encode(), f"Bearer {self.api_key}".encode())
 
-    def speech(self, path: str, body) -> tuple[int, bytes, str, dict[str, str]]:
+    def speech(self, path: str, body, *, urgent: bool = False) -> tuple[int, bytes, str, dict[str, str]]:
         try:
             req = clean_request(body)
         except BadRequest as e:
@@ -134,7 +139,7 @@ class TtsService:
         if speed != 1.0:
             req["response_format"] = "wav"
         try:
-            r = self._generate(path, req)
+            r = self._generate(path, req, urgent=urgent)
         except EngineError as e:
             return _json(503, {**_error("tts_failed", "retryable_device", str(e)), "attempts": e.attempts})
         data = r.body
@@ -145,11 +150,11 @@ class TtsService:
                 return _json(500, _error("speed_failed", "internal", str(e)))
         return r.status, data, r.content_type, {**r.headers, "X-LSS-TTS-Device": r.device}
 
-    def _generate(self, path: str, req: dict):
+    def _generate(self, path: str, req: dict, *, urgent: bool = False):
         """The child's answer. Speech that is still loud at the very end is generated again with a longer budget."""
 
         def send(body: dict):
-            return self.engine.request(path, json.dumps(body, ensure_ascii=False).encode("utf-8"))
+            return self.engine.request(path, json.dumps(body, ensure_ascii=False).encode("utf-8"), urgent=urgent)
 
         r = send(req)
         opts = req["irodori"]
@@ -240,7 +245,8 @@ def make_handler(service: TtsService) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._send(*_json(400, _error("bad_json", "non_retryable_input", "body is not valid JSON")))
                 return
-            self._send(*service.speech(self.path, body))
+            urgent = (self.headers.get(PRIORITY_HEADER) or "").strip().lower() == PRIORITY_PREVIEW
+            self._send(*service.speech(self.path, body, urgent=urgent))
 
         def log_message(self, fmt: str, *args) -> None:
             sys.stderr.write(f"tts: {self.address_string()} {fmt % args}\n")
