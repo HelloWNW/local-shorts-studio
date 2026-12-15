@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Literal
 
 from lss.brain.job import (
+    SCRIPT_COMMENTS,
     Transcript,
     clean,
     context_text,
@@ -245,7 +246,10 @@ def write_tokens(clip_sec: float) -> int:
 
 def _material(scene: dict, speech_lines: list[str], context: str) -> str:
     """The post (viewer comments first) before what the vision model saw: the comments explain the joke."""
-    frames = "\n".join(f"[{f['t']:.1f} s] {f.get('description') or ''}" for f in scene.get("frames") or [])
+    frames = "\n".join(
+        f"[{f['t']:.1f} s] {f.get('description') or ''}" + (f" Then: {f['then']}" if f.get("then") else "")
+        for f in scene.get("frames") or []
+    )
     burned = scene.get("burned_in_text") or {}
     parts = [f"<post>\n{context}\n</post>", f"<seen_in_the_video>\n{frames}"]
     parts += [f"{k}: {scene[k]}" for k in ("setting", "people", "action") if scene.get(k)]
@@ -259,7 +263,10 @@ def _material(scene: dict, speech_lines: list[str], context: str) -> str:
 
 def _seen(scene: dict) -> str:
     """What the vision model saw, for the checks: frame by frame, and the text on the video."""
-    rows = [f"[{f['t']:.1f} s] {f.get('description') or ''}" for f in scene.get("frames") or []]
+    rows = [
+        f"[{f['t']:.1f} s] {f.get('description') or ''}" + (f" Then: {f['then']}" if f.get("then") else "")
+        for f in scene.get("frames") or []
+    ]
     burned = scene.get("burned_in_text") or {}
     if burned.get("present") and burned.get("text"):
         rows.append(f"text on the video: {burned['text']}")
@@ -987,7 +994,7 @@ def write_script(
     start, end = segment_for(job_dir, source)
     clip = end - start
     speech = speech_in_clip(t, start, end)
-    comments = top_comments(job_dir)
+    comments = top_comments(job_dir, limit=SCRIPT_COMMENTS)
     material = _material(scene, _speech_lines(job_dir, t, start, end), context_text(load_meta(job_dir), comments))
 
     edit = job_edit(job_dir)

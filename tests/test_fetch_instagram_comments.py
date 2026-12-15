@@ -142,7 +142,7 @@ def test_collect_pages_ranks_and_fetches_replies_of_top5(ig_cookies):
     top, stats = collect(client(ig_cookies, http, clock=clock), media_pk("aye83DjauH"))
     assert [n["id"] for n in top] == ["8", "2", "4", "6", "3", "1", "7", "5"]
     assert top[1]["like_count"] == 50 and top[1]["reply_count"] == 12 and top[1]["author"] == "user2"
-    assert len(top[1]["replies"]) == 10 and top[1]["replies"][0]["id"] == "211"  # capped, most liked first
+    assert len(top[1]["replies"]) == 3 and top[1]["replies"][0]["id"] == "211"  # capped, most liked first
     assert [r["id"] for r in top[2]["replies"]] == ["42", "41", "43"]
     assert [r["id"] for r in top[4]["replies"]] == ["31"]  # preview covered its only reply: no request
     assert top[6]["replies"] == []

@@ -10,12 +10,14 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from lss.brain.job import clean, probe_duration, read_json, segment_for, source_video, write_json
+from lss.brain.job import clean, few_comments, probe_duration, read_json, segment_for, source_video, write_json
 from lss.brain.llm import NUM, STR, BrainError, Reply, arr, ask, obj, timings
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
 
 MIN_FRAMES, MAX_FRAMES, SEC_PER_FRAME = 3, 12, 2.5
+# Few comments to explain the joke (lss.brain.job.few_comments): look at the video more often (script v4).
+DENSE_MAX_FRAMES, DENSE_SEC_PER_FRAME, DENSE_FRAME_WIDTH = 30, 1.0, 384  # narrower frames keep the prompt small
 MIN_SHOT_SEC = 0.4  # shorter ones are flashes or a cut that was found twice
 CUT_SCORE = 0.3  # ffmpeg's scene score of a hard cut (0-1); camera movement stays below it
 FRAME_WIDTH = 540
@@ -26,18 +28,20 @@ SYSTEM = (
 )
 
 
-def frame_times(duration: float, cuts: Sequence[float] = ()) -> list[float]:
-    """About one frame per SEC_PER_FRAME, evenly spaced inside each shot, and at least one for every shot (the
-    longest ones if there are more than MAX_FRAMES). Without cuts: the middle points of equal parts of the clip."""
+def frame_times(
+    duration: float, cuts: Sequence[float] = (), *, sec_per_frame: float = SEC_PER_FRAME, max_frames: int = MAX_FRAMES
+) -> list[float]:
+    """About one frame per `sec_per_frame`, evenly spaced inside each shot, and at least one for every shot (the
+    longest ones if there are more than `max_frames`). Without cuts: the middle points of equal parts of the clip."""
     bounds = [0.0]
     for c in sorted(cuts):
         if c - bounds[-1] >= MIN_SHOT_SEC and duration - c >= MIN_SHOT_SEC:
             bounds.append(c)
     shots = list(zip(bounds, [*bounds[1:], duration], strict=True))
-    shots = sorted(shots, key=lambda s: s[0] - s[1])[:MAX_FRAMES]
+    shots = sorted(shots, key=lambda s: s[0] - s[1])[:max_frames]
     counts = [1] * len(shots)
-    n = max(MIN_FRAMES, math.ceil(duration / SEC_PER_FRAME), len(shots))
-    for _ in range(min(MAX_FRAMES, n) - len(shots)):  # the next frame goes where they are furthest apart
+    n = max(MIN_FRAMES, math.ceil(duration / sec_per_frame), len(shots))
+    for _ in range(min(max_frames, n) - len(shots)):  # the next frame goes where they are furthest apart
         i = max(range(len(shots)), key=lambda i: (shots[i][1] - shots[i][0]) / counts[i])
         counts[i] += 1
     return sorted(
@@ -65,10 +69,10 @@ def shot_cuts(job_dir: Path, video: Path, offset: float, duration: float) -> lis
     return [float(t) for t in re.findall(r"pts_time:([\d.]+)", out)]
 
 
-def extract_frame(video: Path, t: float, out: Path) -> bytes:
+def extract_frame(video: Path, t: float, out: Path, width: int = FRAME_WIDTH) -> bytes:
     cmd = [
         "ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{t:.3f}", "-i", str(video),
-        "-frames:v", "1", "-vf", f"scale='min({FRAME_WIDTH},iw)':-2", "-q:v", "4", str(out),
+        "-frames:v", "1", "-vf", f"scale='min({width},iw)':-2", "-q:v", "4", str(out),
     ]  # fmt: skip
     try:
         subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
@@ -79,7 +83,7 @@ def extract_frame(video: Path, t: float, out: Path) -> bytes:
         raise BrainError(f"no frame at {t:g} s: {e}") from e
 
 
-def extract_frames(video: Path, times: Sequence[float], out: Path) -> list[bytes]:
+def extract_frames(video: Path, times: Sequence[float], out: Path, width: int = FRAME_WIDTH) -> list[bytes]:
     """The frames at `times` (ascending, seconds into the file) as out/frame_<i>.jpg. The stretch is decoded once,
     which is two to three times faster than a seek per frame; single seeks are the fallback."""
     first = max(0.0, times[0] - 1.0)
@@ -87,7 +91,7 @@ def extract_frames(video: Path, times: Sequence[float], out: Path) -> list[bytes
     cmd = [
         "ffmpeg", "-v", "error", "-nostdin", "-y", "-threads", "2", "-ss", f"{first:.3f}",
         "-t", f"{times[-1] - first + 1:.3f}", "-i", str(video), "-an",
-        "-vf", f"select='{wanted}',scale='min({FRAME_WIDTH},iw)':-2", "-fps_mode", "passthrough", "-q:v", "4",
+        "-vf", f"select='{wanted}',scale='min({width},iw)':-2", "-fps_mode", "passthrough", "-q:v", "4",
         "-start_number", "0", str(out / "frame_%d.jpg"),
     ]  # fmt: skip
     files = [out / f"frame_{i}.jpg" for i in range(len(times))]
@@ -97,16 +101,18 @@ def extract_frames(video: Path, times: Sequence[float], out: Path) -> list[bytes
             return [f.read_bytes() for f in files]
     except (OSError, subprocess.SubprocessError):
         pass
-    return [extract_frame(video, t, f) for t, f in zip(times, files, strict=True)]
+    return [extract_frame(video, t, f, width) for t, f in zip(times, files, strict=True)]
 
 
 def region_of(y: float) -> str:
     return "top" if y < 1 / 3 else "middle" if y < 2 / 3 else "bottom"
 
 
-def _schema(n: int) -> dict:
+def _schema(n: int, dense: bool = False) -> dict:
+    between = {"between": arr(STR, min_items=n - 1, max_items=n - 1)} if dense and n > 1 else {}
     return obj(
         frames=arr(STR, min_items=n, max_items=n),
+        **between,
         setting=STR,
         people=STR,
         action=STR,
@@ -115,14 +121,22 @@ def _schema(n: int) -> dict:
     )
 
 
-def _prompt(times: list[float]) -> str:
+def _prompt(times: list[float], dense: bool = False) -> str:
     stamps = ", ".join(f"{t:g} s" for t in times)
+    between = (
+        f"""
+- between: {len(times) - 1} entries, one for each pair of neighbouring frames (1 and 2, 2 and 3, ...): what happened
+  between them: the action, a change of expression or posture, a reveal. These frames are about one second apart:
+  together they are the timeline of the visual joke."""
+        if dense and len(times) > 1
+        else ""
+    )
     return f"""These {len(times)} frames come from one short video clip, in order, at {stamps}.
 
 Return:
 - frames: for each frame, one full sentence on what happens in it and what changed since the previous one: actions,
   expressions, and anything new or odd. A new shot may start at any frame: say so when the picture is a different one.
-  Leave overlay text out here; it has its own field.
+  Leave overlay text out here; it has its own field.{between}
 - setting: where it is.
 - people: who is visible (people AND animals), how they look and what their expression or posture says.
 - action: the story of the clip across the frames, including anything surprising or funny.
@@ -275,26 +289,35 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
     out.mkdir(parents=True, exist_ok=True)
     cuts = shot_cuts(job_dir, video, offset, duration)
     cuts_sec = time.monotonic() - t0
-    times = frame_times(duration, cuts)
+    sparse = few_comments(job_dir)  # few comments to explain the joke: the frames have to (script v4)
+    if sparse:
+        times = frame_times(duration, cuts, sec_per_frame=DENSE_SEC_PER_FRAME, max_frames=DENSE_MAX_FRAMES)
+    else:
+        times = frame_times(duration, cuts)
+    dense = bool(sparse) and len(times) > 1
     for stale in out.glob("frame_*.jpg"):  # of an earlier run with more frames
         stale.unlink()
-    images = extract_frames(video, [offset + t for t in times], out)
+    images = extract_frames(video, [offset + t for t in times], out, DENSE_FRAME_WIDTH if dense else FRAME_WIDTH)
     frames_sec = time.monotonic() - t0 - cuts_sec
 
     def check(data: dict) -> list[str]:
         bad = [o for o in data["overlay_text"] if not 0 <= o["y"] <= 1000]
         return [f"overlay_text y must be 0-1000, got {o['y']}" for o in bad]
 
-    messages = [{"role": "system", "content": SYSTEM}, user_message(_prompt(times), images)]
+    messages = [{"role": "system", "content": SYSTEM}, user_message(_prompt(times, dense), images)]
     reply = ask(
-        slots, "vlm", messages, _schema(len(times)), step="scene", check=check, max_tokens=900 + 100 * len(times)
-    )
+        slots, "vlm", messages, _schema(len(times), dense), step="scene", check=check,
+        max_tokens=900 + (180 if dense else 100) * len(times),
+    )  # fmt: skip
     d = reply.data
     result = {
         "frames": [
             {"t": t, "path": f"scene/frame_{i}.jpg", "description": clean(d["frames"][i], 400)}
+            | ({"then": clean(d["between"][i], 400)} if dense and i < len(times) - 1 else {})
             for i, t in enumerate(times)
         ],
+        "sampling": "dense" if dense else "normal",
+        "sampling_reason": sparse,
         **{k: clean(d[k], 800) for k in ("setting", "people", "action")},
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
         "burned_in_text": burned_in(d["overlay_text"]),

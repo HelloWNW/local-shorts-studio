@@ -709,7 +709,9 @@ def test_comments_with_string_likes_and_empty_text(tmp_path):
         {"text": "odd", "like_count": "many"},
     ]
     found = top_comments(make_job(tmp_path, transcript([]), comments=raw))
-    assert [(c["text"], c["likes"]) for c in found] == [("the lid", 1234), ("low", 12), ("odd", 0)]
+    # v4: a GIF or sticker is kept once (the most liked), as a sign of how strongly viewers reacted.
+    expected = [("the lid", 1234), ("[GIF reaction]", 900), ("low", 12), ("odd", 0)]
+    assert [(c["text"], c["likes"]) for c in found] == expected
 
 
 # --- script v3 (owner 2026-12-15 night): voice every ~4 s, the joke kept, weak lines -------------------------------
@@ -953,3 +955,17 @@ def test_key_detail_titles_and_our_own_take_reach_the_model(tmp_path):
     assert "overstated claim" in fact and "colour-blind" in fact
     assert r["hook_title"] == ["バカなのは", "どっち？"] and r["key_detail"] == "the lid upside down"
     assert r["joke_check"]["fixed"] is True and r["joke_check"]["title_spoils"] is True
+
+
+def test_the_script_reads_15_comments_and_the_moments_between_frames(tmp_path):
+    from lss.brain.job import context_text, top_comments
+
+    comments = [{"text": f"comment {i}", "likes": 100 - i} for i in range(20)] + [{"text": "", "likes": 5}]
+    scene = {**SCENE, "frames": [{**SCENE["frames"][0], "then": "it tips the box over"}]}
+    job = make_job(tmp_path, transcript([], duration=12.0), scene__scene=scene, comments=comments)
+    assert "[GIF reaction]" in context_text({}, top_comments(job, limit=25))
+    with fake_slots([PLAN, _written(FULL_JA), JOKE, NOFACT]) as (slots, fake):
+        write_script(job, slots, "ja")
+    plan_prompt, _, joke_prompt, _ = fake.prompts()
+    assert "C15 [86 likes] comment 14" in plan_prompt and "C16" not in plan_prompt
+    assert "a kitten sits in a box Then: it tips the box over" in plan_prompt + joke_prompt
