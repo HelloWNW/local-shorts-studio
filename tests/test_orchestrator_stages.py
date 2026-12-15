@@ -440,8 +440,9 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
     request = JobRequest(target_lang="en", focus="the fall")
     ctx = JobContext("j1", job, request)
 
-    # The short lines leave quiet stretches: one repair round that changes nothing, then the fact check.
-    with fake_slots(text=[plan, written, written, {"flagged": []}], vision=[seen]) as (slots, _):
+    # The short lines leave quiet stretches: one repair round that changes nothing, then the joke and fact checks.
+    story = {"setup": 1, "misdirection": 2, "payoff": 3, "payoff_tells_joke": True, "against": [], "problem": ""}
+    with fake_slots(text=[plan, written, written, story, {"flagged": []}], vision=[seen]) as (slots, _):
         pipe = PipelineStages(None, urls={})
         pipe._slots = slots  # the scripted LLM instead of the compose slots
         assert pipe.run("highlight", ctx)["mode"] == "whole"  # 12 s source: used whole

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from lss.render.audio import DUCK_GAIN, MAX_STRETCH, Effect, Music, Voice, duck_expression
 from lss.subs.ass import HEIGHT, WIDTH, Layout
+from lss.subs.burned import Cover
 
 TARGET_LUFS, TRUE_PEAK, LRA = -14.0, -1.5, 11.0
 MIX_LUFS = {"original": -18.0, "voice": -16.0, "music": -20.0}  # levels before the final loudnorm (music: at volume 1)
@@ -188,6 +189,51 @@ def corner_alpha(width: int, height: int, radius: int) -> str:
     return f"255-255*clip({radius}+1-hypot(X-{cx},Y-{cy}),0,1)"
 
 
+# Blur a copy at 1/16 size and scale it back: as soft as a big box blur, at a fraction of the cost per frame.
+COVER_BLUR = (
+    "scale=trunc(iw/32)*2:trunc(ih/32)*2:flags=area,"
+    "boxblur=luma_radius='min(3,h/2-1)':luma_power=2:chroma_radius='min(2,ch/2-1)':chroma_power=2,"
+    "scale={w}:{h}:flags=bicubic"
+)
+COVER_DARKEN = "eq=brightness=-0.12:saturation=0.75"
+COVER_RADIUS, COVER_FEATHER = 22, 3  # px: rounded corners, soft edge
+MIN_COVER_PX = 48  # smaller is no text line (and too small to blur at 1/8 size)
+
+
+def mask_luma(width: int, height: int, radius: int, feather: int = COVER_FEATHER) -> str:
+    """geq expression: 255 inside a rounded rectangle, 0 outside, with a soft edge of `feather` px."""
+    r = max(1, min(radius, width // 2 - 1, height // 2 - 1))
+    cx, cy = f"clip(X,{r},{width - 1 - r})", f"clip(Y,{r},{height - 1 - r})"
+    return f"255*clip(({r}-hypot(X-{cx},Y-{cy}))/{max(1, feather)}+1,0,1)"
+
+
+def cover_graph(covers: Sequence[Cover], layout: Layout, src: str, dst: str) -> list[str]:
+    """Graph parts from [src] (the video area, WIDTH x layout.video_height) to [dst]: each cover is a blurred,
+    darkened, rounded box over burned-in text while it is on screen (lss.subs.burned.cover_boxes). The mask is drawn
+    once and looped, so a box costs a crop, a blur and an overlay of its own size per frame. Empty without covers."""
+    boxes = []
+    for c in covers:
+        x0, x1 = round(c.left * WIDTH / 2) * 2, round(c.right * WIDTH / 2) * 2
+        y0, y1 = (round((layout.y(f) - layout.top) / 2) * 2 for f in (c.top, c.bottom))
+        y0, y1 = max(0, y0), min(layout.video_height, y1)
+        if x1 - x0 >= MIN_COVER_PX and y1 - y0 >= MIN_COVER_PX:
+            boxes.append((x0, y0, x1 - x0, y1 - y0, c.start, c.end))
+    if not boxes:
+        return []
+    n = len(boxes)
+    parts = [f"[{src}]split={n + 1}[cv0]" + "".join(f"[cs{k}]" for k in range(1, n + 1))]
+    for k, (x, y, w, h, start, end) in enumerate(boxes, 1):
+        on = f"gte(t,{start:.3f})" if end == float("inf") else f"between(t,{start:.3f},{end:.3f})"
+        parts += [
+            f"[cs{k}]crop={w}:{h}:{x}:{y},{COVER_BLUR.format(w=w, h=h)},{COVER_DARKEN},format=yuva420p[cb{k}]",
+            f"color=c=black:s={w}x{h}:d=1,format=gray,geq=lum='{mask_luma(w, h, COVER_RADIUS)}',"
+            f"trim=end_frame=1,loop=loop=-1:size=1[cm{k}]",
+            f"[cb{k}][cm{k}]alphamerge[ca{k}]",
+            f"[cv{k - 1}][ca{k}]overlay={x}:{y}:enable='{on}':shortest=1[{dst if k == n else f'cv{k}'}]",
+        ]
+    return parts
+
+
 def video_filter(
     fps: Fraction,
     hold: float,
@@ -198,6 +244,7 @@ def video_filter(
     *,
     picture: Sequence[str] = (),
     freeze: Sequence[str] = (),
+    covers: Sequence[Cover] = (),
 ) -> str:
     """Crop the 9:16 clip to the video area, put it on the background colour (bands and rounded corners), hold the
     last frame, burn the text. A filter graph: input [0:v:0], output [vout].
@@ -206,20 +253,24 @@ def video_filter(
     drawn once (one frame of geq, looped) and laid over the video, so they cost one overlay per frame.
 
     Effects (lss.render.effects): `picture` = filters on the video area (zoom, blur, flash), `freeze` = graph parts
-    from [fps] to [frozen] that hold frames."""
+    from [fps] to [frozen] that hold frames. `covers`: blurred boxes over burned-in text (`cover_graph`), drawn on the
+    video area before the effects, so that they move with the picture."""
     hexa = background.lstrip("#").upper()
     colour = f"0x{hexa}"
     rate = f"fps={fps.numerator}/{fps.denominator}"
-    head = [
+    area = [
         *([] if freeze else [rate]),
         f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase",
         f"crop={WIDTH}:{layout.video_height}",
-        *picture,
-        "setsar=1",
-        f"pad={WIDTH}:{HEIGHT}:0:{layout.top}:{colour}",
     ]
+    head = [*picture, "setsar=1", f"pad={WIDTH}:{HEIGHT}:0:{layout.top}:{colour}"]
     pre = [f"[0:v:0]{rate}[fps]", *freeze] if freeze else []
     src = "[frozen]" if freeze else "[0:v:0]"
+    if hidden := cover_graph(covers, layout, "area", "covered"):
+        pre += [f"{src}{','.join(area)}[area]", *hidden]
+        src = "[covered]"
+    else:
+        head = [*area, *head]
     tail = []
     if hold > 0:
         tail.append(f"tpad=stop_mode=clone:stop_duration={hold:.3f}")

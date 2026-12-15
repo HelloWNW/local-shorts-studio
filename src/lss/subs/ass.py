@@ -244,7 +244,7 @@ def build_ass(
     keyword_fx: str = "colour",
     title_fx: str = "static",
     subjects: Sequence[TimedZone] = (),
-    cover: bool = False,
+    covers: Sequence[TimedZone] = (),
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
@@ -255,8 +255,8 @@ def build_ass(
     Effects (lss.subs.animate): `text_fx` none|pop|bounce|karaoke|slide = how captions come in (emphasis always
     pops), `keyword_fx` colour|colour_scale, `title_fx` static|slide|pop. A reaction caption that would make a third
     layer of text next to a narration caption and a dialogue line is left out.
-    `subjects` = where the main subject is (captions keep off it). `cover`: the dialogue goes over the burned-in text
-    and a solid band in the outline colour hides that text while our dialogue is shown."""
+    `subjects` = where the main subject is (captions keep off it). `covers` = burned-in text the render hides under a
+    blurred box (lss.subs.burned.cover_boxes): the dialogue sits on it, the other texts keep clear of it."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -304,14 +304,10 @@ def build_ass(
         c["box"] = Box(c["start"], c["end"], (c["text"].count("\n") + 1 + bool(c["label"])) * size + 24)
     placed: list[TimedZone] = []
     home: dict[str, int] = {}
-    bands = _bands(zones, texts, duration) if cover else []
-    if bands:  # the dialogue sits on the band; everything else keeps clear of it
+    bands = [(max(0.0, a), min(duration, b), z) for a, b, z in covers if min(duration, b) > max(0.0, a)]
+    if bands and any(c["kind"] == "dialogue" for c in texts):  # the dialogue sits on the box it shares most time with
         longest = max(bands, key=lambda z: sum(_shared(z, c) for c in texts if c["kind"] == "dialogue"))
         home["dialogue"] = round(sum(longest[2]) / 2)
-        for a, b, (y0, y1) in bands:
-            shape = f"m 0 0 l {WIDTH} 0 l {WIDTH} {y1 - y0:.0f} l 0 {y1 - y0:.0f}"
-            tags = f"\\an7\\pos(0,{y0:.0f})\\bord0\\shad0\\1c&H{_bgr(look.outline or '#000000')}&\\1a&H00&\\p1"
-            events.append((a, b, "Dialogue", f"{{{tags}}}{shape}{{\\p0}}"))
     narrated = 0
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]
@@ -365,12 +361,8 @@ def build_ass(
             body = f"{{\\c{colour}}}{ass_escape(label)}:{{\\c}}\\N{body}"
         events.append((c["start"], c["end"], kind.style, f"{{{tags}}}{body}"))
 
-    def layer(text: str) -> int:
-        """Texts above the bands."""
-        return int(bool(bands) and not text.endswith("{\\p0}"))
-
     rows = [
-        f"Dialogue: {layer(text)},{ass_time(a)},{ass_time(b)},{name},,0,0,0,,{text}"
+        f"Dialogue: 0,{ass_time(a)},{ass_time(b)},{name},,0,0,0,,{text}"
         for a, b, name, text in sorted(events, key=lambda e: e[0])
     ]
     fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
@@ -395,20 +387,13 @@ def _shared(zone: TimedZone, c: Mapping) -> float:
     return max(0.0, min(zone[1], c["end"]) - max(zone[0], c["start"]))
 
 
-def _bands(zones: Sequence[TimedZone], texts: Sequence[Mapping], duration: float) -> list[TimedZone]:
-    """The burned-in text zones our dialogue is shown over, while they are in use (inside the video)."""
-    out = []
-    for a, b, z in zones:
-        if any(_shared((a, b, z), c) > 0 for c in texts if c["kind"] == "dialogue"):
-            out.append((max(0.0, a), min(duration, b), z))
-    return out
-
-
 def _around(
     kind: str, zones: Sequence[TimedZone], placed: Sequence[TimedZone], bands: Sequence[TimedZone]
 ) -> tuple[Sequence[TimedZone], Sequence[TimedZone]]:
-    """(burned-in text to avoid, places taken) for one kind of text: with bands, the dialogue need not avoid the text
-    it covers, and the other texts avoid the bands like our own texts."""
+    """(burned-in text to avoid, places taken) for one kind of text: with covers (`bands`), the dialogue need not avoid
+    the text they hide, and the other texts avoid them like our own texts."""
     if not bands:
         return zones, placed
-    return ((), placed) if kind == "dialogue" else (zones, [*placed, *bands])
+    if kind == "dialogue":
+        return [z for z in zones if not any(_overlap(z[2], b[2]) > 0 for b in bands)], placed
+    return zones, [*placed, *bands]
