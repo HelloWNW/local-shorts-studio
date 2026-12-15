@@ -517,7 +517,7 @@ Jobs take minutes, so the client submits and then polls. (The MCP spec now has e
 | `get_status` | Poll | `{ job_id, status, stage, progress, message, eta_sec? }` |
 | `get_result` | Outputs | `{ clips: [...], notes, warnings }` |
 | `cancel_job` | Cancel + clean up | `{ job_id, status: "cancelled" }` |
-| `list_options` | Valid voices, styles, SFX tags, limits, remaining upload quota | `{ ... }` |
+| `list_options` | Valid voices, styles, sound categories, edit choices, limits, remaining upload quota | `{ ... }` |
 
 ### 6.3 `submit_job` input
 

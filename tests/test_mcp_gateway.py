@@ -187,7 +187,11 @@ def test_status_result_cancel_options(client, signer, fake):
     assert call_tool(client, signer, "cancel_job", {"job_id": JOB_ID})["structuredContent"]["status"] == "cancelled"
     assert fake.calls[-1][:2] == ("POST", f"/jobs/{JOB_ID}/cancel")
     options = call_tool(client, signer, "list_options")["structuredContent"]
-    assert "pop" in options["sfx_tags"] and options["target_langs"] == ["ja", "en"]
+    assert options["target_langs"] == ["ja", "en"] and "sfx_tags" not in options
+    assert options["sounds"] == {
+        "sfx": [{"id": "pop", "name": "Pop", "description": "appears", "builtin": True, "clips": ["pop"]}], "bgm": []
+    }  # fmt: skip
+    assert options["edit_options"]["effects"]["cut"] == ["none", "flash"]
 
 
 def test_orchestrator_errors_reach_the_model(client, signer, fake):
