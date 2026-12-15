@@ -661,3 +661,18 @@ def test_narration_over_speech_hides_the_dialogue_beneath(tmp_path):
     shown = sorted((c["start"], c["end"]) for c in [*r["captions"], *r["dialogue"]])
     assert all(a[1] <= b[0] + 1e-6 for a, b in zip(shown, shown[1:], strict=False))
     assert r["clip_sec"] == 12.0
+
+
+def test_comments_with_string_likes_and_empty_text(tmp_path):
+    from lss.brain.job import top_comments
+
+    raw = [
+        {"text": "", "like_count": "900"},  # a GIF or sticker comment: no text
+        {"text": None, "likes": 800},
+        {"text": "  ", "like_count": 700},
+        {"text": "the lid", "like_count": "1,234"},
+        {"text": "low", "like_count": "12"},
+        {"text": "odd", "like_count": "many"},
+    ]
+    found = top_comments(make_job(tmp_path, transcript([]), comments=raw))
+    assert [(c["text"], c["likes"]) for c in found] == [("the lid", 1234), ("low", 12), ("odd", 0)]

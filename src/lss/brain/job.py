@@ -103,6 +103,8 @@ def load_meta(job_dir: Path) -> dict:
 def _likes(c: dict) -> int:
     """`likes` (bundle format), or `like_count` as the platform calls it; 0 when unknown."""
     value = c.get("likes") if c.get("likes") is not None else c.get("like_count")
+    if isinstance(value, str):  # "42", "1,234", " 7 " from some sources
+        value = re.sub(r"[\s,._]", "", value)
     try:
         return max(0, int(value or 0))
     except (TypeError, ValueError):
