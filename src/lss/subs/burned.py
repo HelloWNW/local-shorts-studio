@@ -61,6 +61,34 @@ def burned_in_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
     return [(t[0], t[1], (layout.y(t[4]), layout.y(t[5]))) for t in tracks]
 
 
+MAX_COVER = 0.2  # of the video height: a burned-in zone taller than this is not covered with a band
+
+
+def cover_zones(scene: Mapping | None, layout: Layout) -> bool:
+    """Whether our dialogue may cover the burned-in text with a band: only when its place was located exactly (an
+    estimated region is far too tall to hide) and no zone is taller than MAX_COVER of the video."""
+    blocks = _info(scene).get("blocks") or []
+    if not blocks or any(b.get("top") is None or b.get("bottom") is None for b in blocks):
+        return False
+    return all(z[1] - z[0] <= MAX_COVER * layout.video_height for _, _, z in burned_in_zones(scene, layout))
+
+
+def subject_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
+    """Canvas y ranges of the main subject (scene.json `subjects`, one box per sampled frame), each for the time
+    from halfway to the frame before to halfway to the frame after."""
+    found = sorted(
+        (float(s["t"]), float(s["top"]), float(s["bottom"]))
+        for s in (scene or {}).get("subjects") or []
+        if isinstance(s, Mapping) and s.get("t") is not None and s.get("top") is not None
+    )
+    out: list[TimedZone] = []
+    for i, (t, top, bottom) in enumerate(found):
+        start = 0.0 if i == 0 else (found[i - 1][0] + t) / 2
+        end = math.inf if i == len(found) - 1 else (t + found[i + 1][0]) / 2
+        out.append((start, end, (layout.y(top), layout.y(bottom))))
+    return out
+
+
 def _letters(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 

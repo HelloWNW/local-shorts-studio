@@ -53,6 +53,8 @@ When a job is held and its `expected_class` does not exist yet, the text model w
     "sound": {"sfx": {"funny": "all", "pop": ["pop"]}, "sfx_max": 3, "duck_db": -10},
     "music": {"bgm": {"upbeat": "all", "calm": "all"}, "volume": 0.2, "duck_db": -12, "fade_sec": 1.5},
     "frame": {"background": "#1B1F3A", "corner_radius_pct": 6},
+    "effects": {"cut": "flash", "punch_in": {"on": true, "scale": 1.1, "at": "keywords"}, "text": "pop",
+                "keywords": "colour_scale", "title": "slide", "shake": false},
     "prompts": {"persona": "A proud dog dad who never admits that his dog did anything wrong."}
   }
 }
@@ -70,6 +72,7 @@ When a job is held and its `expected_class` does not exist yet, the text model w
 | `edit.sound` | `sfx`: sound-effect categories and clips, `{"<category>": ["<clip>", ...] \| "all"}` ([sounds.md](sounds.md)); a category left out is not used, `"all"` also takes clips added later. `sfx_max` 0 to 5, `sfx_volume` 0 to 2, `duck_db` -40 to 0 (the original sound under our voice) |
 | `edit.music` | `bgm`: background-music categories, the same form; `{}` = no music (the default of `cats`). `volume` 0 to 1 (default 0.25), `duck_db` -40 to 0 under our voice (default -10), `fade_sec` 0 to 3 (default 1) |
 | `edit.frame` | `background` `#RRGGBB`: colour of the bands above and below the video (default `#000000`); `corner_radius_pct` 0 to 50: rounded corners of the video area, in % of its shorter side (default 0) |
+| `edit.effects` | cuts and text animation, see [Effects](#effects). All optional; `cats` has the look from before effects |
 | `edit.prompts` | plain text, up to 2000 characters each: `persona` (who comments), `highlight` (what makes a good moment), `script` (how to write), `metadata` (title, description, hashtags) |
 
 - Every `edit` field is optional. A missing one has the value of `cats`, including changes made to `cats`. A voice counts as one field.
@@ -82,10 +85,50 @@ When a job is held and its `expected_class` does not exist yet, the text model w
 - The voices of the built-in `cats` come from `config.yaml`. Changing `cats` writes a file that keeps the voices of that moment.
 - There can be at most 20 classes.
 
+## Effects
+
+Owner, 2026-12-15: cut effects, text effects and sound make a short worth watching. YouTube pays for reused clips only
+when they are changed in a meaningful way (our commentary, critique, a story); clips edited together "with little or no
+narrative" are not monetised. So effects underline the commentary; they never stand in for it.
+
+| Field | Values (default first) | What happens |
+|---|---|---|
+| `cut` | `none`, `flash`, `zoom`, `whip`, `freeze` | at every cut of the clip and where the hook (our opening line) ends: a short white flash; the new shot starts 15 % bigger and settles in 0.35 s; a fast blurred slide; or `freeze`: the picture stops for 0.5 s where a reaction caption comes in and where the hook ends (the sound goes on, the length stays) |
+| `punch_in.on`, `.scale`, `.at` | `false`; 1.0 to 1.2 (1.1); `emphasis`, `keywords`, `sfx` | a short zoom into the picture (0.25 s in, 0.4 s out) at emphasis captions, at narration lines with a key word, or at the sound effects (not transitions) |
+| `text` | `none`, `pop`, `bounce`, `karaoke`, `slide` | how dialogue and our captions come in: scale pop, bounce, word by word in the accent colour (narration and dialogue; the others pop), slide up. Emphasis captions always pop |
+| `keywords` | `colour`, `colour_scale` | key words of the narration in colour, or also 12 % bigger with a small bounce (90 → 105 → 100 %) |
+| `title` | `static`, `slide`, `pop` | how the hook title comes in; its second line follows the first |
+| `shake` | `false`, `true` | a tiny shake (0.3 s) on `surprise` sound effects |
+
+- Where the cuts are: the reframe stage's shots, else the `cuts` the scene stage found (scene.json), else ffmpeg's
+  scene score on the clip (only when a cut effect needs them). At most 12, at least 1 s apart, not in the first or last 0.4 s.
+- Sound effects follow the picture: a `transition` the script placed within 0.3 s of a cut moves onto the cut, a `pop`
+  or `surprise` within 0.3 s of a punch-in moves onto it. Nothing is added; `sound.sfx_max` and the 3 s spacing stay.
+- Everything is computed from the job's files: a re-render is identical. `render.json` `effects` lists the cuts,
+  freezes, punch-ins and shakes that were drawn.
+- Cost: the picture moves by scaling the video area for a moment and cropping it back (`scale` with `eval=frame`,
+  `crop`), flashes are `drawbox`, the whip blur is `avgblur`, freezes are `freezeframes`, the text is libass
+  (`\t`, `\fscx`, `\move`, `\fad`, `\k`). All on the CPU, outside the effects nothing is scaled.
+- Proposed classes pick effects too (`lss.brain.propose`), from the same lists.
+
+### Where our text goes
+
+- Our captions keep off the main subject. The scene stage's locate step asks the vision model, frame by frame, for
+  the subject's box as well as the burned-in text (`scene.json` `subjects`: `[{"t", "left", "top", "right", "bottom"}]`,
+  0-1 of the frame; on at most 6 frames when the video has no burned-in text). A text is placed where it covers none of
+  our other texts, then not the subject, then no burned-in text, closest to its usual place.
+- Burned-in subtitles are covered (owner, 2026-12-15): when the source has subtitles of its own whose place was located
+  exactly, and we show a translation, our dialogue goes over them on a solid band in the outline colour while they are
+  on screen. An estimated place (no exact box) or one taller than 20 % of the video is not covered. When every subtitle
+  is a repeat of the burned-in text, nothing is shown and nothing is covered.
+- A reaction caption shown for 0.3 s or more together with a narration caption and a dialogue line is left out:
+  three layers of text at once are too much.
+
 ## Editing in the browser
 
 The monitor's **Class editor** tab (`/monitor/editor`, [monitor.md](monitor.md#class-editor)) edits all of this on a
-phone: fit, look with a live preview, sound effects and music, voice with a preview, prompts; it also turns on
+phone: fit, look with a live preview, effects (the preview plays them), sound effects and music, voice with a
+preview, prompts; it also turns on
 classes the pipeline proposed. It uses the routes below through the monitor.
 
 ## HTTP API (orchestrator, port 8095 on `lss-internal`)

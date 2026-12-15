@@ -7,12 +7,32 @@ const STATUS = { proposed: "Proposed", draft: "Draft", active: "Active", disable
 const ATOMIC = new Set(["edit.voice.ja", "edit.voice.en", "edit.sound.sfx", "edit.music.bgm"]); // sent whole
 const DEFAULT_FONTS = ["Noto Sans CJK JP", "Noto Serif CJK JP"];
 const DEFAULT_LIMITS = { sfx: { max_bytes: 2 * 1024 * 1024, max_sec: 6 }, bgm: { max_bytes: 25 * 1024 * 1024, max_sec: 240 } };
+const FX_DEFAULT = {
+  cut: "none", punch_in: { on: false, scale: 1.1, at: "emphasis" }, text: "none", keywords: "colour", title: "static", shake: false,
+};
+const FX_CHOICES = {
+  cut: ["none", "flash", "zoom", "whip", "freeze"], text: ["none", "pop", "bounce", "karaoke", "slide"],
+  keywords: ["colour", "colour_scale"], title: ["static", "slide", "pop"], at: ["emphasis", "keywords", "sfx"],
+};
+const FX_LABELS = {
+  cut: { none: "None (hard cut)", flash: "White flash", zoom: "Zoom settles", whip: "Whip (blurred slide)", freeze: "Freeze on reactions" },
+  text: { none: "Just appear", pop: "Pop", bounce: "Bounce", karaoke: "Word by word", slide: "Slide up" },
+  keywords: { colour: "In colour", colour_scale: "In colour, bigger" },
+  title: { static: "Still", slide: "Slide in", pop: "Pop" },
+  at: { emphasis: "Emphasis captions", keywords: "Lines with key words", sfx: "Sound effects" },
+};
+// The sample subtitle in words, and which word is a key word (the render colours key words of the narration).
+const SAMPLE_WORDS = {
+  ja: [["この子、", false], ["天才", true], ["すぎる", false], ["でしょ", false]],
+  en: [["This ", false], ["cat ", false], ["is ", false], ["way ", false], ["too ", false], ["clever", true]],
+};
 const SAMPLE_TEXT = {
   ja: ["えっ、ドア開けた！？", "この子、天才すぎるでしょ"],
   en: ["Wait, it opened the door?!", "This cat is way too clever"],
 };
 
-let options = { fonts: DEFAULT_FONTS, references: [], limits: DEFAULT_LIMITS };
+let options = { fonts: DEFAULT_FONTS, references: [], limits: DEFAULT_LIMITS, effects: null };
+let played = ""; // the effects the preview last played
 let library = { sfx: [], bgm: [] };
 let classes = [];
 let cur = null; // {id, isNew, own, base, form, samples}
@@ -45,6 +65,7 @@ const lines = (text) => text.split("\n").map((s) => s.trim()).filter(Boolean);
 const hex = (c, fallback) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c.toUpperCase() : fallback);
 const name = (x) => (typeof x === "string" ? x : x?.name ?? x?.id ?? "");
 const ident = (x) => (typeof x === "string" ? x : x?.id ?? x?.name ?? "");
+const defined = (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([, v]) => v != null));
 
 async function api(method, path, body, raw = false) {
   const init = { method, credentials: "same-origin", headers: {} };
@@ -94,6 +115,9 @@ function baseOf(snap) {
   if (!isObj(s.sfx)) s.sfx = Object.fromEntries(library.sfx.map((c) => [c.id, "all"])); // the cats default
   delete s.sfx_tags;
   e.music = { bgm: {}, volume: 0.25, duck_db: -10, fade_sec: 1, ...(e.music ?? {}) };
+  const fx = defined(e.effects);
+  const fxDefault = options.effects?.default ?? FX_DEFAULT;
+  e.effects = { ...clone(fxDefault), ...fx, punch_in: { ...fxDefault.punch_in, ...defined(fx.punch_in) } };
   e.voice ??= {};
   e.prompts = { persona: "", highlight: "", script: "", metadata: "", ...(e.prompts ?? {}) };
   for (const k of Object.keys(e.prompts)) e.prompts[k] ??= "";
@@ -143,6 +167,7 @@ async function loadOptions() {
       fonts: o.fonts?.length ? o.fonts : DEFAULT_FONTS,
       references: o.voice_references ?? [],
       limits: { ...DEFAULT_LIMITS, ...(o.limits ?? {}) },
+      effects: o.effects ?? null,
     };
   } catch { /* older orchestrator: the defaults */ }
 }
@@ -230,6 +255,7 @@ function show() {
   $("#f-include").value = f.fit.include.join("\n");
   $("#f-exclude").value = f.fit.exclude.join("\n");
   for (const [sel, [path]] of Object.entries(NUMBERS)) $(sel).value = get(f, path);
+  drawEffects();
   drawVoice();
   drawSounds("sfx");
   drawSounds("bgm");
@@ -270,6 +296,90 @@ function readVoice() {
   for (const k of ["style_caption", "tag", "reference"]) if (!v[k]) delete v[k];
   cur.form.edit.voice[lang] = v;
   $("#o-speed").textContent = `×${v.speed.toFixed(2)}`;
+}
+
+// ---------- effects ----------
+function choices(key) {
+  const o = options.effects;
+  const found = key === "at" ? o?.punch_in?.at : o?.[key];
+  return Array.isArray(found) && found.length ? found : FX_CHOICES[key];
+}
+function drawEffects() {
+  const fx = cur.form.edit.effects;
+  const fill = (sel, key, value) => {
+    const list = [...choices(key)];
+    if (value && !list.includes(value)) list.push(value);
+    $(sel).replaceChildren(...list.map((v) => h("option", { value: v }, FX_LABELS[key]?.[v] ?? v)));
+    $(sel).value = value;
+  };
+  fill("#x-cut", "cut", fx.cut);
+  fill("#x-text", "text", fx.text);
+  fill("#x-keywords", "keywords", fx.keywords);
+  fill("#x-title", "title", fx.title);
+  fill("#x-punch-at", "at", fx.punch_in.at);
+  $("#x-punch").checked = !!fx.punch_in.on;
+  $("#x-punch-at").disabled = $("#x-punch-scale").disabled = !fx.punch_in.on;
+  $("#x-punch-scale").value = fx.punch_in.scale;
+  $("#x-shake").checked = !!fx.shake;
+}
+function readEffects() {
+  const fx = cur.form.edit.effects;
+  fx.cut = $("#x-cut").value;
+  fx.text = $("#x-text").value;
+  fx.keywords = $("#x-keywords").value;
+  fx.title = $("#x-title").value;
+  fx.shake = $("#x-shake").checked;
+  fx.punch_in = { ...fx.punch_in, on: $("#x-punch").checked, at: $("#x-punch-at").value, scale: Number($("#x-punch-scale").value) };
+  $("#x-punch-at").disabled = $("#x-punch-scale").disabled = !fx.punch_in.on;
+}
+
+/** The sample subtitle as words, and the classes and timings that animate the preview like the render would. */
+function previewEffects(force = false) {
+  const fx = cur.form.edit.effects;
+  const key = JSON.stringify([fx, lang]);
+  const sub = $("#pv-sub");
+  const words = SAMPLE_WORDS[lang];
+  sub.replaceChildren(...words.map(([w, kw], i) => {
+    const span = h("span", { class: `w${kw ? " kw" : ""}${kw && fx.keywords === "colour_scale" ? " scale" : ""}` }, w);
+    if (fx.text === "karaoke") span.style.animationDelay = `${0.4 + (i * 1.2) / words.length}s`;
+    return span;
+  }));
+  $("#o-punch").textContent = `×${Number(fx.punch_in.scale).toFixed(2)}`;
+  const notes = [];
+  if (fx.cut === "freeze") notes.push("Freeze: the picture stops for half a second on reactions; the sound goes on.");
+  if (fx.punch_in.on && fx.punch_in.at === "sfx") notes.push("Punch-ins follow the sound effects the script picks.");
+  $("#x-note").textContent = notes.join(" ");
+  if (!force && key === played) return;
+  played = key;
+  const canvas = $("#canvas"), video = $("#video");
+  canvas.style.setProperty("--title-at", "0s");
+  canvas.style.setProperty("--cut-at", "0.2s");
+  canvas.style.setProperty("--text-at", "0.4s");
+  canvas.style.setProperty("--punch-at", "1.4s");
+  canvas.style.setProperty("--shake-at", "2.2s");
+  canvas.style.setProperty("--punch", String(fx.punch_in.scale));
+  canvas.classList.remove("fx-run");
+  video.className = "video";
+  sub.className = `pv-sub t-${fx.text}`;
+  $("#pv-top").className = `pv-top ti-${fx.title}`;
+  $("#pv-flash").className = `pv-flash${fx.cut === "flash" ? " on" : ""}`;
+  // One animation per element at a time: the cut, then the punch-in, then the shake.
+  const moves = [];
+  if (["zoom", "whip", "freeze"].includes(fx.cut)) moves.push(`cut-${fx.cut}`);
+  if (fx.punch_in.on) moves.push("punch");
+  if (fx.shake) moves.push("shake");
+  void canvas.offsetWidth; // restart the animations
+  canvas.classList.add("fx-run");
+  let n = 0;
+  const next = () => {
+    video.className = "video";
+    if (n < moves.length) {
+      void video.offsetWidth;
+      video.classList.add(moves[n++]);
+    }
+  };
+  video.onanimationend = next;
+  next();
 }
 
 // ---------- sounds ----------
@@ -441,14 +551,14 @@ function update() {
   canvas.style.setProperty("--accent", s.accent);
   canvas.style.setProperty("--scale", String(s.size_scale));
   canvas.style.fontFamily = `"${s.font}", ${/serif/i.test(s.font) && !/sans/i.test(s.font) ? "serif" : "sans-serif"}`;
-  const [top, sub] = SAMPLE_TEXT[lang];
+  const [top] = SAMPLE_TEXT[lang];
   $("#pv-top").textContent = top;
-  $("#pv-sub").textContent = sub;
+  previewEffects();
   for (const [sel, [path, fmt, out]] of Object.entries(NUMBERS)) $(out).textContent = fmt(Number(get(cur.form, path)));
   fitVideo();
   const patch = changes();
   for (const el of document.querySelectorAll("details")) el.classList.remove("dirty");
-  const sections = { fit: 0, name: 0, status: 0, subtitles: 1, frame: 1, sound: 2, music: 3, voice: 4, prompts: 5 };
+  const sections = { fit: 0, name: 0, status: 0, subtitles: 1, frame: 1, effects: 2, sound: 3, music: 4, voice: 5, prompts: 6 };
   const all = document.querySelectorAll(".fields > details");
   for (const p of leaves(patch ?? {})) {
     const key = p.startsWith("edit.") ? p.split(".")[1] : p.split(".")[0];
@@ -549,6 +659,10 @@ function wire() {
   for (const sel of ["#v-reference", "#v-voice", "#v-style", "#v-tag", "#v-seed", "#v-speed"]) {
     $(sel).addEventListener("input", () => { readVoice(); update(); });
   }
+  for (const sel of ["#x-cut", "#x-text", "#x-keywords", "#x-title", "#x-punch", "#x-punch-at", "#x-punch-scale", "#x-shake"]) {
+    $(sel).addEventListener("input", () => { readEffects(); update(); });
+  }
+  $("#x-play").addEventListener("click", () => previewEffects(true));
   $("#v-preview").addEventListener("click", previewVoice);
   $("#save").addEventListener("click", save);
   $("#discard").addEventListener("click", () => { cur.form = clone(cur.base); show(); say("Changes discarded."); });

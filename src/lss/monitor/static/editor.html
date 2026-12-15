@@ -79,6 +79,26 @@
         </details>
 
         <details>
+          <summary>Effects</summary>
+          <p class="sub help">Cuts and text animation. They support the commentary, never replace it: calm classes use few.</p>
+          <div class="grid">
+            <label>Cut <select id="x-cut"></select></label>
+            <label>Captions come in <select id="x-text"></select></label>
+            <label>Key words <select id="x-keywords"></select></label>
+            <label>Title <select id="x-title"></select></label>
+            <label class="check"><input id="x-punch" type="checkbox"> Punch-in zoom</label>
+            <label>Punch-in at <select id="x-punch-at"></select></label>
+            <label class="wide">Punch-in size <span id="o-punch" class="sub num"></span>
+              <input id="x-punch-scale" type="range" min="1" max="1.2" step="0.01"></label>
+            <label class="check wide"><input id="x-shake" type="checkbox"> Shake on surprise sounds</label>
+          </div>
+          <div class="row">
+            <button id="x-play" type="button" class="btn small">Play the effects</button>
+            <p id="x-note" class="sub"></p>
+          </div>
+        </details>
+
+        <details>
           <summary>Sound effects</summary>
           <div class="grid">
             <label>Most per video <span id="o-sfx-max" class="sub num"></span>
@@ -143,6 +163,7 @@
           <div id="video" class="video"><img id="sample" alt="" hidden></div>
           <p id="pv-top" class="pv-top"></p>
           <p id="pv-sub" class="pv-sub"></p>
+          <div id="pv-flash" class="pv-flash"></div>
         </div>
         <figcaption class="sub">Fonts may look different on this device.</figcaption>
       </figure>

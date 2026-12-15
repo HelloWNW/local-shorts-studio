@@ -85,6 +85,14 @@ def builtin_cats(voices: Mapping[str, TtsVoice] | None = None) -> VideoClass:
                 },
                 "music": {"bgm": {}, "volume": 0.25, "duck_db": -10, "fade_sec": 1.0},
                 "frame": {"background": "#000000", "corner_radius_pct": 0},
+                "effects": {
+                    "cut": "none",
+                    "punch_in": {"on": False, "scale": 1.1, "at": "emphasis"},
+                    "text": "none",
+                    "keywords": "colour",
+                    "title": "static",
+                    "shake": False,
+                },
             },
             "created_by": "builtin",
         }

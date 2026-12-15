@@ -94,6 +94,14 @@ def probe(path: Path) -> Media:
     return Media(duration, min(fps, Fraction(MAX_FPS)), any(s.get("codec_type") == "audio" for s in streams))
 
 
+def detect_cuts(path: Path, threshold: float) -> list[float]:
+    """Times of the cuts inside a clip (ffmpeg's scene score on a small copy of the picture, no sound)."""
+    from lss.render.effects import parse_scene_log
+
+    vf = f"scale=160:-2,select='gt(scene,{threshold})',showinfo"
+    return parse_scene_log(ffmpeg(["-i", str(path), "-an", "-sn", "-vf", vf, "-f", "null", "-"], timeout=600))
+
+
 def parse_loudnorm(log: str) -> dict[str, float]:
     """The JSON block that `loudnorm=print_format=json` prints at the end of the log."""
     found = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", log)
@@ -181,34 +189,50 @@ def corner_alpha(width: int, height: int, radius: int) -> str:
 
 
 def video_filter(
-    fps: Fraction, hold: float, ass_file: str, layout: Layout, background: str = "#000000", corner_pct: float = 0.0
+    fps: Fraction,
+    hold: float,
+    ass_file: str,
+    layout: Layout,
+    background: str = "#000000",
+    corner_pct: float = 0.0,
+    *,
+    picture: Sequence[str] = (),
+    freeze: Sequence[str] = (),
 ) -> str:
     """Crop the 9:16 clip to the video area, put it on the background colour (bands and rounded corners), hold the
     last frame, burn the text. A filter graph: input [0:v:0], output [vout].
 
     Rounded corners: an image of the video area that is the background colour in the corners and clear elsewhere,
-    drawn once (one frame of geq, looped) and laid over the video, so they cost one overlay per frame."""
+    drawn once (one frame of geq, looped) and laid over the video, so they cost one overlay per frame.
+
+    Effects (lss.render.effects): `picture` = filters on the video area (zoom, blur, flash), `freeze` = graph parts
+    from [fps] to [frozen] that hold frames."""
     hexa = background.lstrip("#").upper()
     colour = f"0x{hexa}"
+    rate = f"fps={fps.numerator}/{fps.denominator}"
     head = [
-        f"fps={fps.numerator}/{fps.denominator}",
+        *([] if freeze else [rate]),
         f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase",
         f"crop={WIDTH}:{layout.video_height}",
+        *picture,
         "setsar=1",
         f"pad={WIDTH}:{HEIGHT}:0:{layout.top}:{colour}",
     ]
+    pre = [f"[0:v:0]{rate}[fps]", *freeze] if freeze else []
+    src = "[frozen]" if freeze else "[0:v:0]"
     tail = []
     if hold > 0:
         tail.append(f"tpad=stop_mode=clone:stop_duration={hold:.3f}")
     tail += [f"ass={ass_file}", "format=yuv420p"]
     radius = corner_radius(corner_pct, layout)
     if radius <= 0:
-        return f"[0:v:0]{','.join([*head, *tail])}[vout]"
+        return ";".join([*pre, f"{src}{','.join([*head, *tail])}[vout]"])
     w, h = WIDTH, layout.video_height
     r, g, b = (int(hexa[i : i + 2], 16) for i in (0, 2, 4))
     return ";".join(
         [
-            f"[0:v:0]{','.join(head)}[base]",
+            *pre,
+            f"{src}{','.join(head)}[base]",
             f"color=c={colour}:s={w}x{h}:d=1,format=rgba,"
             f"geq=r={r}:g={g}:b={b}:a='{corner_alpha(w, h, radius)}',"
             "trim=end_frame=1,loop=loop=-1:size=1[corners]",

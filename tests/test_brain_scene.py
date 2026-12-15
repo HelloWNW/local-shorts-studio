@@ -7,7 +7,15 @@ import pytest
 from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, describe_scene, locate_burned_in
 from lss.brain.llm import STR, ask, obj, open_slots
-from lss.brain.scene import burned_in, extract_frame, extract_frames, frame_times, located, shot_cuts
+from lss.brain.scene import (
+    burned_in,
+    extract_frame,
+    extract_frames,
+    frame_times,
+    located,
+    shot_cuts,
+    subject_boxes,
+)
 from lss.cli import main
 from lss.config import Config, default_config_for
 from lss.gpus import parse_nvidia_smi_csv
@@ -225,13 +233,18 @@ def test_located_merges_a_text_over_the_frames():
 def test_scene_locates_text_frame_by_frame(tmp_path):
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
-    boxes = [{"blocks": [_box("POV: cat", 250, 310)]}] * 2 + [{"blocks": []}] * 2
+    cat = [[300, 400, 700, 900]]
+    boxes = [{"blocks": [_box("POV: cat", 250, 310)], "subjects": cat}] * 2 + [{"blocks": [], "subjects": []}] * 2
     with fake_slots(vision=[_reply(4), *boxes]) as (slots, fake):
         r = describe_scene(job, slots)
     (b,) = r["burned_in_text"]["blocks"]
     assert (b["top"], b["bottom"], b["seen_at"]) == (0.25, 0.31, [1.125, 3.375])  # not the 0.75 of the first reply
     assert [c["step"] for c in r["timings"]["llm"]] == ["scene"] and r["warnings"] == []
     assert [c["step"] for c in r["timings"]["locate"]["llm"]] == ["locate_text"] * 4
+    assert r["subjects"] == [
+        {"t": t, "left": 0.3, "top": 0.4, "right": 0.7, "bottom": 0.9}
+        for t in r["burned_in_text"]["blocks"][0]["seen_at"]
+    ]
     images = [
         sum(p["type"] == "image_url" for p in c["messages"][-1]["content"]) for c in fake.calls("/v1/chat/completions")
     ]
@@ -249,19 +262,31 @@ def test_scene_keeps_the_estimate_when_text_cannot_be_located(tmp_path):
 
 
 @needs_ffmpeg
-def test_scene_without_burned_in_text_asks_once(tmp_path):
+def test_scene_without_burned_in_text_asks_only_for_the_subject(tmp_path, monkeypatch):
+    monkeypatch.setattr("lss.brain.scene.MAX_SUBJECT_FRAMES", 2)
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
-    with fake_slots(vision=[_reply(4, overlay_text=[])]) as (slots, fake):
-        describe_scene(job, slots)
-    assert len(fake.calls("/v1/chat/completions")) == 1
+    found = [{"blocks": [_box("noise", 1, 2)], "subjects": [[100, 200, 300, 400], [500, 100, 600, 300]]}] * 2
+    with fake_slots(vision=[_reply(4, overlay_text=[]), *found]) as (slots, fake):
+        r = describe_scene(job, slots)
+        assert locate_burned_in(job, slots) == r  # nothing left to ask
+    assert len(fake.calls("/v1/chat/completions")) == 3
+    assert r["burned_in_text"]["present"] is False  # text found on the way is not used
+    first, last = r["frames"][0]["t"], r["frames"][-1]["t"]
+    box = {"left": 0.1, "top": 0.1, "right": 0.6, "bottom": 0.4}
+    assert r["subjects"] == [{"t": first, **box}, {"t": last, **box}]
+
+
+def test_subject_boxes_skip_broken_ones():
+    assert subject_boxes([(1.0, [[5, 5, 5, 9]]), (2.0, [])]) == []
 
 
 @needs_ffmpeg
 def test_text_can_be_located_later(tmp_path):
     job = make_job(tmp_path, transcript([]))
     _video(job / "reframe/clip.mp4")
-    with fake_slots(vision=[_reply(4), *[{"blocks": [_box("POV: cat", 250, 310)]}] * 4]) as (slots, fake):
+    found = [{"blocks": [_box("POV: cat", 250, 310)], "subjects": []}] * 4
+    with fake_slots(vision=[_reply(4), *found]) as (slots, fake):
         rough = describe_scene(job, slots, locate=False)
         assert rough["burned_in_text"]["blocks"] == [{"text": "POV: cat", "y": 0.75, "region": "bottom"}]
         exact = locate_burned_in(job, slots)

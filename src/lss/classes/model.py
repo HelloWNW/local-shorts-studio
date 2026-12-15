@@ -107,6 +107,33 @@ class Frame(_Strict):
     corner_radius_pct: float | None = Field(default=None, ge=0, le=50)  # % of the video area's shorter side
 
 
+# At each cut of the clip and where the hook ends; freeze: the picture stops briefly on reactions and the hook end.
+CutFx = Literal["none", "flash", "zoom", "whip", "freeze"]
+TextFx = Literal["none", "pop", "bounce", "karaoke", "slide"]  # how captions come in
+KeywordFx = Literal["colour", "colour_scale"]
+TitleFx = Literal["static", "slide", "pop"]
+PunchAt = Literal["emphasis", "keywords", "sfx"]
+
+
+class PunchIn(_Strict):
+    """A short zoom into the picture (about 0.25 s in, 0.4 s out) at the moments `at` names."""
+
+    on: bool | None = None  # default off
+    scale: float | None = Field(default=None, ge=1.0, le=1.2)  # default 1.1
+    at: PunchAt | None = None  # default emphasis
+
+
+class Effects(_Strict):
+    """Cuts and text animation (docs/classes.md, "Effects"). A missing field keeps today's look."""
+
+    cut: CutFx | None = None  # default none
+    punch_in: PunchIn | None = None
+    text: TextFx | None = None  # default none: emphasis captions pop, the rest just appear
+    keywords: KeywordFx | None = None  # default colour
+    title: TitleFx | None = None  # default static
+    shake: bool | None = None  # a tiny shake on `surprise` sound effects; default off
+
+
 class Prompts(_Strict):
     """Plain text added to our own prompts; it never replaces them. An empty text adds nothing."""
 
@@ -122,6 +149,7 @@ class Edit(_Strict):
     sound: Sound = Sound()
     music: Music = Music()
     frame: Frame = Frame()
+    effects: Effects = Effects()
     prompts: Prompts = Prompts()
 
     def over(self, base: Edit) -> Edit:

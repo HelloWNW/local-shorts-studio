@@ -75,4 +75,4 @@ Scripts written before categories carry `{"tag": "pop"}`. The render maps old ta
 | `POST /sounds/<kind>/<category>/clips?name=` | 201 the clip plus `category`; 413, 415 as above |
 | `DELETE /sounds/<kind>/<category>/clips/<clip_id>` | `{"deleted", "kind", "category"}` |
 | `GET /sounds/<kind>/<category>/clips/<clip_id>.wav` | `audio/wav`, with Range and HEAD (the editor's play button) |
-| `GET /render/options` | `{"fonts", "voice_references", "limits"}`: what the class editor may offer, with the ranges of every number |
+| `GET /render/options` | `{"fonts", "voice_references", "effects", "limits"}`: what the class editor may offer, with the ranges of every number; `effects` lists the choices of each effect field and `default` |
