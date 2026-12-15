@@ -15,8 +15,9 @@ Span = tuple[float, float]
 MIN_SHOWN_SEC = 0.8  # a caption shorter than this can't be read
 SHIFT_SEC = 1.5  # how far a caption may move to find a free moment
 MAX_QUIET_SEC = 3.0  # longest stretch without our voice or any caption
-MAX_VOICE_GAP_SEC = 4.0  # longest stretch without our voice or dialogue that matters (script v3)
-PAUSE_BEFORE_PUNCH_SEC = 4.5  # a deliberate pause right before the punchline may be this long
+MAX_VOICE_GAP_SEC = 4.0  # our voice speaks at least this often (script v3/v4), see voice_silences
+KEY_HOLD_SEC = 6.0  # speech that matters up to this long holds our voice back (voice_deadline)
+PRE_PUNCH_PAUSE_SEC = 1.5  # a deliberate pause right before the punchline may add this much (script v4)
 
 
 def merge_spans(spans: Sequence[Span], pad: float = 0.0) -> list[Span]:
@@ -94,10 +95,47 @@ def quiet_stretches(
     spans: Sequence[Span], clip: float, punch_at: float | None = None, limit: float = MAX_QUIET_SEC
 ) -> list[Span]:
     """Stretches longer than `limit` in [0, clip] that no span covers. The one that ends at the punchline
-    (`punch_at`, within 0.5 s) may last up to PAUSE_BEFORE_PUNCH_SEC (or `limit`, if longer): a deliberate pause."""
+    (`punch_at`, within 0.5 s) may be PRE_PUNCH_PAUSE_SEC longer: a deliberate pause."""
     out = []
-    pause = max(limit, PAUSE_BEFORE_PUNCH_SEC)
+    pause = limit + PRE_PUNCH_PAUSE_SEC
     for a, b in free_windows(spans, 0.0, clip):
         if b - a > (pause if punch_at is not None and abs(b - punch_at) <= 0.5 else limit):
             out.append((round(a, 2), round(b, 2)))
+    return out
+
+
+def voice_deadline(end: float, keys: Sequence[Span], limit: float = MAX_VOICE_GAP_SEC) -> float:
+    """When our voice must speak again after a line that ends at `end` (script v4): `limit` later, unless that moment
+    falls inside speech that matters (`keys`: merged stretches of key dialogue) of at most KEY_HOLD_SEC; we don't cut
+    into such a stretch, so the deadline moves to its end. A longer one is talked over now and then."""
+    t = end + limit
+    for s, e in merge_spans(keys):
+        if s <= t < e and e - s <= KEY_HOLD_SEC:
+            return e
+    return t
+
+
+def voice_silences(
+    voice: Sequence[Span],
+    keys: Sequence[Span],
+    clip: float,
+    punch_at: float | None = None,
+    limit: float = MAX_VOICE_GAP_SEC,
+) -> list[Span]:
+    """Where our voice is silent for too long (script v4: the owner counted 9-12 s between voice lines in v3, though
+    each stretch passed the v3 check because any key dialogue counted as cover). `voice`: when our lines are spoken.
+    After each line the voice must speak again by `voice_deadline`; the stretch that ends at the punchline (`punch_at`,
+    within 0.5 s) may be PRE_PUNCH_PAUSE_SEC longer. The end of the clip counts like a next line."""
+    spoken = merge_spans(voice)
+    if not spoken:
+        return [(0.0, round(clip, 2))] if clip > limit else []
+    out = [(0.0, round(spoken[0][0], 2))] if spoken[0][0] > limit else []
+    for (_, end), nxt in zip(spoken, [*(s for s, _ in spoken[1:]), clip], strict=True):
+        if nxt <= end:
+            continue
+        due = voice_deadline(end, keys, limit)
+        if punch_at is not None and abs(nxt - punch_at) <= 0.5:
+            due += PRE_PUNCH_PAUSE_SEC
+        if nxt > due + 1e-6:
+            out.append((round(end, 2), round(nxt, 2)))
     return out

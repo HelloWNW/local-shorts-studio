@@ -424,8 +424,8 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
     )  # fmt: skip
     seen = {"setting": "a room", "people": "a cat", "action": "it falls", "objects": [], "overlay_text": []}
     seen["frames"] = [f"frame {i}" for i in range(5)]
-    plan = {"content_type": "situation", "joke": "j", "joke_comments": [], "angle": "a", "setup": "s", "twist": "t",
-            "punchline": "p", "callback": "c", "characters": []}  # fmt: skip
+    plan = {"content_type": "situation", "joke": "j", "joke_comments": [], "key_detail": "", "angle": "a",
+            "setup": "s", "twist": "t", "punchline": "p", "callback": "c", "characters": []}  # fmt: skip
     written = {
         "hook_title_1": "One jump",
         "hook_title_2": "Nobody saw it",
@@ -441,7 +441,9 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
     ctx = JobContext("j1", job, request)
 
     # The short lines leave quiet stretches: one repair round that changes nothing, then the joke and fact checks.
-    story = {"setup": 1, "misdirection": 2, "payoff": 3, "payoff_tells_joke": True, "against": [], "problem": ""}
+    story = {"setup": 1, "misdirection": 2, "payoff": 3, "payoff_tells_joke": True, "payoff_keeps_detail": True,
+             "against": [], "angle_line": 3, "restates": [], "title_spoils": False, "title_frames_joke": True,
+             "problem": ""}  # fmt: skip
     with fake_slots(text=[plan, written, written, story, {"flagged": []}], vision=[seen]) as (slots, _):
         pipe = PipelineStages(None, urls={})
         pipe._slots = slots  # the scripted LLM instead of the compose slots
