@@ -430,7 +430,7 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
         "hook_title_2": "Nobody saw it",
         "lines": [{"slot": i, "text": f"Line {i}.", "kind": "comment"} for i in (1, 2, 3)],
         "captions": [{"start": 1, "end": 2, "text": "uh oh", "kind": "reaction", "speaker": ""}],
-        "sfx": [{"time_sec": 3, "tag": "boing"}],
+        "sfx": [{"time_sec": 3, "category": "funny"}],
         "keywords": ["jump"],
         "title": "One jump",
         "description": "A cat.",
@@ -449,4 +449,4 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
     script = read(job / "narration" / "script.json")
     assert script["voiceover"] == "full" and script["hook_title"] == ["One jump", "Nobody saw it"]
     assert [x["text"] for x in script["lines"]] == ["Line 1.", "Line 2.", "Line 3."]
-    assert script["sfx"] == [{"time_sec": 3.0, "tag": "boing"}]
+    assert script["sfx"] == [{"time_sec": 3.0, "category": "funny"}]

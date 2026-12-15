@@ -3,7 +3,7 @@
 POST /render  {"job_id": "..."}
     200 {"job_id", "video": "out/final.mp4", "thumb", "duration_sec", "loudness", "warnings", "timings", ...}
     4xx/5xx {"error": {"code", "class", "message"}}
-GET  /health  200 {"status": "ok"|"degraded", "busy", "ffmpeg", "fonts", "sfx"}
+GET  /health  200 {"status": "ok"|"degraded", "busy", "ffmpeg", "fonts", "sfx", "bgm"}  (categories with clips)
 
 python -m lss.render.service [--port 8094] [--jobs-dir /data/jobs]
 """
@@ -23,9 +23,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from lss.config import load_config
-from lss.render.audio import load_sfx
 from lss.render.encoder import settings_from
-from lss.render.stage import RenderError, run_render, sfx_dir
+from lss.render.stage import RenderError, run_render, user_sounds_dir
+from lss.sounds.library import SoundLibrary
 from lss.subs.ass import FONTS
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -74,7 +74,7 @@ class RenderService:
 
     def health(self) -> dict:
         if self._static is None:
-            self._static = {"ffmpeg": _ffmpeg_ok(), "fonts": _fonts_ok(), "sfx": sorted(load_sfx(sfx_dir()))}
+            self._static = {"ffmpeg": _ffmpeg_ok(), "fonts": _fonts_ok(), **_sound_categories()}
         s = self._static
         ok = s["ffmpeg"] and all(s["fonts"].values()) and self.jobs_dir.is_dir()
         return {
@@ -167,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"render service on :{args.port}, {service.health()}", file=sys.stderr, flush=True)
     srv.serve_forever()
     return 0
+
+
+def _sound_categories() -> dict[str, list[str]]:
+    lib = SoundLibrary(user_sounds_dir())
+    return {kind: sorted(c["id"] for c in lib.categories(kind) if c["clips"]) for kind in ("sfx", "bgm")}
 
 
 if __name__ == "__main__":

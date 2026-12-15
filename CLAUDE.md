@@ -116,7 +116,9 @@ third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit
   subs/                    translation (local_llm | deepl), per-language line rules, ASS layout and styles/ (root `styles` links here),
                            burned.py (burned-in text zones, repeated subtitles)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), stage.py, service.py (POST /render)
-services/render/           render image (ffmpeg, libass, Noto fonts); sfx/ = CC0 sound effects + LICENSES.csv
+services/render/           render image (ffmpeg, libass, Noto fonts); sounds/ = CC0 effects + music loops + LICENSES.csv
+  sounds/                  sound library (docs/sounds.md): builtin.py (categories, old tags), library.py (user clips, library.json),
+                           media.py (upload check + ffmpeg convert), choice.py (seeded clip), routes.py (/sounds, /render/options)
   classes/                 edit presets: model.py (class file, fallback to cats, job copy), store.py ($LSS_CLASSES_DIR, built-in cats)
   brain/                   LLM stages: classify.py (frames -> class or "none fits"), propose.py (held video -> proposed class), highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
                            lang.py (per-language rates, limits, caption chunks), llm.py (schema calls, repair round), job.py

@@ -8,11 +8,14 @@ import tempfile
 import time
 from pathlib import Path
 
-from lss.classes.model import job_edit
+from lss.classes.model import Edit, job_edit, job_sounds
 from lss.config import Config
 from lss.render import encoder as enc
 from lss.render import ffmpeg as ff
-from lss.render.audio import duck_gain, load_sfx, pick_sfx, schedule_voice
+from lss.render.audio import Chooser, Music, duck_gain, pick_sfx, schedule_voice
+from lss.sounds.builtin import builtin_dir
+from lss.sounds.choice import pick
+from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import burned_in_zones, split_repeated
 from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
@@ -30,8 +33,60 @@ class RenderError(RuntimeError):
         self.retryable = code == "gpu_unavailable"
 
 
-def sfx_dir() -> Path:
-    return Path(os.environ.get("LSS_SFX_DIR") or Path(__file__).resolve().parents[3] / "sfx")
+MUSIC_VOLUME, MUSIC_DUCK_DB, MUSIC_FADE_SEC = 0.25, -10.0, 1.0  # defaults of a class's `music`
+
+
+def user_sounds_dir() -> Path:
+    """The user's clips, mounted read-only into the render container."""
+    return Path(os.environ.get(DIR_ENV) or DEFAULT_DIR)
+
+
+def job_clips(job_dir: Path, edit: Edit) -> dict:
+    """The clips of the job's class as they were when the class was chosen; a job without that record (older, or a
+    stage run by hand) resolves its edit against the library now."""
+    found = job_sounds(job_dir)
+    if found is not None:
+        return found
+    lib = SoundLibrary(user_sounds_dir())
+    return {"sfx": lib.resolve("sfx", edit.sound.sfx)[0], "bgm": lib.resolve("bgm", edit.music.bgm or {})[0]}
+
+
+def chooser(clips: dict, kind: str, job_id: str) -> Chooser:
+    """A clip of a category, random but the same on every render of this job. Clips that are gone or changed since
+    the class was chosen are left out."""
+    usable: dict[str, list[tuple[Path, str]]] = {}
+    roots = {"builtin_root": builtin_dir(), "user_root": user_sounds_dir()}
+
+    def choose(category: str, index: int) -> tuple[Path, str] | None:
+        if category not in usable:
+            entries = ((clips.get(kind) or {}).get(category) or {}).get("clips") or []
+            usable[category] = [(path, str(c["id"])) for c in entries if (path := locate(c, **roots))]
+        return pick(usable[category], job_id, kind, index)
+
+    return choose
+
+
+def choose_music(script: dict, clips: dict, edit: Edit, job_id: str, warnings: list[str]) -> Music | None:
+    """The script's music mood (one for the whole video), or a seeded one for a script that has no choice."""
+    moods = clips.get("bgm") or {}
+    volume = MUSIC_VOLUME if edit.music.volume is None else edit.music.volume
+    if not moods or volume <= 0:
+        return None
+    category = script["music"] if "music" in script else pick(sorted(moods), job_id, "bgm-mood", 0)
+    if category is None:
+        return None
+    found = chooser(clips, "bgm", job_id)(category, 0) if category in moods else None
+    if not found:
+        warnings.append(f"no background music: no usable clip in {category!r}")
+        return None
+    return Music(
+        category=category,
+        clip=found[1],
+        path=found[0],
+        volume=volume,
+        duck_gain=duck_gain(MUSIC_DUCK_DB if edit.music.duck_db is None else edit.music.duck_db),
+        fade_sec=MUSIC_FADE_SEC if edit.music.fade_sec is None else edit.music.fade_sec,
+    )
 
 
 def _inside(job_dir: Path, rel: str) -> Path:
@@ -112,13 +167,17 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     wavs = {str(x["wav"]): _narration_wav(job_dir, str(x["wav"])) for x in lines}
     voices, hold, warnings = schedule_voice(lines, media.duration, float(script.get("end_hold_sec") or 0.0))
     total = media.duration + hold
+    clips = job_clips(job_dir, edit)
     effects, sfx_warnings = pick_sfx(
         (script.get("sfx") or []) if sfx_options.get("enabled", True) else [],
-        load_sfx(sfx_dir()),
+        chooser(clips, "sfx", job_dir.name),
         total,
         max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
     )
     warnings += sfx_warnings
+    music = choose_music(script, clips, edit, job_dir.name, warnings)
+    if voices and voices[0].start > 0.3:
+        warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one.
     dialogue = script.get("dialogue") or []
@@ -148,6 +207,9 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         t = time.monotonic()
         original_gain = ff.gain_db(ff.measure(clip)["input_i"], ff.MIX_LUFS["original"]) if media.has_audio else 0.0
         gains = [ff.gain_db(ff.measure(wavs[v.wav])["input_i"], ff.MIX_LUFS["voice"]) for v in voices]
+        if music:
+            gain = ff.gain_db(ff.measure(music.path)["input_i"], ff.MIX_LUFS["music"])
+            music = Music(**{**music.__dict__, "gain_db": gain})
         t = lap("measure_sec", t)
 
         graph = ff.mix_graph(
@@ -159,22 +221,25 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             effects=effects,
             duck_gain=duck_gain(edit.sound.duck_db),
             sfx_volume=1.0 if edit.sound.sfx_volume is None else edit.sound.sfx_volume,
+            music=music,
         )
         inputs = [clip, *(wavs[v.wav] for v in voices), *(e.path for e in effects)]
-        args = [a for p in inputs for a in ("-i", str(p))]
+        args = [a for p in inputs for a in ("-i", str(p))] + (ff.music_input(music.path) if music else [])
         ff.ffmpeg([*args, "-filter_complex", graph, "-map", "[mix]", "-c:a", "pcm_f32le", str(work / "mix.wav")])
         mix = ff.measure(work / "mix.wav")
         t = lap("mix_sec", t)
 
         loudnorm = ff.loudnorm_filter(mix)
         partial = out / "final.tmp.mp4"
+        frame = (edit.frame.background or "#000000", edit.frame.corner_radius_pct or 0.0)
 
         def encode(video: enc.Encoder) -> str:
             return ff.ffmpeg(
                 [
                     *video.input_args,
-                    *("-i", str(clip), "-i", "mix.wav", "-map", "0:v:0", "-map", "1:a:0"),
-                    *("-vf", ff.video_filter(media.fps, hold, "subs.ass", layout)),
+                    *("-i", str(clip), "-i", "mix.wav"),
+                    *("-filter_complex", ff.video_filter(media.fps, hold, "subs.ass", layout, *frame)),
+                    *("-map", "[vout]", "-map", "1:a:0"),
                     *(("-af", loudnorm) if loudnorm else ()),
                     *video.output_args,
                     *("-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"),
@@ -230,7 +295,9 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "voice": [
             {"i": v.i, "start": round(v.start, 3), "end": round(v.end, 3), "tempo": round(v.tempo, 4)} for v in voices
         ],
-        "sfx": [{"tag": e.tag, "time_sec": round(e.time, 3)} for e in effects],
+        "sfx": [{"category": e.category, "clip": e.clip, "time_sec": round(e.time, 3)} for e in effects],
+        "music": {"category": music.category, "clip": music.clip, "volume": music.volume} if music else None,
+        "frame": {"background": frame[0], "corner_radius_pct": frame[1]},
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
         "warnings": warnings,
         "timings": timings,

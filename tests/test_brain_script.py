@@ -8,8 +8,8 @@ from lss.brain import BrainError, narration_captions, shorten, write_script
 from lss.brain.job import load_transcript
 from lss.brain.lang import caption_chunks, foreign_bits, plain, units, wrong_language
 from lss.brain.script import (
-    SFX_TAGS,
     SYSTEM,
+    ensure_intro,
     gaps_between,
     speech_in_clip,
     tidy_captions,
@@ -53,7 +53,7 @@ def _written(lines, **extra):
         "hook_title_2": "飼い主だった",
         "lines": lines,
         "captions": [{"start": 1, "end": 2.5, "text": "え…？", "kind": "inner_voice", "speaker": "猫"}],
-        "sfx": [{"time_sec": 3, "tag": "boing"}],
+        "sfx": [{"time_sec": 3, "category": "funny"}],
         "keywords": ["飼い主", "飼い主", "犬"],
         "title": "バカなのは飼い主でした",
         "description": "猫は悪くない。",
@@ -94,23 +94,54 @@ def test_gaps_merge_words_and_keep_distance():
 
 def test_full_voice_over_fills_a_speechless_clip():
     slots = voice_slots([], 12.0, "full")
-    assert len(slots) == 3 and slots[0][0] == 0.2 and slots[-1][1] == pytest.approx(12.0)
+    assert len(slots) == 3 and slots[0] == (0.0, 4.0) and slots[-1][1] == pytest.approx(12.0)
     assert all(a[1] < b[0] for a, b in zip(slots, slots[1:], strict=False))
 
 
 def test_full_voice_over_stays_in_gaps_unless_there_are_hardly_any():
     inside = voice_slots([(0, 4), (10, 12)], 12.0, "full")
-    assert inside and all(s >= 4.2 and e <= 9.8 for s, e in inside)
+    assert inside[0] == (0.0, 2.5)  # the intro talks over the first words
+    assert len(inside) > 1 and all(s >= 4.2 and e <= 9.8 for s, e in inside[1:])
     over = voice_slots([(0, 40)], 40.0, "full")
-    assert over[0][0] < 1 and over[-1][1] == pytest.approx(40)
+    assert over[0] == (0.0, 2.5) and over[1][0] < 3 and over[-1][1] == pytest.approx(40)
 
 
-def test_minimal_voice_over_uses_pauses_and_the_held_last_frame():
+def test_minimal_voice_over_is_the_intro_and_the_longest_pause():
     slots = voice_slots([(0, 5), (8, 17)], 17.5, "minimal")
-    assert slots[0] == (5.2, 7.8)
-    assert slots[1][0] == 17.2 and slots[1][1] == 20.5
-    assert len(voice_slots([(0, 17.5)], 17.5, "minimal")) == 1
+    assert slots == [(0.0, 2.5), (17.2, 20.5)]  # the held last frame is longer than the pause at 5.2-7.8
+    assert voice_slots([(0, 17.5)], 17.5, "minimal") == [(0.0, 2.5), (17.7, 20.5)]
     assert voice_slots([], 10, "none") == []
+
+
+@pytest.mark.parametrize(
+    ("speech", "clip", "intro"),
+    [
+        ([], 12.0, (0.0, 4.0)),  # silence at the start: the intro fills it, up to a normal slot
+        ([(2.0, 5.0)], 12.0, (0.0, 1.8)),  # a pause of 1.8 s before the first word
+        ([(0.5, 5.0)], 12.0, (0.0, 2.5)),  # too short a pause: talk over the speech (ducked)
+        ([(0.0, 1.0)], 1.0, (0.0, 1.0)),  # a very short clip
+    ],
+)
+def test_narration_always_opens_the_video(speech, clip, intro):
+    for level in ("minimal", "full"):
+        assert voice_slots(speech, clip, level)[0] == intro
+
+
+def test_ensure_intro_moves_or_adds_the_opening_line():
+    warnings = []
+    first = {"start": 0.0, "end": 3.0, "text": "見て", "kind": "comment"}
+    assert ensure_intro([first], (0.0, 3.0), ["題"], "ja", 7.0, warnings)[0]["kind"] == "intro" and not warnings
+    later = [{"start": 6.0, "end": 9.0, "text": "あとで", "kind": "comment"}]
+    got = ensure_intro(later, (0.0, 3.0), ["実はバカだったのは", "飼い主だった"], "ja", 3.0, warnings)
+    assert got[0] == {
+        "start": 0.0,
+        "end": 3.0,
+        "text": "実はバカだったのは",
+        "kind": "intro",
+    }  # the whole hook is too long
+    assert got[1:] == later and "hook title opens" in warnings[0]
+    moved = ensure_intro(later, (0.0, 3.0), [], "ja", 7.0, warnings)
+    assert moved[0]["start"] == 0.0 and moved[0]["end"] == 3.0
 
 
 # --- text ------------------------------------------------------------------------------------
@@ -241,10 +272,10 @@ def test_foreign_bits():
 
 
 def test_tidy_sfx_spacing_limit_and_speech():
-    raw = [{"time_sec": t, "tag": "pop"} for t in (0.5, 1, 4.3, 8, 12)]
+    raw = [{"time_sec": t, "category": "pop"} for t in (0.5, 1, 4.3, 8, 12)]
     assert [s["time_sec"] for s in tidy_sfx(raw, 10, [(4.1, 4.5)])] == [0.5, 4.5, 8.0]
-    assert tidy_sfx([{"time_sec": 5, "tag": "pop"}], 10, [(3, 9)]) == []
-    assert len(tidy_sfx([{"time_sec": i * 4, "tag": "pop"} for i in range(9)], 60, [], 2)) == 2
+    assert tidy_sfx([{"time_sec": 5, "category": "pop"}], 10, [(3, 9)]) == []
+    assert len(tidy_sfx([{"time_sec": i * 4, "category": "pop"} for i in range(9)], 60, [], 2)) == 2
 
 
 # --- stage -----------------------------------------------------------------------------------
@@ -260,7 +291,7 @@ def test_speechless_clip_gets_a_full_story(tmp_path):
     assert r["hook_title"] == ["実はバカだったのは", "飼い主だった"]
     assert r["keywords"] == ["飼い主"]  # "犬" is in no text on screen
     assert {c["kind"] for c in r["captions"]} == {"narration", "inner_voice"}
-    assert r["sfx"] == [{"time_sec": 3.0, "tag": "boing"}] and r["end_hold_sec"] == 0
+    assert r["sfx"] == [{"time_sec": 3.0, "category": "funny"}] and r["end_hold_sec"] == 0
     assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write"]
     plan_prompt, write_prompt = fake.prompts()
     for text in ("the lid is backwards", "a kitten sits in a box", "dumb cat", "(nobody speaks)"):
@@ -272,7 +303,8 @@ def test_speechless_clip_gets_a_full_story(tmp_path):
 def test_talking_clip_gets_minimal_voice_and_a_hold(tmp_path):
     words = [{"start": i * 0.5, "end": i * 0.5 + 0.5, "word": " w"} for i in range(34)]  # talks until 17.0
     job = make_job(tmp_path, transcript([sentence(0, 17, "hey guys")], duration=17.5, words=words), scene__scene=SCENE)
-    out = _written([_line(1, "Honestly, they picked him.", "outro")], hook_title_1="They chose him", hook_title_2="",
+    lines = [_line(1, "Look at this bench.", "intro"), _line(2, "Honestly, they picked him.", "outro")]
+    out = _written(lines, hook_title_1="They chose him", hook_title_2="",
                    captions=[], title="New bench", description="Cats.")  # fmt: skip
     said = {"lines": [{"id": 1, "speaker": "", "text": "Hi folks"}]}
     with fake_slots([{**PLAN, "content_type": "talking", "characters": []}, said, out]) as (slots, fake):
@@ -280,10 +312,21 @@ def test_talking_clip_gets_minimal_voice_and_a_hold(tmp_path):
     # Same language: the words stay as spoken, whatever the model sends back.
     assert [(x["text"], x["speaker"]) for x in r["dialogue"]] == [("hey guys", None)]
     assert r["voiceover"] == "minimal" and r["hook_title"] == ["They chose him"]
-    (line,) = r["lines"]
+    intro, line = r["lines"]
+    assert (intro["start"], intro["kind"]) == (0.0, "intro")  # over the speech, which is ducked
     assert line["start"] == 17.2 and 0 < r["end_hold_sec"] <= 3
     assert line["end"] == pytest.approx(17.5 + r["end_hold_sec"])
     assert "[0.0-17.0] hey guys" in fake.prompts()[0]
+    assert "opens the video" in fake.prompts()[2]
+
+
+def test_a_script_without_an_opening_line_gets_one(tmp_path):
+    later = [_line(2, "いや、よく見て。"), _line(3, "悪いのは飼い主！", "outro")]
+    with fake_slots([PLAN, _written(later), _written(later)]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert "slot 1 needs a line" in fake.prompts()[-1]  # one repair round first
+    assert r["lines"][0]["start"] == 0.0 and r["lines"][0]["kind"] == "intro"
+    assert r["lines"][0]["text"] in ("実はバカだったのは 飼い主だった", "実はバカだったのは")
 
 
 def test_no_markup_reaches_the_screen_or_the_voice(tmp_path):
@@ -332,7 +375,8 @@ def test_clip_times_are_relative_to_the_chosen_segment(tmp_path):
         r = write_script(job, slots, "ja")
     assert (r["dialogue"][0]["start"], r["dialogue"][0]["end"]) == (1.0, 10.0)
     assert "[1.0-10.0] inside" in fake.prompts()[0] and "before" not in fake.prompts()[0]
-    assert all(x["start"] >= 10.2 and x["end"] <= 30 for x in r["lines"])
+    assert r["lines"][0]["start"] == 0.0  # the intro, over the ducked speech
+    assert all(x["start"] >= 10.2 and x["end"] <= 30 for x in r["lines"][1:])
 
 
 def test_translated_cues_are_preferred(tmp_path):
@@ -423,7 +467,7 @@ def test_render_can_lay_out_the_script(tmp_path):
     with fake_slots([PLAN, DIALOGUE, _written(FULL_JA[:2])]) as (slots, _):
         r = write_script(job, slots, "ja")
     assert {c["kind"] for c in r["captions"]} <= set(KINDS)
-    assert all((ROOT / "sfx" / tag).is_dir() for tag in SFX_TAGS)
+    assert all((ROOT / "sounds" / "sfx" / c).is_dir() for c in ("surprise", "funny", "focus", "pop", "transition"))
     ass = build_ass(
         split_texts(r["dialogue"], "ja", 12), "ja", 12, captions=split_texts(r["captions"], "ja", 12),
         title=r["hook_title"], characters=r["characters"], keywords=r["keywords"],
@@ -454,15 +498,15 @@ def test_hashtags_are_single_words_without_duplicates(tmp_path):
 def test_class_prompts_and_sounds_reach_the_model(tmp_path):
     prompts = {"persona": "A dry old sailor.", "script": "Short words.", "metadata": "Start with a dog emoji."}
     copy = _class_copy(prompts=prompts, sound={"sfx_tags": ["ding", "pop"], "sfx_max": 1})
-    written = _written(FULL_JA, sfx=[{"time_sec": 3, "tag": "ding"}])
+    written = _written(FULL_JA, sfx=[{"time_sec": 3, "category": "focus"}])
     with fake_slots([PLAN, written]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path, **copy), slots, "ja")
     plan, write = _systems(fake)
     assert plan.startswith(SYSTEM) and "A dry old sailor.\nShort words." in plan and "emoji." not in plan[len(SYSTEM) :]
     assert write.startswith(SYSTEM) and write.endswith("Short words.\nStart with a dog emoji.")
     schema = json.dumps(fake.calls("/v1/chat/completions")[1]["response_format"])
-    assert '"enum": ["ding", "pop"]' in schema and "boing" not in schema
-    assert "1 to 1 sound effects" in fake.prompts()[1] and r["sfx"] == [{"time_sec": 3.0, "tag": "ding"}]
+    assert '"enum": ["focus", "pop"]' in schema and "funny" not in schema  # old sfx_tags: ding, pop
+    assert "1 to 1 sound effects" in fake.prompts()[1] and r["sfx"] == [{"time_sec": 3.0, "category": "focus"}]
 
 
 def test_shorten_keeps_the_persona():

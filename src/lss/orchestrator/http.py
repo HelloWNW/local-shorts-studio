@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -30,8 +31,18 @@ class FileReply:
     content_type: str
 
 
+@dataclass(frozen=True)
+class RawBody:
+    """A route's body when the client sent a file (application/octet-stream): already on disk, removed afterwards."""
+
+    path: Path
+    size: int
+
+
 # (method, path, body) -> (status, payload)
 Route = Callable[[str, str, object], tuple[int, dict | FileReply]]
+# (method, path) -> (max bytes, folder) when the path takes a file as its body
+RawTarget = Callable[[str, str], tuple[int, Path] | None]
 
 
 def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
@@ -91,7 +102,7 @@ def _service_error(e: urllib.error.HTTPError) -> StageError:
         return StageError(f"http_{e.code}", cls, f"service answered HTTP {e.code}")
 
 
-def make_server(name: str, route: Route, host: str, port: int) -> ThreadingHTTPServer:
+def make_server(name: str, route: Route, host: str, port: int, raw: RawTarget | None = None) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         server_version = f"lss-{name}"
 
@@ -162,11 +173,18 @@ def make_server(name: str, route: Route, host: str, port: int) -> ThreadingHTTPS
         def do_PATCH(self) -> None:  # noqa: N802
             self._with_body("PATCH")
 
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._route("DELETE", None)
+
         def _with_body(self, method: str) -> None:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
+            kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if kind == "application/octet-stream":
+                self._with_file(method, length)
+                return
             if not 0 <= length <= MAX_BODY:
                 self._send(413, error("body_too_large", BAD_INPUT, f"body must be 0..{MAX_BODY} bytes"))
                 return
@@ -176,6 +194,33 @@ def make_server(name: str, route: Route, host: str, port: int) -> ThreadingHTTPS
                 self._send(400, error("bad_json", BAD_INPUT, "body is not valid JSON"))
                 return
             self._route(method, body)
+
+        def _with_file(self, method: str, length: int) -> None:
+            """Stream the body to a file in the folder the route names, never into memory."""
+            target = raw(method, self.path) if raw else None
+            if target is None:
+                self._send(415, error("unsupported_media_type", BAD_INPUT, "this path takes a JSON body"))
+                return
+            limit, folder = target
+            if not 0 < length <= limit:
+                self.close_connection = True
+                self._send(413, error("body_too_large", BAD_INPUT, f"the file must be 1..{limit} bytes"))
+                return
+            fd, name = tempfile.mkstemp(prefix="upload-", dir=folder)
+            path = Path(name)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    left = length
+                    while left and (data := self.rfile.read(min(CHUNK, left))):
+                        f.write(data)
+                        left -= len(data)
+                if left:
+                    self.close_connection = True
+                    self._send(400, error("incomplete_body", BAD_INPUT, "the upload ended early"))
+                    return
+                self._route(method, RawBody(path, length))
+            finally:
+                path.unlink(missing_ok=True)
 
         def log_message(self, fmt: str, *args) -> None:
             if "/health" not in self.path:

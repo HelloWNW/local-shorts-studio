@@ -38,10 +38,11 @@ from lss.brain.lang import (
     wrong_language,
 )
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings, traced_script
-from lss.classes.model import SFX_TAGS, job_edit, style_note
+from lss.classes.model import SFX_TAGS, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
+from lss.sounds.choice import job_categories
 from lss.subs.lines import has_words
 
 Level = Literal["none", "minimal", "full"]
@@ -53,6 +54,8 @@ MAX_HOLD_SEC = 3.0  # the last frame may be held this long for a closing remark
 SPEECH_PAD_SEC = 0.2  # distance kept from the original speech
 MIN_SLOT_SEC, SLOT_SEC, SLOT_GAP_SEC = 1.5, 4.0, 0.15
 MINIMAL_LINES = 2
+INTRO_SEC = 2.5  # the opening line, spoken over the speech when the video starts with someone talking
+INTRO_LATEST_SEC = 0.3  # global rule: narration starts every video, at the latest this far in
 CUT_RATIO_FULL = 0.5  # a clip that keeps less than this of its source needs the story told
 MIN_FREE_RATIO = 0.35  # full voice-over talks over the (ducked) speech when less than this is free
 MIN_CAPTION_SEC, MAX_CAPTION_SEC = 1.0, 3.5
@@ -113,23 +116,39 @@ def voice_level(setting: str, content_type: str, *, speechless: bool, cut_ratio:
     return "minimal"
 
 
-def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]:
-    """Where voice lines go, in clip time.
+def intro_slot(speech: Sequence[Span], clip: float) -> Span:
+    """The opening slot. Global rule: our voice opens every video at 0 s with the hook. It fills the pause at the
+    start; when somebody talks right away it is INTRO_SEC long and the original is ducked under it."""
+    first = next(iter(gaps_between(speech, clip)), None)
+    if first and first[0] <= SPEECH_PAD_SEC + 1e-6 and first[1] - first[0] >= MIN_SLOT_SEC:
+        return 0.0, min(first[1], SLOT_SEC)
+    return 0.0, max(min(clip, INTRO_SEC), min(clip, MIN_SLOT_SEC))
 
-    minimal: the longest pauses; after the clip's end the last frame can be held for a closing remark.
-    full: all free time, cut into slots of about SLOT_SEC. If there is hardly any, the voice talks over the speech.
+
+def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]:
+    """Where voice lines go, in clip time. Slot 1 is always the intro at 0 s (`intro_slot`).
+
+    minimal: the intro and the longest pause after it; after the clip's end the last frame can be held for a
+    closing remark.
+    full: the intro, then all free time cut into slots of about SLOT_SEC. If there is hardly any, the voice talks
+    over the speech.
     """
     if level == "none":
         return []
+    intro = intro_slot(speech, clip)
+    after = intro[1] + SLOT_GAP_SEC
+
+    def free(end: float) -> list[Span]:
+        spans = [(max(s, after), e) for s, e in gaps_between(speech, end) if e > after]
+        return [g for g in spans if g[1] - g[0] >= MIN_SLOT_SEC]
+
     if level == "minimal":
-        gaps = [
-            (s, min(e, s + SLOT_SEC)) for s, e in gaps_between(speech, clip + MAX_HOLD_SEC) if e - s >= MIN_SLOT_SEC
-        ]
-        return sorted(sorted(gaps, key=lambda g: g[0] - g[1])[:MINIMAL_LINES])
-    gaps = [g for g in gaps_between(speech, clip) if g[1] - g[0] >= MIN_SLOT_SEC]
-    if sum(e - s for s, e in gaps) < MIN_FREE_RATIO * clip:
-        gaps = [(min(SPEECH_PAD_SEC, clip), clip)]
-    out = []
+        gaps = [(s, min(e, s + SLOT_SEC)) for s, e in free(clip + MAX_HOLD_SEC)]
+        return [intro, *sorted(sorted(gaps, key=lambda g: g[0] - g[1])[: MINIMAL_LINES - 1])]
+    gaps = free(clip)
+    if sum(e - s for s, e in gaps) + intro[1] < MIN_FREE_RATIO * clip:
+        gaps = [(after, clip)] if clip - after >= MIN_SLOT_SEC else []
+    out = [intro]
     for s, e in gaps:
         n = max(1, round((e - s) / SLOT_SEC))
         step = (e - s) / n
@@ -202,28 +221,51 @@ For every line return:
 
 
 def _write_prompt(
-    material: str, plan: dict, slots: list[Span], clip: float, code: str, per_sec: float, level: str, n_sfx: int
+    material: str,
+    plan: dict,
+    slots: list[Span],
+    clip: float,
+    code: str,
+    per_sec: float,
+    level: str,
+    n_sfx: int,
+    sfx: dict[str, str] | None = None,
+    bgm: dict[str, str] | None = None,
 ) -> str:
     lang = language(code)
     if slots:
         rows = "\n".join(
             f"- slot {i}: {s:.1f}-{e:.1f} s, at most {budget(e - s, code, per_sec)} {lang.unit}"
-            + (" (after the video ends: closing remark)" if s >= clip - 0.5 else "")
+            + (" (opens the video: kind intro, the hook)" if i == 1 else "")
+            + (" (after the video ends: closing remark)" if i > 1 and s >= clip - 0.5 else "")
             for i, (s, e) in enumerate(slots, 1)
         )
         amount = (
             "Fill every slot. Together the lines tell the story: setup, twist, punchline."
             if level == "full"
-            else "The video speaks for itself: use a slot only for a remark that adds a laugh or a judgement."
+            else "The video speaks for itself: besides slot 1, use a slot only for a remark that adds a laugh or a "
+            "judgement."
         )
         voice = f"""- lines: what our voice says, one line per slot.
 {rows}
   {amount}
+  Slot 1 is always used: our voice opens every video at 0 s with the hook (kind intro), before anything else.
   Each line must match what is on screen at that time. Use 60 to 100% of the limit; longer lines get cut.
-  kind: intro (hook), comment (reaction), critique (opinion or verdict), outro (closing remark)."""
+  kind: intro (hook, slot 1 only), comment (reaction), critique (opinion or verdict), outro (closing remark)."""
     else:
         voice = "- lines: empty list (this short has no voice-over)."
-    effects = f"sound effects at the exact moment something happens (time_sec between 0 and {clip:.1f})."
+    sfx = sfx or {}
+    kinds = "\n".join(f"    {k}: {v}" for k, v in sfx.items())
+    effects = (
+        f"sound effects at the exact moment something happens (time_sec between 0 and {clip:.1f}).\n"
+        f"  category: the kind of moment, one of:\n{kinds}"
+        if sfx and n_sfx
+        else ""
+    )
+    sfx_row = f"- sfx: {min(2, n_sfx)} to {n_sfx} {effects}" if effects else "- sfx: empty list."
+    moods = "\n".join(f"    {k}: {v}" for k, v in (bgm or {}).items())
+    music_row = f"\n- music: the background music for the whole video, the mood that fits best, one of:\n{moods}"
+    music_row = music_row if bgm and len(bgm) > 1 else ""
     extra = "2 to 3" if level == "full" else f"{max(2, min(8, round(clip / 3)))} at most"
     return f"""Write the commentary for this {clip:.1f} s short, in {lang.name}: {lang.style}.
 Never translate word for word from English; write what a native {lang.name} creator would say.
@@ -245,29 +287,38 @@ Return:
   text must not repeat the label),
   emphasis (one or two words at the punch moment), reaction (a viewer-style remark; may paraphrase a comment).
   speaker: one of {", ".join(plan["characters"]) or "none"}; empty string for emphasis and reaction.
-- sfx: {min(2, n_sfx)} to {n_sfx} {effects}
+{sfx_row}{music_row}
 - keywords: 2 to 6 words copied exactly from the hook title or the lines, to be shown in colour.
 - title: title for the upload, at most 70 characters, no hashtags.
 - description: one or two sentences for the upload description, no hashtags, no links.
 - hashtags: 3 to 6 hashtags for the upload, each one word without the # sign, in {lang.name} or English."""
 
 
-def _write_schema(n_slots: int, tags: Sequence[str], characters: Sequence[str], n_sfx: int = MAX_SFX) -> dict:
+def _write_schema(
+    n_slots: int,
+    categories: Sequence[str],
+    characters: Sequence[str],
+    n_sfx: int = MAX_SFX,
+    moods: Sequence[str] = (),
+) -> dict:
     line = obj(slot={"type": "integer", "enum": list(range(1, n_slots + 1)) or [1]}, text=STR,
                kind=enum("intro", "comment", "critique", "outro"))  # fmt: skip
     caption = obj(start=NUM, end=NUM, text=STR, kind=enum("inner_voice", "emphasis", "reaction"),
                   speaker=enum(*characters, ""))  # fmt: skip
-    return obj(
-        hook_title_1=STR,
-        hook_title_2=STR,
-        lines=arr(line, max_items=n_slots),
-        captions=arr(caption, max_items=8),
-        sfx=arr(obj(time_sec=NUM, tag=enum(*tags)), max_items=n_sfx),
-        keywords=arr(STR, max_items=6),
-        title=STR,
-        description=STR,
-        hashtags=arr(STR, max_items=MAX_HASHTAGS),
-    )
+    fields = {
+        "hook_title_1": STR,
+        "hook_title_2": STR,
+        "lines": arr(line, max_items=n_slots),
+        "captions": arr(caption, max_items=8),
+        "sfx": arr(obj(time_sec=NUM, category=enum(*(categories or [""]))), max_items=n_sfx if categories else 0),
+        "keywords": arr(STR, max_items=6),
+        "title": STR,
+        "description": STR,
+        "hashtags": arr(STR, max_items=MAX_HASHTAGS),
+    }
+    if len(moods) > 1:
+        fields["music"] = enum(*moods)
+    return obj(**fields)
 
 
 # ---------- post-processing ----------
@@ -309,7 +360,8 @@ def tidy_captions(raw: list[dict], clip: float) -> list[dict]:
 
 
 def tidy_sfx(raw: list[dict], clip: float, speech: Sequence[Span], limit: int = MAX_SFX) -> list[dict]:
-    """At most `limit` effects, SFX_GAP_SEC apart. One that falls on a spoken word moves to the word's end."""
+    """At most `limit` effects, SFX_GAP_SEC apart. One that falls on a spoken word moves to the word's end.
+    Each keeps its category; the render picks a clip of it."""
     out: list[dict] = []
     words = merge_spans(speech)
     for s in sorted(raw, key=lambda s: s["time_sec"]):
@@ -319,8 +371,32 @@ def tidy_sfx(raw: list[dict], clip: float, speech: Sequence[Span], limit: int = 
             continue
         if out and t - out[-1]["time_sec"] < SFX_GAP_SEC:
             continue
-        out.append({"time_sec": round(t, 3), "tag": s["tag"]})
+        if s.get("category"):
+            out.append({"time_sec": round(t, 3), "category": s["category"]})
     return out[:limit]
+
+
+def ensure_intro(
+    lines: list[dict], slot: Span, hook_title: Sequence[str], lang: str, per_sec: float, warnings: list[str]
+) -> list[dict]:
+    """Global rule: our voice opens every video. The first line starts at 0 s as the intro. Without a line for the
+    opening slot, the hook title is spoken there (cut to the slot's budget)."""
+    if lines and lines[0]["start"] <= slot[0] + INTRO_LATEST_SEC:
+        return [{**lines[0], "start": 0.0, "kind": "intro"}, *lines[1:]]
+    text = plain(" ".join(hook_title))
+    if not has_words(text):
+        if lines:
+            warnings.append("no opening line: the first line was moved to 0 s")
+            first = lines[0]
+            moved = {**first, "start": 0.0, "end": round(first["end"] - first["start"], 3), "kind": "intro"}
+            return [moved, *(x for x in lines[1:] if x["start"] >= moved["end"])]
+        warnings.append("no opening line and no hook title: the video starts without our voice")
+        return lines
+    room = budget(slot[1] - slot[0], lang, per_sec)
+    if units(text, lang) > room:
+        text = plain(hook_title[0]) if units(plain(hook_title[0]), lang) <= room else text
+    warnings.append("the model wrote no opening line: the hook title opens the video")
+    return [{"start": 0.0, "end": round(slot[1], 3), "text": text, "kind": "intro"}, *lines]
 
 
 def tidy_hashtags(raw: Sequence[str]) -> list[str]:
@@ -488,13 +564,14 @@ def write_script(
     settings: Narration | None = None,
     voiceover: Literal["auto", "none", "minimal", "full"] | None = None,
     focus: str = "",
-    sfx_tags: Sequence[str] | None = None,
+    sfx_categories: Sequence[str] | None = None,
     max_sfx: int | None = None,
 ) -> dict:
     """Write narration/script.json in `lang` from the transcript, scene/scene.json, metadata and comments.
 
     `voiceover` and `focus` come from the job request; `voiceover` wins over `settings`.
-    The class of the job adds its prompts and sets the sound effects; `sfx_tags` and `max_sfx` win over it.
+    The class of the job adds its prompts and sets the sound effects and music; `sfx_categories` (a subset of the
+    class's) and `max_sfx` win over it. Our voice always opens the video at 0 s (`ensure_intro`).
     """
     t0 = time.monotonic()
     job_dir, settings = Path(job_dir), settings or Narration()
@@ -514,7 +591,10 @@ def write_script(
     )
 
     edit = job_edit(job_dir)
-    prompts, sfx_tags = edit.prompts, sfx_tags or edit.sound.sfx_tags or SFX_TAGS
+    prompts = edit.prompts
+    sfx_kinds, moods = job_categories(job_dir, "sfx"), job_categories(job_dir, "bgm")
+    if sfx_categories is not None:
+        sfx_kinds = {k: v for k, v in sfx_kinds.items() if k in sfx_categories}
     class_sfx = MAX_SFX if edit.sound.sfx_max is None else edit.sound.sfx_max
     max_sfx = class_sfx if max_sfx is None else max_sfx
     n_sfx = max_sfx or class_sfx  # with the effects switched off the question stays the same, the answer is dropped
@@ -556,12 +636,15 @@ def write_script(
 
     def advise(d: dict) -> list[str]:
         long = [d[k] for k in ("hook_title_1", "hook_title_2") if len(d[k]) > info.title_line * 1.25]
-        return [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
+        problems = [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
+        if places and not any(x["slot"] == 1 and has_words(x["text"]) for x in d["lines"]):
+            problems.append("slot 1 needs a line: our voice opens every video with the hook (kind intro)")
+        return problems
 
-    prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx)
+    prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx, sfx_kinds, moods)
     reply = ask(
         slots, "text_llm", [writer, user_message(prompt)],
-        _write_schema(len(places), sfx_tags, plan["characters"], n_sfx),
+        _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods)),
         step="write", check=check, advise=advise, max_tokens=write_tokens(clip), temperature=0.6,
     )  # fmt: skip
     d = reply.data
@@ -591,6 +674,8 @@ def write_script(
         lines.append({"start": round(s, 3), "end": round(e, 3), "text": text, "kind": x["kind"]})
 
     hook_title = [x for x in (plain(clean(d[k])) for k in ("hook_title_1", "hook_title_2")) if x]
+    if places:
+        lines = ensure_intro(lines, places[0], hook_title, lang, per_sec, warnings)
     shown = "\n".join([*hook_title, *(x["text"] for x in lines)])
     captions = tidy_captions(d["captions"], clip) + narration_captions(lines, lang, per_sec=per_sec)
     result = {
@@ -606,6 +691,7 @@ def write_script(
         "lines": lines,
         "captions": sorted(captions, key=lambda c: c["start"]),
         "sfx": tidy_sfx(d["sfx"], clip, speech, max_sfx),
+        "music": d.get("music") if d.get("music") in moods else next(iter(moods), None),
         "end_hold_sec": round(max(0.0, max((x["end"] for x in lines), default=0.0) - clip), 3),
         "title": clean(plain(d["title"]), 100),
         "description": clean(plain(d["description"]), 1000),

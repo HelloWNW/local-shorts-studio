@@ -15,11 +15,14 @@ from pathlib import Path
 
 import pytest
 
+from lss.classes import ClassStore
 from lss.render import RenderError, encoder, run_render, stretch
 from lss.render import ffmpeg as ff
-from lss.render.audio import Effect, Voice, duck_expression, fit_tempo, load_sfx, pick_sfx, schedule_voice
+from lss.render.audio import Effect, Music, Voice, duck_expression, fit_tempo, pick_sfx, schedule_voice
 from lss.render.service import RenderService, _ffmpeg_ok, make_handler
-from lss.render.stage import sfx_dir, split_texts
+from lss.render.stage import chooser, split_texts
+from lss.sounds.builtin import builtin_dir
+from lss.sounds.library import SoundLibrary
 from lss.subs.ass import Layout, build_ass
 
 
@@ -101,24 +104,43 @@ def test_duck_expression():
     assert 0.25 < evaluate(expr, 1.9) < 1
 
 
-def test_sfx_library_and_limits(tmp_path):
-    for name in ("pop/a.wav", "pop/unlisted.wav", "ding/b.wav"):
-        (tmp_path / name).parent.mkdir(exist_ok=True)
-        (tmp_path / name).touch()
-    assert load_sfx(tmp_path) == {}
-    (tmp_path / "LICENSES.csv").write_text("file,license,source\npop/a.wav,CC0-1.0,x\nding/b.wav,,x\n../e.wav,CC0,x\n")
-    lib = load_sfx(tmp_path)
-    assert lib == {"pop": [tmp_path / "pop/a.wav"]}
-    wanted = [{"time_sec": t, "tag": "pop"} for t in (1, 2, 5, 99)] + [{"time_sec": 8, "tag": "nope"}]
-    got, warnings = pick_sfx(wanted, lib, 20)
-    assert [e.time for e in got] == [1, 5]
+def test_pick_sfx_limits_spacing_and_unknown_categories():
+    def choose(category, index):
+        return (Path(f"{category}-{index}.wav"), f"clip{index}") if category == "pop" else None
+
+    wanted = [{"time_sec": t, "category": "pop"} for t in (1, 2, 5, 99)] + [{"time_sec": 8, "category": "nope"}]
+    got, warnings = pick_sfx(wanted, choose, 20)
+    assert [(e.time, e.path.name, e.clip) for e in got] == [(1, "pop-0.wav", "clip0"), (5, "pop-2.wav", "clip2")]
     assert len(warnings) == 3
+    old, _ = pick_sfx([{"time_sec": 1, "tag": "pop"}, {"time_sec": 9, "tag": "whoosh"}], lambda c, i: (Path(c), c), 20)
+    assert [e.category for e in old] == ["pop", "transition"]  # scripts written before categories
 
 
-def test_bundled_sfx_are_all_licensed():
-    root = sfx_dir()
-    listed = {p for files in load_sfx(root).values() for p in files}
-    assert listed and listed == set(root.glob("*/*.wav"))
+def test_clip_choice_is_random_but_the_same_on_every_render(tmp_path):
+    lib = SoundLibrary(tmp_path / "user")
+    clips = {"sfx": lib.resolve("sfx", {"funny": "all"})[0]}
+    assert [c["id"] for c in clips["sfx"]["funny"]["clips"]] == ["boing", "laugh-short"]
+    runs = [[chooser(clips, "sfx", job)("funny", i)[1] for i in range(12)] for job in ("job-a", "job-a", "job-b")]
+    assert runs[0] == runs[1] and runs[0] != runs[2]
+    assert set(runs[0]) == {"boing", "laugh-short"}  # both clips get used
+    assert chooser(clips, "sfx", "job-a")("surprise", 0) is None  # not selected by the class
+
+
+def test_changed_or_missing_clips_are_left_out(tmp_path):
+    clips = {"sfx": SoundLibrary(tmp_path / "user").resolve("sfx", {"pop": "all"})[0]}
+    clips["sfx"]["pop"]["clips"][0]["sha256"] = "0" * 64  # the file is not the one the class chose
+    assert chooser(clips, "sfx", "j")("pop", 0) is None
+    clips["sfx"]["pop"]["clips"][0]["file"] = "../../etc/passwd"
+    assert chooser(clips, "sfx", "j")("pop", 0) is None
+
+
+def test_bundled_sounds_are_all_licensed():
+    root = builtin_dir()
+    lib = SoundLibrary(root / "no-user-dir", builtin=root)
+    listed = {root / kind / c["id"] / f"{x['id']}.wav" for kind in ("sfx", "bgm") for c in lib.categories(kind)
+              for x in c["clips"]}  # fmt: skip
+    assert listed and listed == set(root.glob("*/*/*.wav"))
+    assert all(c["clips"] for kind in ("sfx", "bgm") for c in lib.categories(kind))  # no empty built-in category
 
 
 # --- filter graphs ----------------------------------------------------------------------------------------------
@@ -136,6 +158,22 @@ def test_mix_graph():
     assert mix == "[orig][v1][v2][s3]amix=inputs=4:duration=first:normalize=0[mix]"
 
 
+def test_mix_graph_music_is_looped_faded_and_ducked_under_the_voice():
+    voices = [Voice(0, "a", 1.0, 2.0, 1.0)]
+    music = Music("calm", "calm", Path("m.wav"), volume=0.3, duck_gain=0.32, fade_sec=1.5, gain_db=4)
+    g = ff.mix_graph(10, has_audio=True, voices=voices, voice_gains=[0], effects=[], music=music)
+    *_, bgm, mix = g.split(";\n")
+    assert bgm.startswith("[2:a:0]") and bgm.endswith("[bgm]")
+    assert "atrim=0:10.000,volume=4.00dB,volume=0.3" in bgm
+    assert "afade=t=in:d=1.500" in bgm and "afade=t=out:st=8.500:d=1.500" in bgm
+    expr = bgm.split("volume='")[1].split("'")[0]
+    assert evaluate(expr, 1.5) == pytest.approx(0.32) and evaluate(expr, 6) == 1  # ducked only while we speak
+    assert mix == "[orig][v1][bgm]amix=inputs=3:duration=first:normalize=0[mix]"
+    assert ff.music_input(Path("m.wav")) == ["-stream_loop", "-1", "-i", "m.wav"]
+    silent = ff.mix_graph(10, has_audio=True, music=Music("calm", "calm", Path("m.wav"), volume=0))
+    assert "[bgm]" not in silent
+
+
 def test_mix_graph_without_audio_or_voice():
     assert ff.mix_graph(3, has_audio=False).startswith("anullsrc")
     assert "eval=frame" not in ff.mix_graph(3, has_audio=True)
@@ -143,10 +181,36 @@ def test_mix_graph_without_audio_or_voice():
 
 def test_video_filter():
     vf = ff.video_filter(Fraction(30000, 1001), 1.5, "subs.ass", Layout(top=250, bottom=90))
-    assert vf.startswith("fps=30000/1001,scale=1080:1920")
-    assert "crop=1080:1580,pad=1080:1920:0:250:black" in vf
+    assert vf.startswith("[0:v:0]fps=30000/1001,scale=1080:1920") and vf.endswith("[vout]")
+    assert "crop=1080:1580,setsar=1,pad=1080:1920:0:250:0x000000" in vf
     assert vf.index("tpad=stop_mode=clone:stop_duration=1.500") < vf.index("ass=subs.ass")  # subtitles stay live
     assert "tpad" not in ff.video_filter(Fraction(30), 0, "subs.ass", Layout())
+    assert ":0xFF8800," in ff.video_filter(Fraction(30), 0, "subs.ass", Layout(), "#ff8800")
+
+
+def test_rounded_corners_filter_graph():
+    layout = Layout(top=250, bottom=90)
+    assert ff.corner_radius(10, layout) == 108 and ff.corner_radius(50, layout) == 540
+    g = ff.video_filter(Fraction(30), 1.0, "subs.ass", layout, "#112233", 10)
+    base, corners, out = g.split(";")
+    assert base.startswith("[0:v:0]") and base.endswith("pad=1080:1920:0:250:0x112233[base]")
+    assert "s=1080x1580" in corners and "geq=r=17:g=34:b=51:a=" in corners
+    assert corners.endswith("trim=end_frame=1,loop=loop=-1:size=1[corners]")  # drawn once
+    assert out.startswith("[base][corners]overlay=0:250:shortest=1:eof_action=endall")
+    assert out.endswith("format=yuv420p[vout]") and out.index("tpad") < out.index("ass=subs.ass")
+
+
+def test_corner_alpha_values():
+    w, h, r = 100, 60, 20
+    expr = ff.corner_alpha(w, h, r)
+    assert expr == "255-255*clip(20+1-hypot(X-clip(X,20,79),Y-clip(Y,20,39)),0,1)"
+
+    def at(x, y):  # the same expression in Python
+        cx, cy = min(max(x, r), w - 1 - r), min(max(y, r), h - 1 - r)
+        return 255 - 255 * min(max(r + 1 - ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5, 0), 1)
+
+    assert at(0, 0) == 255 and at(99, 59) == 255  # corners: background
+    assert at(50, 30) == 0 and at(0, 30) == 0 and at(50, 0) == 0  # inside and along the straight edges: video
 
 
 def test_loudness_helpers():
@@ -292,7 +356,7 @@ def test_real_render(tmp_path, monkeypatch):
         "lang": "en",
         "hook_title": ["A test pattern", "with a twist"],
         "captions": [{"start": 1, "end": 2.4, "text": "What a test", "kind": "emphasis"}],
-        "sfx": [{"time_sec": 0.5, "tag": "pop"}],
+        "sfx": [{"time_sec": 0.5, "tag": "pop"}],  # a script from before categories
     }
     (d / "narration/script.json").write_text(json.dumps(script))
     (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 2, 1.5)]}))
@@ -300,10 +364,37 @@ def test_real_render(tmp_path, monkeypatch):
     res = run_render(d)
     assert res["duration_sec"] == pytest.approx(3.6, abs=0.15)  # the voice line runs 0.5 s past the clip
     assert res["loudness"]["lufs"] == pytest.approx(-14, abs=1.5)
-    assert res["sfx"] == [{"tag": "pop", "time_sec": 0.5}]
+    assert res["sfx"] == [{"category": "pop", "clip": "pop", "time_sec": 0.5}]
+    assert res["music"] is None and res["frame"] == {"background": "#000000", "corner_radius_pct": 0.0}
     assert (d / "out/thumb.jpg").stat().st_size > 0
     assert json.loads((d / "out/render.json").read_text(encoding="utf-8")) == res
     assert sorted(p.name for p in (d / "out").iterdir()) == ["final.mp4", "render.json", "thumb.jpg"]
+
+
+@needs_ffmpeg
+def test_real_render_with_music_and_rounded_corners(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    (tmp_path / "job-1").mkdir()
+    d = make_job(tmp_path / "job-1")
+    tone(d / "narration/line_0.wav", 1.0)
+    edit = {
+        "music": {"bgm": {"calm": "all"}, "volume": 0.4},
+        "frame": {"background": "#3366FF", "corner_radius_pct": 8},
+    }
+    store = ClassStore(tmp_path / "classes", sounds=SoundLibrary(tmp_path / "sounds"))
+    store.create({"id": "dogs", "name": "Dogs", "fit": {"description": "Dogs."}, "edit": edit})
+    (d / "classify").mkdir()
+    (d / "classify/class_snapshot.json").write_text(json.dumps(store.snapshot(store.get("dogs"))))
+    script = {"lang": "en", "sfx": [{"time_sec": 0.5, "category": "funny"}], "music": "calm"}
+    (d / "narration/script.json").write_text(json.dumps(script))
+    (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 0, 1.0)]}))
+    res = run_render(d)
+    assert res["music"] == {"category": "calm", "clip": "calm", "volume": 0.4}
+    assert res["frame"] == {"background": "#3366FF", "corner_radius_pct": 8.0}
+    assert res["sfx"][0]["category"] == "funny" and res["sfx"][0]["clip"] in ("boing", "laugh-short")
+    assert res["duration_sec"] == pytest.approx(3.0, abs=0.15)
+    assert run_render(d)["sfx"] == res["sfx"]  # the same clip on every render
 
 
 @needs_ffmpeg

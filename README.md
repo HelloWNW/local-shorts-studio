@@ -572,7 +572,7 @@ cancelled
       "narration_script": "…",                // the spoken commentary
       "hook_title": ["…", "…"],
       "commentary": [{ "start": 3.1, "end": 4.6, "text": "…", "kind": "reaction", "speaker": null }],
-      "sfx": [{ "tag": "pop", "time_sec": 3.1 }],
+      "sfx": [{ "category": "pop", "clip": "pop", "time_sec": 3.1 }],
       "credits": ["Narration: Irodori-TTS (Aratako, MIT)", "Source: …"]
     }
   ],
@@ -689,12 +689,12 @@ The voice is a **commentator** (reaction, opinion, the twist viewers point out i
 
 **TTS:** Irodori-TTS v5 (MIT) in the `tts` service, for `ja` and `en`. The voice is set per target language (`tts.voices.<lang>`): a caption, or a built-in reference clip the project synthesized itself (the default, so every line sounds the same), with a fixed seed; no cloning of real people. It runs on the first GPU in `placement.tts` with enough free VRAM (on the CPU only with `allow_cpu_fallback: true`). The credit `Irodori-TTS (Aratako, MIT)` is returned in `credits` and written into the YouTube description. See [services/tts](services/tts/README.md).
 
-### 7.9 Sound effects
+### 7.9 Sound effects and music
 
-- Selected from `sfx/<tag>/*.wav`, never generated.
-- The LLM outputs `[{ "time_sec", "tag" }]` (schema-validated; tags restricted to existing folders).
-- Enforced: `sfx.max`, minimum spacing, no collision with narration peaks, snapped to subtitle boundaries.
-- `sfx/LICENSES.csv` is required. Unlisted files aren't loaded.
+- Clips come from a library of categories (`surprise`, `funny`, ... for effects; `upbeat`, `calm`, ... for music): built-in ones in `sounds/`, plus the user's uploads. Never generated at run time. See [docs/sounds.md](docs/sounds.md).
+- The LLM outputs `[{ "time_sec", "category" }]` (schema-validated; only the categories the class enables, listed with their descriptions) and one music mood. A clip inside the category is chosen at random, seeded by the job, so a re-render is identical.
+- Enforced: `sfx.max`, minimum spacing, no collision with narration peaks, snapped to subtitle boundaries. Music is looped to the video, faded and ducked under the narration.
+- `sounds/LICENSES.csv` is required for built-in files. Unlisted files aren't loaded.
 
 ### 7.10 Render
 
