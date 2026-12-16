@@ -94,14 +94,16 @@ Local use: `uv pip install -p .venv -e '.[ocr]'`, then `python services/orchestr
 
 ## Cost
 
-Detector input at most 480 px (640 found the same subtitle lines, slower). Measured in the orchestrator image limited to
-2 CPUs: 8-18 s clips in 5-12 s, a 56 s clip in 44 s. The budget of 30 s for a 60 s clip is **not met** for long clips
-with much changing text; sampling at 5 fps, as before, took 24 s on that clip and missed short words.
+Detector input at most 480 px (640 found the same subtitle lines, slower); a changed part is looked at at the decoded
+size. Median of three runs in the orchestrator image limited to 2 CPUs: 8-18 s clips in 7-16 s, a 56 s clip in 38 s
+(sampling at 5 fps, as before, took 25 s and missed short words). The budget of 30 s for a 60 s clip is **not met** for
+long clips with much changing text.
 
 ## Limits
 
 - Text that moves with the camera is taken for part of the scene and stays; so is a single letter. A thing held quite
   still with text on it (a book cover) can still pass for a subtitle.
-- Small single words are often not seen by the detector at 480 px.
+- Small single words are not seen by the detector on the whole frame; they are found only where the pixel tests notice
+  something new or changed.
 - Picture effects (punch-ins, shakes) move the burned-in text a little; the zones are those of the unmoved frame.
 - A title shown for the whole clip keeps its translation on it for the whole clip.

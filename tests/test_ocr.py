@@ -12,7 +12,7 @@ from lss.ocr import stage
 from lss.ocr.change import Template, shift
 from lss.ocr.engine import Reading
 from lss.ocr.track import Line, best_text, blocks, group_lines, join_lines, kind_of, moves_with_picture, same_text
-from lss.subs.ass import Layout
+from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import match_speech, overlay_texts, plan, speech_matches, zones
 from lss.subs.cues import Unit
 
@@ -390,6 +390,12 @@ def test_short_texts_keep_their_zone_and_speech_wins_over_the_length(seconds, tr
     (heard,) = match_speech([entry], [Unit(1.0, 3.0, "hello there", "en")])
     assert heard["reason"] == "speech" and len(speech_matches([heard])) == 1
     assert overlay_texts([heard], "ja", 5.0) == []  # no overlay repeats the speech subtitle
+
+
+def test_an_overlay_is_drawn_from_the_first_frame_of_its_text():
+    cue = {"start": 17.467, "end": 19.6, "text": "テキスト", "boxes": [(17.467, 19.6, [0.2, 0.6, 0.8, 0.66])]}
+    drawn = [x for x in build_ass([cue], "ja", 20.0).splitlines() if x.startswith("Dialogue") and "Replacement" in x]
+    assert drawn and all(",0:00:17.46,0:00:19.60," in x for x in drawn)  # the frame at 17.4667 is covered
 
 
 # --- the real models on a synthetic video ------------------------------------------------------------------------

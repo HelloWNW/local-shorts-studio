@@ -208,7 +208,7 @@ def read_frames(
         s.frames += 1
 
     def backwards(s: _Shown) -> None:
-        floor = max((g.born + g.frames for g in gone if _touches(g.box, s.box)), default=0)
+        floor = max((g.born + g.frames for g in gone if g.readable and _touches(g.box, s.box)), default=0)
         for k, grey in reversed(history):
             if k >= s.born:
                 continue

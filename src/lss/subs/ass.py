@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -266,6 +267,9 @@ def _replacement(c: Mapping, lang: str, layout: Layout, font: Font, size: float)
             layouts.append(two[0].split("\n"))
     for a, b, (left, top, right, bottom) in c["boxes"]:
         start, end = max(a, c["start"]), min(b, c["end"])
+        # Times are of frames and ASS has centiseconds: rounded down, the box is there on the first frame of its text
+        # (17.467 as 17.47 would start a frame late) and gone on the first frame after it.
+        start, end = (math.floor(t * 100 + 1e-6) / 100 for t in (start, end))
         x1, x2 = max(0, round(left * WIDTH)), min(WIDTH, round(right * WIDTH))
         y1, y2 = max(layout.top, round(layout.y(top))), min(HEIGHT - layout.bottom, round(layout.y(bottom)))
         w, h = x2 - x1, y2 - y1
