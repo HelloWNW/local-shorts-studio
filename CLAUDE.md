@@ -35,6 +35,7 @@ docker compose up -d tts                   # Narration voice on lss-internal (:8
 docker compose up -d reframe               # Reframe service on lss-internal (:8092), see services/reframe/README.md
 docker compose up -d fetch                 # Fetch service (POST /fetch, GET /health on lss-internal:8090); no GPU
 docker compose exec orchestrator lss run <url> --class cats   # force a class instead of finding it (docs/classes.md)
+uv pip install -p .venv -e '.[ocr]'        # RapidOCR for the ocr stage (burned-in text); models: docs/ocr.md
 .venv/bin/lss highlight <job_dir>          # LLM stages on a job folder: highlight/segments.json
 .venv/bin/lss scene <job_dir>              # scene/scene.json (vision model, needs ffmpeg)
 .venv/bin/lss script <job_dir> --lang ja   # narration/script.json; LSS_LLM_TEXT_URL / LSS_LLM_VISION_URL override slot URLs
@@ -109,6 +110,8 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
   orchestrator/            store.py (SQLite queue), scheduler.py (lanes, what runs next), share.py (jobs on
                            one source share stages), leases.py (broker), runner.py (retries, cancel, resume), stages.py (the only
                            module that knows the other packages' APIs), fit.py (TTS fit loop), preview.py (POST /tts/preview), held.py (out_of_class jobs, rerun), propose.py (auto-proposed classes, sample.jpg), result.py, service.py, cli.py
+  ocr/                     text in the picture (docs/ocr.md): engine.py (RapidOCR, PP-OCR models, Korean fallback),
+                           stage.py (5 fps sampling, read cache -> ocr/ocr.json), track.py (lines -> timed blocks, kind)
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)

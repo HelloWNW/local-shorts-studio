@@ -32,7 +32,8 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "highlight": ("classify",),
     "reframe": ("highlight",),
     "scene": ("reframe",),
-    "subs": ("highlight", "scene"),  # issue #50: the translation reads the situation the vision model saw
+    "ocr": ("reframe",),  # text in the picture, on the CPU
+    "subs": ("highlight", "scene", "ocr"),  # the situation the vision model saw (#50); the burned-in text to translate
     "locate": ("scene",),  # only for placing the subtitles: the script does not wait for it
     "script": ("reframe", "scene", "subs"),
     "tts": ("script",),

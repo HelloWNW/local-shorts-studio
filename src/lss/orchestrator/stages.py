@@ -68,6 +68,7 @@ class Libraries:
     highlight_request: Callable[..., Any] | None = None
     scene: Callable[..., dict] | None = None
     locate: Callable[..., dict] | None = None
+    ocr: Callable[..., dict] | None = None
     script: Callable[..., dict] | None = None
     shorten: Callable[..., str] | None = None
     captions: Callable[..., list[dict]] | None = None
@@ -84,7 +85,8 @@ class Libraries:
         "highlight": ("lss.brain", "select_highlight"),
         "highlight_request": ("lss.brain", "HighlightRequest"),
         "scene": ("lss.brain", "describe_scene"),
-        "locate": ("lss.brain", "locate_burned_in"),
+        "locate": ("lss.brain", "locate_subjects"),
+        "ocr": ("lss.ocr", "run_ocr"),
         "script": ("lss.brain", "write_script"),
         "shorten": ("lss.brain", "shorten"),
         "captions": ("lss.brain", "narration_captions"),
@@ -181,10 +183,13 @@ class PipelineStages:
             t = read_json(ctx.dir / "asr" / "transcript.json")
             langs = {t.get("language"), *(r.get("language") for r in t.get("language_runs") or [])}
             silent = not t or t.get("speechless")
-            return ctx.request.captions.enabled and not silent and langs != {ctx.request.target_lang}
-        if name == "locate":
-            burned = read_json(ctx.dir / "scene" / "scene.json").get("burned_in_text") or {}
-            return bool(burned.get("present"))
+            if not ctx.request.captions.enabled:
+                return False
+            if not silent and langs != {ctx.request.target_lang}:
+                return True
+            from lss.subs.burned import needs_translation  # overlay text in another language: translated too
+
+            return needs_translation(read_json(ctx.dir / "ocr" / "ocr.json"), ctx.request.target_lang)
         if name == "fit":
             return any(map(too_long, read_json(ctx.dir / "narration" / "narration.json").get("lines") or []))
         return True
@@ -288,6 +293,16 @@ class PipelineStages:
 
     def _locate(self, ctx: JobContext) -> dict:
         return self.libs.use("locate")(ctx.dir, self.slots)
+
+    def _ocr(self, ctx: JobContext) -> dict:
+        """Text in the picture (CPU, in this process): ocr/ocr.json."""
+        try:
+            out = self.libs.use("ocr")(ctx.dir)
+        except Exception as e:  # noqa: BLE001  the video is still made, keeping clear of the vision model's rough text
+            (ctx.dir / "ocr" / "ocr.json").unlink(missing_ok=True)
+            return {"warnings": [f"text in the picture not read, so not translated and only roughly avoided: {e}"]}
+        found = [b for b in out.get("blocks") or [] if b.get("kind") != "scene"]
+        return {"blocks": len(found), "timings": out.get("timings") or {}}
 
     def _subs(self, ctx: JobContext) -> dict:
         captions, lang = ctx.request.captions, ctx.request.target_lang

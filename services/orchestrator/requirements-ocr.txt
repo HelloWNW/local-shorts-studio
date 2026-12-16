@@ -1,0 +1,27 @@
+# The ocr stage (lss.ocr, docs/ocr.md): RapidOCR on ONNX Runtime, CPU only. Every package pinned; the image installs
+# these before the lss package. Licences: rapidocr Apache-2.0, onnxruntime MIT, opencv-python-headless Apache-2.0,
+# numpy BSD-3-Clause, shapely BSD-3-Clause, pyclipper MIT, omegaconf BSD-3-Clause, pillow MIT-CMU, others MIT/BSD/Apache.
+rapidocr==3.10.1
+onnxruntime==1.23.2
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+shapely==2.2.0
+pyclipper==1.4.0
+omegaconf==2.4.0
+pillow==13.0.0
+pyyaml==6.0.5
+six==1.17.0
+tqdm==4.70.1
+colorlog==6.12.0
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
+coloredlogs==15.0.1
+humanfriendly==10.1
+flatbuffers==26.12.11
+packaging==26.4
+protobuf==7.37.0
+sympy==1.14.0
+mpmath==1.3.0

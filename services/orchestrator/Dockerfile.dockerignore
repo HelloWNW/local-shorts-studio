@@ -4,4 +4,6 @@
 !README.md
 !src/
 !sounds/
+!services/orchestrator/requirements-ocr.txt
+!services/orchestrator/fetch_ocr_models.py
 **/__pycache__

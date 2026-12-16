@@ -133,14 +133,12 @@ narrative" are not monetised. So effects underline the commentary; they never st
 
 ### Where our text goes
 
-- Our captions keep off the main subject. The scene stage's locate step asks the vision model, frame by frame, for
-  the subject's box as well as the burned-in text (`scene.json` `subjects`: `[{"t", "left", "top", "right", "bottom"}]`,
-  0-1 of the frame; on at most 6 frames when the video has no burned-in text). A text is placed where it covers none of
-  our other texts, then not the subject, then no burned-in text, closest to its usual place.
-- Burned-in subtitles are covered (owner, 2026-12-15): when the source has subtitles of its own whose place was located
-  exactly, and we show a translation, our dialogue goes over them on a solid band in the outline colour while they are
-  on screen. An estimated place (no exact box) or one taller than 20 % of the video is not covered. When every subtitle
-  is a repeat of the burned-in text, nothing is shown and nothing is covered.
+- Our captions keep off the main subject. The locate step asks the vision model, on up to 6 frames, for the subject's
+  box (`scene.json` `subjects`: `[{"t", "left", "top", "right", "bottom"}]`, 0-1 of the frame). A text is placed where
+  it covers none of our other texts, then not the subject, then no burned-in text, closest to its usual place.
+- Burned-in text is never hidden (owner, 2026-12-16): the ocr stage finds each subtitle and title with its exact box
+  and time ([ocr.md](ocr.md)), our texts keep clear of it while it is shown, and when the viewer cannot read it, its
+  translation is a dialogue caption for the same time. Speech the burned-in text already says is not subtitled again.
 - A reaction caption shown for 0.3 s or more together with a narration caption and a dialogue line is left out:
   three layers of text at once are too much.
 

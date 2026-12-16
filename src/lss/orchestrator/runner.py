@@ -47,7 +47,8 @@ STAGES: dict[str, StageSpec] = {
     "highlight": StageSpec(1200, 30, "Choosing the best part", gpu=True),
     "reframe": StageSpec(1800, 40, "Cutting and reframing to 9:16", gpu=True),
     "scene": StageSpec(900, 30, "Describing the scene", gpu=True),
-    "locate": StageSpec(900, 25, "Locating the text in the picture", gpu=True),
+    "ocr": StageSpec(900, 15, "Reading the text in the picture"),
+    "locate": StageSpec(900, 15, "Locating the subject", gpu=True),
     "subs": StageSpec(1200, 20, "Writing the subtitles", gpu=True),
     "script": StageSpec(1800, 90, "Writing the narration", gpu=True),
     "tts": StageSpec(1200, 30, "Recording the narration", gpu=True),
@@ -57,7 +58,7 @@ STAGES: dict[str, StageSpec] = {
 # The plan and the order stages are listed in; what really runs side by side follows scheduler.NEEDS and the lanes.
 # The chain ends at out/final.mp4. Delivery (YouTube upload) is added here later as one more stage after render.
 PLAN: tuple[tuple[str, ...], ...] = (
-    ("fetch",), ("asr",), ("classify",), ("highlight",), ("reframe",), ("scene", "subs"), ("locate",),
+    ("fetch",), ("asr",), ("classify",), ("highlight",), ("reframe",), ("scene", "ocr"), ("subs", "locate"),
     ("script",), ("tts",), ("fit",), ("render",),
 )  # fmt: skip
 
@@ -66,6 +67,8 @@ def plan_for(req: JobRequest) -> list[tuple[str, ...]]:
     # Captions and voice are switched off inside their stages: render needs cues.json, and the script also carries the
     # title and the on-screen comments.
     skip = set() if req.narration.scene_description else {"scene", "locate"}
+    if not req.captions.enabled:
+        skip.add("ocr")  # without captions there is no text to translate or to keep clear of
     groups = (tuple(s for s in g if s not in skip) for g in PLAN)
     return [g for g in groups if g]
 

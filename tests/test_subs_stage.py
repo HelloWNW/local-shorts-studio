@@ -9,7 +9,7 @@ import pytest
 from lss import cli
 from lss.subs import SubsError, make_subs, run_subs
 from lss.subs.ass import Box, Layout, ass_escape, ass_time, build_ass, choose_y, color_words, highlight
-from lss.subs.burned import burned_in_zones, same_text, split_repeated
+from lss.subs.burned import burned_in_zones, plan, same_text, split_repeated, zones
 
 CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
 
@@ -53,32 +53,32 @@ def test_burned_in_zones_from_estimates():
     assert [round(a) for _, _, (a, b) in zones] == [round(y * 1920 - 0.055 * 1920) for y in (0.27, 0.67)]
 
 
-def block(text, top, bottom, *seen_at):
-    return {"text": text, "y": (top + bottom) / 2, "top": top, "bottom": bottom, "seen_at": list(seen_at)}
+def block(text, top, bottom, start, end, kind="subtitle"):
+    """An ocr.json block (lss.ocr): the text, where it is and when, as OCR found it."""
+    box = [0.2, top, 0.8, bottom]
+    frames = [{"t": round(start + 0.1 + 0.2 * k, 3), "box": box} for k in range(round((end - start) / 0.2))]
+    return {"text": text, "start": start, "end": end, "kind": kind, "box": box, "lines": 1, "frames": frames,
+            "script": "Latn", "lang": None}  # fmt: skip
 
 
-TIMES = [1.5, 4.5, 7.5, 10.5, 13.5, 16.5]
-REEL = {  # a title all the time, a caption track, two short notes
-    **scene(
-        region="top",
-        blocks=[
-            block("POV: making friends", 0.25, 0.32, *TIMES),
-            block("hey guys, do you have room for one more?", 0.64, 0.70, 1.5),
-            block("*old man sound*", 0.48, 0.55, 4.5),
-            block("they'll be talking", 0.66, 0.71, 10.5),
-            block("*noises of pure adoration*", 0.33, 0.40, 16.5),
-        ],
-    ),
-    "frames": [{"t": t} for t in TIMES],
+REEL = {  # a title all the time, captions of the speech, two notes (as found in a reel with English captions)
+    "blocks": [
+        block("POV: making friends", 0.25, 0.32, 0.0, 17.5, kind="title"),
+        block("hey guys, do you have room for one more?", 0.64, 0.70, 0.1, 1.7),
+        block("*old man sound*", 0.48, 0.55, 3.3, 4.5),
+        block("so, where are you guys from?", 0.64, 0.68, 4.9, 5.7),
+        block("they'll be talking about this for ages", 0.66, 0.71, 9.9, 11.3),
+        block("*noises of pure adoration*", 0.33, 0.40, 14.7, 17.5),
+        block("SALE", 0.05, 0.08, 0.0, 17.5, kind="scene"),
+    ]
 }
 
 
-def test_zones_have_the_time_a_block_can_be_on_screen():
-    inf = float("inf")
-    zones = burned_in_zones(REEL, Layout())
-    assert [(a, b) for a, b, _ in zones] == [(0, inf), (13.5, inf), (1.5, 7.5), (0, 13.5)]  # two captions, one track
-    top, bottom = zones[3][2]
-    assert top < 0.64 * 1920 and bottom > 0.71 * 1920
+def test_zones_have_the_time_a_block_is_on_screen():
+    found = zones(plan(REEL, "en"), None, Layout())
+    assert [(a, b) for a, b, _ in found] == [(0.0, 17.5), (0.1, 1.7), (3.3, 4.5), (4.9, 5.7), (9.9, 11.3), (14.7, 17.5)]
+    top, bottom = found[1][2]
+    assert top < 0.64 * 1920 and bottom > 0.70 * 1920
 
 
 def covered(y, height, at, zones):
@@ -92,13 +92,13 @@ def covered(y, height, at, zones):
 def test_texts_stay_clear_of_located_blocks_and_in_one_place(lang, text, height, voice):
     cues = [{"start": t, "end": t + 1, "text": text, "speaker": "A"} for t in (0.2, 4.8, 9.8)]
     captions = [{"start": t, "end": t + 1, "text": "voice", "kind": "narration"} for t in (0.2, 3, 4.5, 9, 14)]
-    zones = burned_in_zones(REEL, BANDS)
-    ass = build_ass(cues, lang, 17, layout=BANDS, zones=zones, captions=captions)
+    zones_ = zones(plan(REEL, lang), None, BANDS)  # nothing translated: all of it stays
+    ass = build_ass(cues, lang, 17, layout=BANDS, zones=zones_, captions=captions)
     dialogue, narration = events(ass, "Dialogue"), events(ass, "Narration")
     for c, (y, _) in zip(cues, dialogue, strict=True):
-        assert not covered(y, height, c["start"] + 0.5, zones)
+        assert not covered(y, height, c["start"] + 0.5, zones_)
     for c, (y, _) in zip(captions, narration, strict=True):
-        assert not covered(y, voice, c["start"] + 0.5, zones)
+        assert not covered(y, voice, c["start"] + 0.5, zones_)
     assert len({y for y, _ in dialogue}) == 1
     assert len({y for y, _ in narration}) == 1
 
@@ -136,16 +136,18 @@ def test_repeated_subtitles_are_not_shown():
     room = cue(0, 1.7, "Hey guys, do you have room for one more?")
     where = cue(4.8, 5.8, "So where are you guys from?")
     ages = cue(9.8, 11.2, "They'll be talking about this for ages.")
-    # Every subtitle that was on screen in a sampled frame is in the picture: the video captions its own speech.
-    assert split_repeated([room, where, ages], REEL) == ([], [room, where, ages])
-    # One that is not: only the real repeats go.
     other = cue(13, 14, "Something the captions leave out")
-    assert split_repeated([room, where, ages, other], REEL) == ([where, other], [room, ages])
-    # Same words at another time are not in the picture then; a translation never matches.
-    assert split_repeated([cue(6, 7, room["text"])], REEL)[1] == []
-    translated = [cue(0, 1.7, "ねぇ、あと一人入れる？"), cue(9.8, 11.2, "これ、ずっと話題になるね")]
-    assert split_repeated(translated, REEL) == (translated, [])
+    entries = plan(REEL, "en")
+    assert split_repeated([room, where, ages, other], entries) == ([other], [room, where, ages])
+    # Same words at another time are not in the picture then.
+    assert split_repeated([cue(7, 8, room["text"])], entries)[1] == []
+    # A translation does not match the English text, but its source does; and so does our caption of it.
+    ja = [{**cue(0, 1.7, "ねぇ、あと一人入れる？"), "source_text": room["text"]}, cue(9.8, 11.2, "ずっと話題になるね")]
+    assert split_repeated(ja, entries) == ([ja[1]], [ja[0]])
+    captioned = [{**e, "text": "ずっと話題になるね"} if e["source_text"].startswith("they") else e for e in entries]
+    assert split_repeated(ja, captioned) == ([], ja)
     assert split_repeated([room], None) == ([room], [])
+    assert split_repeated([room], []) == ([room], [])
 
 
 @pytest.mark.parametrize("region", [None, "top", "middle", "bottom"])
@@ -226,7 +228,7 @@ def test_ass_details():
 def job(tmp_path, transcript, **files):
     for name, data in {"asr/transcript": transcript, **files}.items():
         p = tmp_path / f"{name}.json"
-        p.parent.mkdir(exist_ok=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(data), encoding="utf-8")
     return tmp_path
 
@@ -279,6 +281,37 @@ def test_only_foreign_sentences_are_translated(tmp_path):
         {"start": 0, "end": 2, "text": "", "words": [0, 2]}]}), "ja", translator=fake)  # fmt: skip
     assert fake.seen == ["hi"]
     assert [c["text"] for c in res["cues"]] == ["やあ、猫さん", "はい"]
+
+
+def test_burned_in_text_is_translated_and_said_once(tmp_path):
+    speech = {"language": "en", "duration_sec": 17.5, "cues": [
+        {"start": 0.2, "end": 1.6, "text": "Hey guys, do you have room for one more?"},
+        {"start": 7.0, "end": 8.0, "text": "Something only said"}]}  # fmt: skip
+    d = job(tmp_path, speech, **{"ocr/ocr": REEL})
+    fake = Fake()
+    res = run_subs(d, "ja", translator=fake)
+    # The spoken line the captions show is not subtitled twice. Speech and text in the picture are translated in one
+    # call, in time order, so each line has its neighbours.
+    assert [c["source_text"] for c in res["cues"]] == ["Something only said"]
+    assert res["repeated"] == [{"start": 0.2, "end": 1.6, "text": "Hey guys, do you have room for one more?"}]
+    on_screen = [b for b in REEL["blocks"] if b["kind"] != "scene"]
+    assert sorted(fake.seen) == sorted([b["text"] for b in on_screen] + ["Something only said"])
+    assert fake.seen.index("Something only said") == sum(b["start"] < 7.0 for b in on_screen)
+    burned = res["burned_in"]
+    assert [e["action"] for e in burned] == ["translate"] * 6 and burned[1]["text"] == "やあ、猫さん"
+    assert burned[1]["source_lang"] == "en" and burned[1]["frames"][0] == {"t": 0.2, "box": [0.2, 0.64, 0.8, 0.7]}
+    ass = (d / "subs/subs.ass").read_text(encoding="utf-8")
+    # Six captions of the text in the picture, no blur; the subtitle says what they say (the fake translates
+    # everything alike), so it is not shown.
+    assert ass.count("やあ、猫さん") == 6 and "blur" not in ass
+
+
+def test_burned_in_text_the_viewer_reads_needs_no_translator(tmp_path, monkeypatch):
+    monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
+    d = job(tmp_path, {**SPEECH, "language": "en"}, **{"ocr/ocr": REEL})
+    res = run_subs(d, "en")
+    assert res["backend"] == "none" and {e["action"] for e in res["burned_in"]} == {"keep"}
+    assert run_subs(job(tmp_path / "old", SPEECH), "en")["burned_in"] is None  # a job without the ocr stage
 
 
 def test_speechless_writes_empty_files(tmp_path):

@@ -23,6 +23,7 @@ FOLDER = {
     "reframe": "reframe",
     "scene": "scene",
     "locate": "scene/scene.json",
+    "ocr": "ocr",
 }  # what can be shared, and where a job has it
 MAX_AGE_SEC = 6 * 3600.0  # comments and view counts of the source change
 TRACKING = ("utm_", "igsh", "igshid", "fbclid", "si")

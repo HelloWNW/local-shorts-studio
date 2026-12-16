@@ -244,7 +244,6 @@ def build_ass(
     keyword_fx: str = "colour",
     title_fx: str = "static",
     subjects: Sequence[TimedZone] = (),
-    covers: Sequence[TimedZone] = (),
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
@@ -255,8 +254,7 @@ def build_ass(
     Effects (lss.subs.animate): `text_fx` none|pop|bounce|karaoke|slide = how captions come in (emphasis always
     pops), `keyword_fx` colour|colour_scale, `title_fx` static|slide|pop. A reaction caption that would make a third
     layer of text next to a narration caption and a dialogue line is left out.
-    `subjects` = where the main subject is (captions keep off it). `covers` = burned-in text the render hides under a
-    blurred box (lss.subs.burned.cover_boxes): the dialogue sits on it, the other texts keep clear of it."""
+    `subjects` = where the main subject is (captions keep off it)."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -304,22 +302,18 @@ def build_ass(
         c["box"] = Box(c["start"], c["end"], (c["text"].count("\n") + 1 + bool(c["label"])) * size + 24)
     placed: list[TimedZone] = []
     home: dict[str, int] = {}
-    bands = [(max(0.0, a), min(duration, b), z) for a, b, z in covers if min(duration, b) > max(0.0, a)]
-    if bands and any(c["kind"] == "dialogue" for c in texts):  # the dialogue sits on the box it shares most time with
-        longest = max(bands, key=lambda z: sum(_shared(z, c) for c in texts if c["kind"] == "dialogue"))
-        home["dialogue"] = round(sum(longest[2]) / 2)
     narrated = 0
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]
         if c["kind"] not in home:
             want = POSITION_Y.get(position, kind.y) if c["kind"] == "dialogue" else kind.y
             same = [x["box"] for x in texts if x["kind"] == c["kind"]]
-            home[c["kind"]] = choose_y(want, same, *_around(c["kind"], zones, placed, bands), layout, subjects)
+            home[c["kind"]] = choose_y(want, same, zones, placed, layout, subjects)
         lines = c["text"].split("\n")
         grow = keywords if scale_kw and c["kind"] == "narration" else ()
         size, size_tag = fit(lines, kind.style, grow)
         label = c["label"]
-        y = choose_y(home[c["kind"]], [box], *_around(c["kind"], zones, placed, bands), layout, subjects)
+        y = choose_y(home[c["kind"]], [box], zones, placed, layout, subjects)
         placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
         if not animated:
             tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
@@ -381,19 +375,3 @@ def _third_layer(c: Mapping, texts: Sequence[Mapping], min_sec: float = 0.3) -> 
         )
 
     return over("narration") and over("dialogue")
-
-
-def _shared(zone: TimedZone, c: Mapping) -> float:
-    return max(0.0, min(zone[1], c["end"]) - max(zone[0], c["start"]))
-
-
-def _around(
-    kind: str, zones: Sequence[TimedZone], placed: Sequence[TimedZone], bands: Sequence[TimedZone]
-) -> tuple[Sequence[TimedZone], Sequence[TimedZone]]:
-    """(burned-in text to avoid, places taken) for one kind of text: with covers (`bands`), the dialogue need not avoid
-    the text they hide, and the other texts avoid them like our own texts."""
-    if not bands:
-        return zones, placed
-    if kind == "dialogue":
-        return [z for z in zones if not any(_overlap(z[2], b[2]) > 0 for b in bands)], placed
-    return zones, [*placed, *bands]
