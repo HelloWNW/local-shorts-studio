@@ -52,7 +52,7 @@ def decode(path: Path, *, run: Run = _run) -> dict:
             "-i",
             str(path),
             "-filter_complex",
-            "[0:a:0]ebur128=framelog=quiet[a]",
+            "[0:a:0]ebur128=framelog=verbose[a]",
             "-map",
             "0:v:0",
             "-map",

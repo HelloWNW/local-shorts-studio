@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from lss.classes import ClassStore
+from lss.qa.stage import run_qa
 from lss.render import RenderError, encoder, run_render, stretch
 from lss.render import ffmpeg as ff
 from lss.render.audio import Effect, Music, Voice, duck_expression, fit_tempo, pick_sfx, schedule_voice
@@ -357,6 +358,24 @@ def test_real_render(tmp_path, monkeypatch):
     assert (d / "out/thumb.jpg").stat().st_size > 0
     assert json.loads((d / "out/render.json").read_text(encoding="utf-8")) == res
     assert sorted(p.name for p in (d / "out").iterdir()) == ["final.mp4", "render.json", "thumb.jpg"]
+
+
+@needs_ffmpeg
+def test_a_real_render_passes_the_quality_check(tmp_path, monkeypatch):
+    """What the render writes and what lss.qa reads must agree: a healthy video has no fault."""
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    d = make_job(tmp_path)
+    tone(d / "narration/line_0.wav", 1.5)
+    captions = [{"start": 0.0, "end": 1.5, "text": "What a test", "kind": "narration", "line": 0}]
+    lines = [{"start": 0.0, "end": 1.5, "text": "What a test"}]
+    (d / "narration/script.json").write_text(json.dumps({"lang": "en", "lines": lines, "captions": captions}))
+    (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 0, 1.5)]}))
+    res = run_render(d)
+    assert {"narration", "dialogue"} <= {x["kind"] for x in res["shown"]}
+    report = run_qa(d)
+    assert [f for f in report["findings"] if f["severity"] == "fail"] == []
+    assert report["result"] in ("passed", "warnings")
 
 
 @needs_ffmpeg

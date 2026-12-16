@@ -3,10 +3,13 @@
 import json
 import shutil
 import subprocess
+import threading
+import time
 from functools import partial
 
 import pytest
 
+from lss.orchestrator import runner as rn
 from lss.orchestrator import store as st
 from lss.orchestrator.runner import write_json
 from lss.orchestrator.scheduler import downstream
@@ -333,3 +336,30 @@ def test_a_reviewed_video_lists_its_quality_check(tmp_path):
         run_job(runner)
         _, page = Orchestrator(runner.store, runner).route("GET", "/reviews", None)
     assert page["classes"][0]["videos"][0]["qa"]["result"] == "warnings"
+
+
+def test_nothing_starts_until_the_check_has_reported_its_rewind(tmp_path, monkeypatch):
+    """The stages are back in the queue before the scheduler hears that `qa` ended: it must not start them then."""
+    log = rn.log
+
+    def slow_log(event, **fields):
+        if event == "rewind":
+            time.sleep(0.3)  # time enough for several rounds of the scheduler
+        log(event, **fields)
+
+    monkeypatch.setattr(rn, "log", slow_log)
+    with FakeServices(tmp_path) as services:
+        runner, libs = pipeline(tmp_path, services, bad_runs=1)
+        write = libs.script
+
+        def slow_script(*args, **kwargs):
+            if libs.scripts:
+                time.sleep(0.6)  # the second run is still going when `qa` reports
+            return write(*args, **kwargs)
+
+        libs.script = slow_script
+        done: list[dict] = []
+        worker = threading.Thread(target=lambda: done.append(run_job(runner)), daemon=True)
+        worker.start()
+        worker.join(20)
+    assert done and done[0]["status"] == st.SUCCEEDED and libs.scripts == 2

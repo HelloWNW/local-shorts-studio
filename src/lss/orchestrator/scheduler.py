@@ -142,6 +142,8 @@ class Scheduler:
         for job in self.jobs.values():
             if job.error or self.store.require(job.ctx.job_id)["cancel_requested"]:
                 continue
+            if "qa" in job.running:  # it may be sending stages back: they start once `_stopped` has forgotten them
+                continue
             done = self._done(job)
             for stage in job.stages:
                 if stage in done or stage in job.running:
