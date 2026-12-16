@@ -19,7 +19,7 @@ uv venv .venv --python 3.12 && uv pip install -p .venv -e '.[dev]'   # Python pa
 docker compose up -d                       # Start one llama.cpp slot (llm-a, llm-b, ...) per GPU; models in ./models
 .venv/bin/lss slots check                  # JSON + image smoke test against running slots (needs compose/host-ports*.yaml)
 # Text slot on PolyStrata (3 GPUs): add compose/polystrata-text.yaml to COMPOSE_FILE, see docs/polystrata-text.md
-uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr`
+uv pip install -p .venv -e '.[dev,asr]'    # Optional: faster-whisper for `lss asr` (add `voices` for speaker ids)
 .venv/bin/lss asr clip.mp4 --device cpu --model base   # Writes clip.srt + clip.asr.json
 lss gpu status                             # GPU leases (LSS_GPU_BROKER_URL); lss gpu run -- <cmd>, docs/gpu-broker.md
 docker compose up -d asr                   # ASR service on lss-internal (:8091); models in ./models/hf, see services/asr/README.md
@@ -93,7 +93,8 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
   asr/                     faster-whisper ASR: devices.py (placement.asr -> candidates, UUID pinning),
                            core.py (speech ratio, speechless, language windows), srt.py, engine.py
                            (VAD -> language runs -> transcript), worker.py (child process), runner.py (fallback),
-                           segment.py (sentences + cues), subs.py (VTT, SRT/VTT parsing), platform.py (uploaded
+                           voices.py (who is talking: S1, S2, ... per word; speechbrain | pyannote, CPU),
+                          segment.py (sentences + cues), subs.py (VTT, SRT/VTT parsing), platform.py (uploaded
                            subtitle checks), service.py (HTTP API: POST /transcribe, GET /health)
   fetch/                   fetcher.py (yt-dlp probe, preflight + disk guard, capped download), errors.py,
                            bundle.py (ingest bundle: video, subtitles, meta.json, comments.json),

@@ -39,7 +39,8 @@ def words():
     for start, end, _, text in REEL:
         parts = text.split()
         step = (end - start) / len(parts)
-        out += [{"start": start + k * step, "end": start + (k + 1) * step, "word": " " + w} for k, w in enumerate(parts)]
+        for k, w in enumerate(parts):
+            out.append({"start": start + k * step, "end": start + (k + 1) * step, "word": " " + w})
     return out
 
 
@@ -160,8 +161,14 @@ def test_reel_19_has_one_label_per_voice(tmp_path):
     said = [sentence(s, e, t) | {"voice": "S1" if v == "A" else "S2"} for s, e, v, t in REEL]
     job = make_job(tmp_path, transcript(said, duration=9.0), scene__scene={**SCENE, "voices": seen})
     plan = {**PLAN, "content_type": "talking", "characters": ["女性", "男性"]}
-    loc = localized("男の人の身長って大事？", "身長、絶対！", "体重計に乗って", "逃げないで乗ってよ", "なんで逃げるの？",
-                    "ダブルスタンダードだね")  # fmt: skip
+    loc = localized(
+        "男の人の身長って大事？",
+        "身長、絶対！",
+        "体重計に乗って",
+        "逃げないで乗ってよ",
+        "なんで逃げるの？",
+        "ダブルスタンダードだね",
+    )
     labels = {
         "lines": [{"id": i, "key": True} for i in range(1, 7)],
         "voices": [{"voice": "S1", "label": "男性"}, {"voice": "S2", "label": "女性"}],
@@ -248,3 +255,11 @@ def test_speaker_subtitles_stand_at_three_quarters_and_grow_upwards(layout):
         assert y - height / 2 >= centre_zone(layout)[1] - 4  # sizes are rounded
     assert len(bottoms) == 2 and all(0.75 * 1920 <= b <= 0.78 * 1920 for b in bottoms)
     assert max(bottoms) <= SPEECH_BOTTOM + 4 and not centred_texts(ass, layout)
+    # At least one subtitle line is clear below, down to the bottom of the video area.
+    assert 1920 - layout.bottom - max(bottoms) >= 82
+    # Burned-in text in its place: it may go lower, but never into that line.
+    zones = [(0.0, 4.0, (1310.0, 1500.0))]  # room left under it
+    moved = build_ass(cues, "ja", 4, layout=layout, zones=zones)
+    for row in moved.splitlines():
+        if ",Dialogue,," in row:
+            assert int(row.split("\\pos(540,")[1].split(")")[0]) <= 1920 - layout.bottom - 82

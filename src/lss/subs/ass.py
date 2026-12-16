@@ -366,6 +366,8 @@ def build_ass(
     texts = [c for c in texts if not _third_layer(c, texts)]
     order = list(KINDS)
     colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
+    # At least one subtitle line stays clear below a speaker subtitle, down to the bottom of the video area.
+    speech_floor = HEIGHT - layout.bottom - sizes["Dialogue"]
     for c in texts:
         c["label"] = "" if c.get("continued") else clean_text(str(c.get("speaker") or ""))[:20]
         style_name = KINDS[c["kind"]].style
@@ -377,7 +379,7 @@ def build_ass(
         # The old position hint must never swap speakers and commentary. If the preferred area is
         # occupied, use the rest of the same edge before accepting an overlap with source text.
         top, bottom = edge_zones(layout)
-        speech = (bottom[0], min(bottom[1], SPEECH_BOTTOM))
+        speech = (bottom[0], min(bottom[1], SPEECH_BOTTOM, speech_floor))
         edge = {"dialogue": speech, "narration": top}.get(c["kind"])  # None: our other captions take either
         if c.get("source_y") is not None:  # old translations without a tracked rectangle
             edge = top if layout.y(float(c["source_y"])) < sum(centre_zone(layout)) / 2 else speech
@@ -395,8 +397,17 @@ def build_ass(
         y = choose_y(want, boxes, zones, placed, layout, subjects, edge=edge)
         if edge is None or not any(b.overlap(y, zones) for b in boxes):
             return y
-        outer = (edge[0], HEIGHT - 12) if edge[0] > HEIGHT / 2 else (max(layout.top + 10, 12), edge[1])
-        return choose_y(want, boxes, zones, [*placed, *taken_credit], layout, subjects, edge=outer)
+        if edge[0] < HEIGHT / 2:
+            lows = [(max(layout.top + 10, 12), edge[1])]
+        else:
+            # Speech keeps one line clear under it; only if even then it would sit on other text, the margin.
+            floors = [speech_floor] if edge[1] <= SPEECH_BOTTOM else []
+            lows = [(edge[0], low) for low in [*floors, HEIGHT - 12]]
+        for outer in lows:
+            y = choose_y(want, boxes, zones, [*placed, *taken_credit], layout, subjects, edge=outer)
+            if not any(b.overlap(y, zones) for b in boxes):
+                break
+        return y
 
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]

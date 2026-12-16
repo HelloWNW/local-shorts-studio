@@ -161,7 +161,7 @@ def summary(words: Sequence[dict], ids: Sequence[str | None]) -> list[dict]:
     for w, v in zip(words, ids, strict=True):
         if v:
             total[v] = total.get(v, 0.0) + w["end"] - w["start"]
-    return [{"id": v, "seconds": round(total[v], 2)} for v in sorted(total, key=lambda x: int(x[1:]))]
+    return [{"id": v, "seconds": round(float(total[v]), 2)} for v in sorted(total, key=lambda x: int(x[1:]))]
 
 
 # ---------- the models ----------
@@ -211,9 +211,16 @@ def load_pyannote() -> Diarizer:
     os.environ["PYANNOTE_METRICS_ENABLED"] = "0"  # no usage reporting
     import torch
     from pyannote.audio import Pipeline
+    from pyannote.audio.pipelines import speaker_diarization
 
-    with tempfile.TemporaryDirectory(prefix="lss-pyannote-") as tmp:
-        pipeline = Pipeline.from_pretrained(_pyannote_config(tmp))
+    # pyannote 4 fetches the community-1 pipeline's PLDA for every diarization pipeline, a third gated repository.
+    # 3.1 clusters without it (AgglomerativeClustering), so it is not loaded.
+    fetch_plda, speaker_diarization.get_plda = speaker_diarization.get_plda, lambda *args, **kwargs: None
+    try:
+        with tempfile.TemporaryDirectory(prefix="lss-pyannote-") as tmp:
+            pipeline = Pipeline.from_pretrained(_pyannote_config(tmp))
+    finally:
+        speaker_diarization.get_plda = fetch_plda
 
     def turns(samples: Any) -> list[tuple[float, float, str]]:
         out = pipeline({"waveform": torch.from_numpy(samples.copy())[None], "sample_rate": SAMPLE_RATE})

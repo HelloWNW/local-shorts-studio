@@ -3,8 +3,9 @@
 Three text-model calls, four if somebody speaks. The first reads everything, the most liked viewer comments first,
 explains the joke (citing the comments that support it) and picks the angle, and says whether speech or the event
 carries the video. From that the code decides how much voice-over there is and where it fits. The next call localizes
-what is said, marks the lines that matter and gives each voice (lss.asr.voices) one label; then one line per free slot, the captions, sound effects, titles and
-description are written. A last short call checks claims about the real world and rewrites or drops the wrong ones.
+what is said, marks the lines that matter and gives each voice (lss.asr.voices) one label; then one line per free
+slot, the captions, sound effects, titles and description are written. A last short call checks claims about the
+real world and rewrites or drops the wrong ones.
 
 The code then enforces what a weak model forgets: the hook's length, one caption layer at a time
 (`lss.brain.layers`), and no stretch longer than ~3 s without our voice or a caption.

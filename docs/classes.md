@@ -189,8 +189,8 @@ Proposed classes get such a premise from the model. Don't put a premise into the
 - **Our commentary** (narration captions, headline) is in the top zone; **what speakers say** is in the bottom zone. A job's `captions.position` does not swap them.
 - **Burned-in text that is not speech** (signs, labels, on-screen jokes) is translated on top of the original: an opaque box at the OCR box, the text fitted into it, following the box. No blur.
 - **Burned-in subtitles of the speech** (same words at the same time in the source language, small OCR errors allowed) get no overlay and no second translation: only the speaker subtitle. `render.json` `matched_blocks` lists them.
-- A speaker subtitle stands on its bottom line at about 77 % of the frame height, above the Shorts title and buttons, in every layout; more lines grow upwards, and a block too tall for the space under the centre zone gets a smaller font. A burned-in translation stays on its own box.
-- A speaker subtitle whose place is full of source text moves further down, into the margin the Shorts buttons cover, rather than to the top.
+- A speaker subtitle stands on its bottom line at about 77 % of the frame height, above the Shorts title and buttons, in every layout, and always leaves at least one subtitle line (at its real font size) clear down to the bottom of the video area; more lines grow upwards, and a block too tall for the space under the centre zone gets a smaller font. A burned-in translation stays on its own box.
+- A speaker subtitle whose place is full of source text moves further down (still leaving that line clear) rather than to the top. Only when it would sit on that text even there does it use the margin below.
 
 ## Who is talking
 
