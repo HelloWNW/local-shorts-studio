@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from pydantic import ValidationError
 
 from lss.classes import ClassStore
-from lss.classes.model import ColourLimits, Effects, FontName, Frame, Music, PunchIn, Sound, SubtitleLook
+from lss.classes.model import ColourLimits, Effects, FontName, Frame, Music, PunchIn, Sound, SubtitleLook, Voiceover
 from lss.config import TtsVoice
 from lss.orchestrator.errors import BAD_INPUT, INTERNAL
 from lss.orchestrator.http import FileReply, RawBody, error
@@ -61,6 +61,7 @@ def render_options() -> dict:
     """Everything the class editor offers, so it never hard-codes a choice."""
     return {
         "fonts": _choices(FontName),
+        "voiceover": _choices(Voiceover),
         "voice_references": _choices(TtsVoice.model_fields["reference"].annotation),
         "effects": {
             **{k: _choices(Effects.model_fields[k].annotation) for k in ("cut", "text", "keywords", "title")},

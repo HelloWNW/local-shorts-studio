@@ -75,6 +75,7 @@ def builtin_cats(voices: Mapping[str, TtsVoice] | None = None) -> VideoClass:
                 ],
             },
             "edit": {
+                "voiceover": "full",
                 "voice": {lang: v.model_dump() for lang, v in voices.items() if lang in ("ja", "en")},
                 "subtitles": {"font": "Noto Sans CJK JP", "size_scale": 1.0},
                 "sound": {

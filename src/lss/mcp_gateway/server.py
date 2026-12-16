@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from lss.classes.model import Voiceover
 from lss.mcp_gateway.media import MediaLinks
 from lss.orchestrator.errors import StageError
 from lss.orchestrator.http import call_json
@@ -24,7 +25,8 @@ CLASS_ID = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 NO_UPLOAD = "YouTube upload is a mock: an approved video goes to the owner's library and nothing is published."
 NO_LINKS = "Video links are off (MCP_MEDIA_KEY is not set)."
 EDIT_HELP = (
-    "optional edit setup; what is missing comes from the class 'cats'. Parts: voice {ja, en}; subtitles {font, "
+    "optional edit setup; what is missing comes from the class 'cats'. Parts: voiceover (full or once), "
+    "voice {ja, en}; subtitles {font, "
     "primary, outline, accent, size_scale}; sound {sfx: {category: 'all' or [clip ids]}, sfx_max, sfx_volume, "
     "duck_db}; music {bgm: {category: 'all' or [clip ids]}, volume, duck_db, fade_sec}; frame {layout: bands "
     "(title above the video) or full_bleed (no title), background, corner_radius_pct}; effects {cut, punch_in "
@@ -109,10 +111,12 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
         focus: Annotated[str | None, Field(description="free-text hint, e.g. 'punchline'")] = None,
         captions: Captions | None = None,
         narration: Narration | None = None,
+        voiceover: Voiceover | None = None,
         sfx: Sfx | None = None,
         priority: Literal["fast", "batch"] = "fast",
     ) -> dict[str, Any]:
-        """Queue a video. Returns job_id and status 'queued', or status 'busy' with retry_after_sec."""
+        """Queue a video. Voiceover overrides the class (once for one hook or payoff, full for normal editing).
+        Returns job_id and status 'queued', or status 'busy' with retry_after_sec."""
         if rights_confirmed is not True:
             raise ToolError("rights_confirmed must be true: ask the user whether they have the right to use this video")
         body: dict = {
@@ -126,6 +130,8 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
         }
         optional = {"clip_duration_sec": clip_duration_sec, "captions": captions, "narration": narration, "sfx": sfx}
         body |= {k: v.model_dump(exclude_unset=True) for k, v in optional.items() if v is not None}
+        if voiceover is not None:
+            body["voiceover"] = voiceover
         if focus is not None:
             body["focus"] = focus
         return ask("POST", "/jobs", body)
@@ -272,10 +278,15 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
 
     @mcp.tool(annotations=change)
     def rerun_job(
-        job_id: str, class_id: Annotated[str | None, Field(description="force this class; else it is decided")] = None
+        job_id: str,
+        class_id: Annotated[str | None, Field(description="force this class; else it is decided")] = None,
+        voiceover: Voiceover | None = None,
     ) -> dict[str, Any]:
-        """Edit a held, rejected or failed job again. The new video replaces the old one and waits for review."""
+        """Edit a held, rejected or failed job again. Voiceover can switch between full and once.
+        The new video replaces the old one and waits for review."""
         body = {} if class_id is None else {"class_id": _class(class_id)}
+        if voiceover is not None:
+            body["voiceover"] = voiceover
         return ask("POST", f"/jobs/{_checked(job_id)}/rerun", body)
 
     @mcp.tool(annotations=read_only)

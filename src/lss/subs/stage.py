@@ -11,7 +11,7 @@ from lss.asr.srt import to_srt
 from lss.classes.model import job_edit
 from lss.config import Config
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import on_screen, plan, split_repeated, translated, zones
+from lss.subs.burned import match_speech, on_screen, plan, speech_matches, translated, zones
 from lss.subs.burned import units as overlay_units
 from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for
@@ -107,17 +107,6 @@ def translate_lines(
     return out
 
 
-def _drop_shown(units: list[Unit], burned: list[dict]) -> tuple[list[Unit], list[dict]]:
-    """(units to subtitle, those the overlay text already says at that time)."""
-    keep, dropped = [], []
-    for u in units:
-        if burned and split_repeated([{"start": u.start, "end": u.end, "text": u.text}], burned)[1]:
-            dropped.append({"start": round(u.start, 3), "end": round(u.end, 3), "text": u.text})
-        else:
-            keep.append(u)
-    return keep, dropped
-
-
 def run_subs(
     job_dir: str | Path,
     lang: str,
@@ -142,9 +131,7 @@ def run_subs(
     start, end = clip_range(job_dir, transcript)
     units = units_in_clip(transcript, start, end)
     ocr = read_json(job_dir / "ocr" / "ocr.json")
-    burned = plan(ocr, lang, transcript.get("language")) if ocr is not None else None
-    # Speech the video already shows as text is shown once: as that text, or as our caption of it.
-    units, repeated = _drop_shown(units, burned or [])
+    burned = match_speech(plan(ocr, lang, transcript.get("language")), units) if ocr is not None else None
     foreign = [i for i, u in enumerate(units) if u.lang != lang]
     to_translate = [e for e in burned or [] if e["action"] == "translate"]
     texts, backend = [u.text for u in units], "none"
@@ -163,12 +150,11 @@ def run_subs(
     cues = build_cues(units, texts, rules, end - start)
     layout = Layout()
     scene = read_json(job_dir / "scene" / "scene.json")
-    shown, _ = split_repeated(cues, burned)
     try:
         look = job_edit(job_dir).subtitles
     except ValueError as e:
         raise SubsError(f"unusable class of the job: {e}") from e
-    shown = sorted([*shown, *on_screen(burned, lang, end - start)], key=lambda c: c["start"])
+    shown = sorted([*cues, *on_screen(burned, lang, end - start)], key=lambda c: c["start"])
     ass = build_ass(
         shown,
         lang,
@@ -184,7 +170,7 @@ def run_subs(
         "source_lang": transcript.get("language"),
         "cues": cues,
         "burned_in": burned,  # overlay text in the picture (ocr stage); None: no ocr.json
-        "repeated": repeated,  # speech left out because the picture shows it as text
+        "matched_blocks": speech_matches(burned),
         "backend": backend,
         # The localization check (lss.subs.translate): what it changed, so a reader can see literal translations go.
         "checked": getattr(translator, "checked", []) if foreign or to_translate else [],

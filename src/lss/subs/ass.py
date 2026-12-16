@@ -5,12 +5,12 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from lss.classes.model import SubtitleLook
 from lss.subs import animate
-from lss.subs.lines import clean_text
+from lss.subs.lines import clean_text, rules_for, split_text
 
 WIDTH, HEIGHT = 1080, 1920
 STYLES = ("standard", "emphasis")
@@ -63,13 +63,13 @@ class Kind:
 
 KINDS = {  # in placement order: an earlier kind keeps its place, a later one moves
     "dialogue": Kind("Dialogue", 1430),
-    "narration": Kind("Narration", 1430),
+    "narration": Kind("Narration", 400),
     "inner_voice": Kind("InnerVoice", 480),
     "emphasis": Kind("Emphasis", 480),
     "reaction": Kind("Reaction", 480),
 }
+REPLACE_PAD = 8  # px around the OCR box of a translation drawn over the original
 EMPHASIS_TILT = 0.105  # sin 6 degrees: how much a tilted line of the Emphasis style adds to its height, per px wide
-POSITION_Y = {"top": 400, "bottom": 1430}
 POP = r"\fscx40\fscy40\t(0,120,\fscx112\fscy112)\t(120,200,\fscx100\fscy100)"
 SPEAKER_COLOURS = ("&HB478FF&", "&HFFC850&", "&H78E678&", "&H50B4FF&")  # BGR: pink, blue, green, orange
 KEYWORD_COLOURS = ("&H4040FF&", "&H00F0FF&", "&HFFFF00&")  # red, yellow, cyan
@@ -154,12 +154,14 @@ def choose_y(
     taken: Sequence[TimedZone],
     layout: Layout,
     subjects: Sequence[TimedZone] = (),
+    *,
+    edge: Zone | None = None,
 ) -> int:
     """One centre y for all `boxes` in an edge zone (never the middle of the picture), closest to `want`, that covers
     neither our own texts, nor the main subject, nor burned-in text while they are shown. When there is no free place,
     covering burned-in text is the lesser evil, then covering the subject."""
     half = max(b.height for b in boxes) / 2
-    edges = edge_zones(layout)
+    edges = [edge] if edge else edge_zones(layout)
     spans = [(a + half, b - half) for a, b in edges if b - a >= 2 * half]
     if not spans:  # taller than both (the caller shrinks it to fit): against the outer side of the larger one
         a, b = max(edges, key=lambda z: z[1] - z[0])
@@ -243,7 +245,46 @@ def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[
             colours[row["Name"]] = f"&H{row['PrimaryColour'][-6:]}&"
             line = "Style: " + ",".join(row[f] for f in fields)
         out.append(line)
+        if key == "Style" and row["Name"] == "Dialogue":
+            # Separate ASS style: unlike free dialogue these events are clipped to the original OCR box.
+            replacement = row | {"Name": "Replacement", "BorderStyle": "1", "Outline": "0", "Shadow": "0"}
+            out.append("Style: " + ",".join(replacement[f] for f in fields))
     return "\n".join(out).rstrip(), sizes, colours
+
+
+def _replacement(c: Mapping, lang: str, layout: Layout, font: Font, size: float) -> list[tuple[float, float, str, str]]:
+    """An opaque rectangle and fitted text, clipped to each tracked box after the frame crop."""
+    events = []
+    layouts = [c["text"].split("\n")]
+    if len(layouts[0]) == 1:  # a tall box takes a bigger font on two lines
+        half = (len(c["text"]) + 1) // 2 + 1
+        two = split_text(c["text"], replace(rules_for(lang), max_chars=half))
+        if len(two) == 1:
+            layouts.append(two[0].split("\n"))
+    for a, b, (left, top, right, bottom) in c["boxes"]:
+        start, end = max(a, c["start"]), min(b, c["end"])
+        x1, x2 = max(0, round(left * WIDTH)), min(WIDTH, round(right * WIDTH))
+        y1, y2 = max(layout.top, round(layout.y(top))), min(HEIGHT - layout.bottom, round(layout.y(bottom)))
+        w, h = x2 - x1, y2 - y1
+        if w > 0 and h > 0:  # a margin, so no edge of the original glyphs shows around the box
+            x1, x2 = max(0, x1 - REPLACE_PAD), min(WIDTH, x2 + REPLACE_PAD)
+            y1, y2 = max(layout.top, y1 - REPLACE_PAD), min(HEIGHT - layout.bottom, y2 + REPLACE_PAD)
+            w, h = x2 - x1, y2 - y1
+        if end <= start or w <= 0 or h <= 0:
+            continue
+        # ASS BorderStyle 3 covers just the translated glyphs, which may be much narrower than the source.
+        rect = rf"{{\an7\pos({x1},{y1})\1c&H000000&\alpha&H00&\p1}}m 0 0 l {w} 0 {w} {h} 0 {h}"
+        fits = [
+            (int(min(size, h / len(rows), w * 0.92 / max(1.0, *(text_width(r, 1, font) for r in rows)))), rows)
+            for rows in layouts
+        ]
+        px, rows = max(fits, key=lambda f: f[0])  # equal: the layout as it is
+        px = max(1, px)
+        x, y = round((x1 + x2) / 2), round((y1 + y2) / 2)
+        tags = rf"{{\an5\pos({x},{y})\clip({x1},{y1},{x2},{y2})\fs{px}\1c&HFFFFFF&\alpha&H00&}}"
+        events.append((start, end, "Replacement", rect))
+        events.append((start, end, "Replacement", tags + ass_escape("\n".join(rows))))
+    return events
 
 
 def build_ass(
@@ -312,7 +353,12 @@ def build_ass(
         text = ass_escape(CREDIT[lang] + credit[:40])
         events.append((0.0, duration, "Credit", f"{{\\an1\\pos(40,{CREDIT_Y})}}{text}"))
 
-    texts = [{**c, "kind": "dialogue"} for c in cues]
+    texts = []
+    for c in cues:
+        if c.get("boxes"):
+            events.extend(_replacement(c, lang, layout, font, sizes["Dialogue"]))
+        else:
+            texts.append({**c, "kind": "dialogue"})
     texts += [{**c, "kind": c.get("kind") if c.get("kind") in KINDS else "reaction"} for c in captions]
     texts = [c for c in texts if not _third_layer(c, texts)]
     order = list(KINDS)
@@ -324,18 +370,35 @@ def build_ass(
         height = (len(rows) + bool(c["label"])) * sizes[style_name] + 24
         if style_name == "Emphasis":
             height += EMPHASIS_TILT * min(TEXT_WIDTH, max(text_width(x, sizes[style_name], font) for x in rows))
-        tallest = max(b - a for a, b in edge_zones(layout))
+        # The old position hint must never swap speakers and commentary. If the preferred area is
+        # occupied, use the rest of the same edge before accepting an overlap with source text.
+        top, bottom = edge_zones(layout)
+        edge = {"dialogue": bottom, "narration": top}.get(c["kind"])  # None: our other captions take either
+        if c.get("source_y") is not None:  # old translations without a tracked rectangle
+            edge = top if layout.y(float(c["source_y"])) < sum(centre_zone(layout)) / 2 else bottom
+        c["edge"] = edge
+        tallest = edge[1] - edge[0] if edge else max(b - a for a, b in (top, bottom))
         c["shrink"] = min(1.0, (tallest - 1) / height)  # a text too tall for an edge zone gets smaller
         c["box"] = Box(c["start"], c["end"], height * c["shrink"])
     placed: list[TimedZone] = []
     home: dict[str, int] = {}
     narrated = 0
+    # Under the credit and in the margin the app covers: only for speech or commentary with no clean place in its edge
+    taken_credit = [(0.0, duration, (CREDIT_Y - 42, CREDIT_Y + 4))] if credit else []
+
+    def place(want: float, boxes: list[Box], edge: Zone | None) -> int:
+        y = choose_y(want, boxes, zones, placed, layout, subjects, edge=edge)
+        if edge is None or not any(b.overlap(y, zones) for b in boxes):
+            return y
+        outer = (edge[0], HEIGHT - 12) if edge[0] > HEIGHT / 2 else (max(layout.top + 10, 12), edge[1])
+        return choose_y(want, boxes, zones, [*placed, *taken_credit], layout, subjects, edge=outer)
+
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]
         if c["kind"] not in home:
-            want = POSITION_Y.get(position, kind.y) if c["kind"] == "dialogue" else kind.y
+            want = kind.y
             same = [x["box"] for x in texts if x["kind"] == c["kind"]]
-            home[c["kind"]] = choose_y(want, same, zones, placed, layout, subjects)
+            home[c["kind"]] = place(want, same, c["edge"])
         lines = c["text"].split("\n")
         grow = keywords if scale_kw and c["kind"] == "narration" else ()
         size, size_tag = fit(lines, kind.style, grow)
@@ -344,11 +407,7 @@ def build_ass(
             size_tag = f"\\fs{size:.0f}"
         label = c["label"]
         want = home[c["kind"]]
-        if c.get("source_y") is not None:  # a translation of text in the picture: the edge nearest to it
-            top, bottom = edge_zones(layout)
-            middle = sum(centre_zone(layout)) / 2
-            want = top[1] if layout.y(float(c["source_y"])) < middle else bottom[0]
-        y = choose_y(want, [box], zones, placed, layout, subjects)
+        y = place(want, [box], c["edge"])
         placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
         if not animated:
             tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"

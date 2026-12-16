@@ -51,7 +51,8 @@ def test_from_a_held_video_to_a_review(orch, client):
     assert got["fit"]["description"] == want["description"] and got["effective"]["prompts"]["persona"] == "dry"
     assert [c["id"] for c in ok(client, "list_classes")["classes"]] == ["cats", "dogs"]
 
-    assert ok(client, "rerun_job", job_id="j1", class_id="cats")["status"] == "queued"
+    assert ok(client, "rerun_job", job_id="j1", class_id="cats", voiceover="once")["status"] == "queued"
+    assert orch.store.require("j1")["request"]["voiceover"] == "once"
     assert ok(client, "list_reviews")["classes"] == []
     orch.scheduler.drain(orch.store.claim_next)
     assert ok(client, "get_result", job_id="j1")["class_id"] == "cats"

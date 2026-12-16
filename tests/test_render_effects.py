@@ -372,49 +372,54 @@ def test_only_overlay_text_the_viewer_cannot_read_is_translated():
     assert [(e["source_text"], e["action"], e["source_lang"]) for e in entries] == [
         ("foreign words", "translate", "en"),
         ("猫です", "keep", "ja"),
-    ]  # the sign is part of the picture: not listed
-    assert [e["action"] for e in plan(OCR, "en")] == ["keep", "translate"]
-    done = translated(entries, ["外国語"])
+        ("STOP", "translate", "en"),
+    ]
+    assert [e["action"] for e in plan(OCR, "en")] == ["keep", "translate", "keep"]
+    done = translated(entries, ["外国語", "止まれ"])
     assert done[0]["text"] == "外国語" and done[1]["text"] is None
-    assert translated(entries, ["Foreign Words"])[0]["action"] == "keep"  # nothing to translate: left as it is
+    assert translated(entries, ["Foreign Words", "STOP"])[0]["action"] == "keep"  # nothing to translate: left as it is
 
 
 def test_burned_in_text_is_kept_clear_of_for_its_time_and_place():
-    entries = translated(plan(OCR, "ja"), ["外国語"])
-    first, second, kept = zones(entries, None, BANDS)  # both texts stay in the picture
-    # moved at 3 s: the new place is avoided from the last frame that showed the old one
-    assert (first[0], first[1], second[0], second[1]) == (0.0, 2.9, 2.9, 6.0)
+    entries = translated(plan(OCR, "ja"), ["外国語", "STOP"])
+    first, second, kept, sign = zones(entries, None, BANDS)
+    assert sign[:2] == (0, 6)
+    # moved at 3 s: the new place is avoided from halfway between the two samples
+    assert (first[0], first[1], second[0], second[1]) == (0.0, 3.0, 3.0, 6.0)
     assert first[2] == (BANDS.y(0.608), BANDS.y(0.682)) and second[2] == (BANDS.y(0.508), BANDS.y(0.582))
     assert kept[:2] == (2.0, 4.0) and kept[2][0] < BANDS.y(0.2) and kept[2][1] > BANDS.y(0.25)
     growing = {"start": 1.0, "end": 2.0, "action": "keep", "box": [0.2, 0.6, 0.8, 0.65], "frames": [
         {"t": 1.1, "box": [0.2, 0.6, 0.4, 0.65]}, {"t": 1.3, "box": [0.2, 0.55, 0.6, 0.65]},
         {"t": 1.5, "box": [0.2, 0.6, 0.59, 0.65]}, {"t": 1.7, "box": [0.2, 0.5, 0.8, 0.65]}]}  # fmt: skip
-    # a caption that grows (here upward): each new line avoided from the frame before it showed
-    assert [(a, b) for a, b, _ in zones([growing], None, BANDS)] == [(1.0, 1.1), (1.1, 1.5), (1.5, 2.0)]
+    # a caption that grows (here upward): each new line takes effect halfway between frames
+    assert [(a, b) for a, b, _ in zones([growing], None, BANDS)] == [(1.0, 1.2), (1.2, 1.6), (1.6, 2.0)]
     rough = {"burned_in_text": {"present": True, "region": "bottom", "blocks": [{"text": "x", "y": 0.8}]}}
     assert zones(None, rough, BANDS) == [(0.0, math.inf, (BANDS.y(0.745), BANDS.y(0.92)))]  # older jobs
     assert zones([], rough, BANDS) == []
 
 
 def test_the_translation_is_a_caption_for_the_same_time():
-    entries = translated(plan(OCR, "ja"), ["外国語です"])
-    # As long as it takes to read, not the six seconds the original is there.
+    entries = translated(plan(OCR, "ja"), ["外国語です", "STOP"])
+    # As long as the original is there: it is drawn over it, so it may not leave first.
     assert on_screen(entries, "ja", 8) == [
         {
             "start": 0.0,
-            "end": 1.5,
+            "end": 6.0,
             "text": "外国語です",
             "source_text": "foreign words",
             "source": "overlay",
-            "source_y": 0.645,
+            "id": None,
+            "boxes": [(0, 3, [0.2, 0.62, 0.8, 0.67]), (3, 6, [0.2, 0.52, 0.8, 0.57])],
         }
     ]
     assert on_screen(entries, "ja", 1.2)[0]["end"] == 1.2 and on_screen(None, "ja", 8) == []
     assert on_screen(plan(OCR, "ja"), "ja", 8) == []  # not translated yet
     long = on_screen(
-        translated(plan(OCR, "ja"), ["とても長い翻訳の文章がここに入っていて一行には収まりませんのでわけます"]), "ja", 8
+        translated(plan(OCR, "ja"), ["とても長い翻訳の文章がここに入っていて一行には収まりませんのでわけます", "STOP"]),
+        "ja",
+        8,
     )
-    assert len(long) >= 2 and long[0]["start"] == 0.0 and 4.5 < long[-1]["end"] <= 6.0  # its reading time
+    assert len(long) >= 2 and long[0]["start"] == 0.0 and long[-1]["end"] == 6.0  # the original's time
 
 
 def sec(stamp):
@@ -423,11 +428,12 @@ def sec(stamp):
 
 
 def test_our_texts_keep_clear_of_the_burned_in_text():
-    entries = translated(plan(OCR, "ja"), ["外国語です"])
+    entries = translated(plan(OCR, "ja"), ["外国語です", "STOP"])
     found = zones(entries, None, BANDS)
     shown = sorted([*CUES, *on_screen(entries, "ja", 8)], key=lambda c: c["start"])
     ass = build_ass(shown, "ja", 8, layout=BANDS, captions=CAPS, zones=found)
-    assert any("外国語です" in r and "Dialogue: 0,0:00:00.00,0:00:01.50" in r for r in ass.splitlines())
+    spans = [r.split(",")[1:4] for r in ass.splitlines() if "外国語です" in r]
+    assert spans == [["0:00:00.00", "0:00:03.00", "Replacement"], ["0:00:03.00", "0:00:06.00", "Replacement"]]
     assert "\\N" not in "".join(r for r in ass.splitlines() if "外国語です" in r)
     for row in ass.splitlines():
         fields = row.split(",", 9)

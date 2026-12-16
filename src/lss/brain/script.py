@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
 
+from lss.brain import once as once_prompts
 from lss.brain.job import (
     SCRIPT_COMMENTS,
     Transcript,
@@ -49,7 +50,7 @@ from lss.brain.lang import (
 from lss.brain.layers import merge_spans, one_layer, quiet_stretches, voice_deadline, voice_silences
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, recording_chat, timings, traced_script
 from lss.brain.writers import room_brief
-from lss.classes.model import SFX_TAGS, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
+from lss.classes.model import SFX_TAGS, Voiceover, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
 from lss.slots.client import user_message
 from lss.slots.manager import SlotError, SlotManager
@@ -60,7 +61,7 @@ from lss.subs.lines import has_words, text_size
 from lss.subs.situation import Situation, situation_from
 from lss.subs.translate import TranslateError, localize, shorten_lines
 
-Level = Literal["none", "minimal", "full"]
+Level = Literal["none", "minimal", "full", "once"]
 Span = tuple[float, float]
 
 MAX_SFX, SFX_GAP_SEC = 4, 3.0  # README §7.9; a class can set another maximum
@@ -161,6 +162,13 @@ def voice_slots(speech: Sequence[Span], clip: float, level: Level) -> list[Span]
     if level == "none":
         return []
     intro = intro_slot(speech, clip)
+    if level == "once":
+        # Alternatives, never both. A payoff waits for the last key word. Leave up to three seconds
+        # on the final frame if the original speech runs right to the end.
+        last = max((e + SPEECH_PAD_SEC for _, e in speech), default=0.0)
+        start = max(last, clip - INTRO_SEC, clip / 2)
+        stop = clip if clip - start >= MIN_SLOT_SEC else min(clip + MAX_HOLD_SEC, start + INTRO_SEC)
+        return [intro, (start, stop)]
     after = intro[1] + SLOT_GAP_SEC
 
     def free(end: float) -> list[Span]:
@@ -408,6 +416,12 @@ def _write_prompt(
     extra = "2 to 4" if level == "full" else f"{max(2, min(8, round(clip / 3)))} at most"
     cited = ", ".join(f"C{n}" for n in plan.get("joke_comments") or [])
     detail = clean(plan.get("key_detail") or "", 200)
+    if level == "once":
+        opening, closing = slots
+        return once_prompts.write_prompt(
+            lang, material, plan, clip, slot_limit(1, opening[1] - opening[0], code, per_sec), closing[0],
+            slot_limit(2, closing[1] - closing[0], code, per_sec), detail, cited, sfx_row, music_row,
+        )  # fmt: skip
     generic = ", ".join(lang.generic)
     return f"""Write the commentary for this {clip:.1f} s short, in {lang.name}: {lang.style}.
 Never translate word for word from English; write what a native {lang.name} creator would say.
@@ -459,6 +473,8 @@ def _write_schema(
     characters: Sequence[str],
     n_sfx: int = MAX_SFX,
     moods: Sequence[str] = (),
+    *,
+    once: bool = False,
 ) -> dict:
     line = obj(slot={"type": "integer", "enum": list(range(1, n_slots + 1)) or [1]}, text=STR,
                kind=enum("intro", "comment", "critique", "outro"))  # fmt: skip
@@ -467,8 +483,8 @@ def _write_schema(
     fields = {
         "hook_title_1": STR,
         "hook_title_2": STR,
-        "lines": arr(line, max_items=n_slots),
-        "captions": arr(caption, max_items=8),
+        "lines": arr(line, min_items=int(once), max_items=1 if once else n_slots),
+        "captions": arr(caption, max_items=0 if once else 8),
         "sfx": arr(obj(time_sec=NUM, category=enum(*(categories or [""]))), max_items=n_sfx if categories else 0),
         "keywords": arr(STR, max_items=6),
         "title": STR,
@@ -775,15 +791,24 @@ FACT_ROUNDS = 3  # rewrites of what the fact check flags, each checked again, be
 
 
 def _fact_flags(
-    slots, system: dict, material: str, texts: Sequence[str], lang: str, calls: list[dict]
+    slots,
+    system: dict,
+    material: str,
+    texts: Sequence[str],
+    lang: str,
+    calls: list[dict],
+    tags: Sequence[str] | None = None,
 ) -> list[tuple[int, str, str]]:
     """A short pass that only looks for wrong or unsure claims about the real world (owner 2026-12-15: "cats see
-    everything in black and white" is wrong). Returns (index into `texts`, problem, the model's fix) per flag."""
+    everything in black and white" is wrong). Returns (index into `texts`, problem, the model's fix) per flag.
+    `tags` (voiceover once): a mark per text that says which one is the voice, with its edge and limit."""
     if not texts:
         return []
     name = language(lang).name
     ids = list(range(1, len(texts) + 1))
-    rows = "\n".join(f"{i}. {x}" for i, x in enumerate(texts, 1))
+    rows = "\n".join(
+        f"{i}. {tag}{x}" for i, (tag, x) in enumerate(zip(tags or [""] * len(texts), texts, strict=True), 1)
+    )
     prompt = f"""Check the facts in these texts of a short video. They are in {name}.
 
 {material}
@@ -807,6 +832,8 @@ Example of a wrong claim: "cats see everything in black and white" (cats do see 
 
 Return flagged: for each flagged text, its id, the problem in a few English words, and fix: the text rewritten in
 {name} without the wrong claim, same tone and about the same length; an empty string if it should be dropped."""
+    if tags is not None:
+        prompt = once_prompts.fact_prompt(name, material, rows)
     schema = obj(flagged=arr(obj(id={"type": "integer", "enum": ids}, problem=STR, fix=STR), max_items=len(ids)))
 
     def check(d: dict) -> list[str]:
@@ -833,6 +860,7 @@ def _same_claim(a: str, b: str) -> bool:
 
 
 Limit = Callable[[dict, str, str], str | None]  # (holder, key, new text) -> what is too long about it
+Tag = Callable[[dict], str]  # holder -> "[voice, end, max 16 chars] " for the one spoken line, else ""
 
 
 def _line_rules(fix: str, o: dict, k: str, lang: str, limit: Limit | None) -> list[str]:
@@ -849,14 +877,14 @@ def _line_rules(fix: str, o: dict, k: str, lang: str, limit: Limit | None) -> li
 
 def _rewrite_claims(
     slots, system: dict, material: str, bad: list[tuple[dict, str, dict, list[str]]], lang: str, calls: list[dict],
-    limit: Limit | None,
+    limit: Limit | None, tag: Tag | None = None,
 ) -> list[tuple[dict, str]]:  # fmt: skip
     """One more rewrite for the flagged texts whose fix said the same or broke the writer's rules. What still does (or
     an empty rewrite) is returned to be dropped; its record says `unresolved`."""
     name = language(lang).name
     ids = list(range(1, len(bad) + 1))
     rows = "\n".join(
-        f"{i}. {o[k]}  (problem: {'; '.join([record['problem'], *why])})"
+        f"{i}. {tag(o) if tag else ''}{o[k]}  (problem: {'; '.join([record['problem'], *why])})"
         for i, (o, k, record, why) in enumerate(bad, 1)
     )
     prompt = f"""These texts of a short video in {name} state something wrong or unsure. Rewrite each one so it no
@@ -868,6 +896,8 @@ empty string if nothing can be said.
 
 Texts:
 {rows}"""
+    if tag:
+        prompt = once_prompts.refix_prompt(name, material, rows)
     schema = obj(lines=arr(obj(id={"type": "integer", "enum": ids}, text=STR), min_items=len(ids), max_items=len(ids)))
     try:
         reply = ask(
@@ -892,7 +922,7 @@ Texts:
 
 def _fact_rounds(
     slots, system: dict, material: str, holders: list[tuple[dict, str]], lang: str, calls: list[dict],
-    budget_: list[int], limit: Limit | None = None,
+    budget_: list[int], limit: Limit | None = None, tag: Tag | None = None,
 ) -> tuple[list[dict], list[tuple[dict, str]], bool]:  # fmt: skip
     """Fact check, rewrite what it flags, check the new texts again; `budget_[0]` rewrite rounds are left (shared
     between calls). Returns (what was flagged, what to drop, whether something was still flagged after the last
@@ -901,7 +931,8 @@ def _fact_rounds(
     drop: list[tuple[dict, str]] = []
     pending = list(holders)
     while pending:
-        flags = _fact_flags(slots, system, material, [o[k] for o, k in pending], lang, calls)
+        tags = [tag(o) for o, _ in pending] if tag else None
+        flags = _fact_flags(slots, system, material, [o[k] for o, k in pending], lang, calls, tags)
         if not flags:
             break
         if budget_[0] <= 0:
@@ -916,17 +947,17 @@ def _fact_rounds(
             o, k = pending[n]
             record = {"text": o[k], "problem": problem, "fix": fix or None}
             records.append(record)
-            if not has_words(fix):
+            if not has_words(fix) and not (tag and tag(o)):  # the only voice line gets a second try instead
                 drop.append((o, k))
                 continue
             why = _line_rules(fix, o, k, lang, limit)
-            if _same_claim(fix, o[k]) or why:  # a "fix" that changes nothing fixes nothing
+            if not has_words(fix) or _same_claim(fix, o[k]) or why:  # a "fix" that changes nothing fixes nothing
                 bad.append((o, k, record, why))
             else:
                 o[k] = fix
                 changed.append((o, k))
         if bad:
-            gone = _rewrite_claims(slots, system, material, bad, lang, calls, limit)
+            gone = _rewrite_claims(slots, system, material, bad, lang, calls, limit, tag)
             drop += gone
             changed += [(o, k) for o, k, _, _ in bad if not any(o is x and k == y for x, y in gone)]
         pending = changed
@@ -969,7 +1000,13 @@ def wait_for_reveals(
 
 
 def joke_problems(
-    verdict: dict, texts: Sequence[str], joke: str, detail: str = "", times: Sequence[float] = ()
+    verdict: dict,
+    texts: Sequence[str],
+    joke: str,
+    detail: str = "",
+    times: Sequence[float] = (),
+    *,
+    single_at: str = "",
 ) -> list[str]:
     """What the joke check found wrong, as advice for a rewrite: the setup, misdirection and payoff must be there and
     in this order, the payoff must say the joke (and keep the funniest detail from the comments), no line may go
@@ -980,7 +1017,12 @@ def joke_problems(
     parts = {k: v if 1 <= v <= n else 0 for k, v in parts.items()}
     problems = [f"no line is the {k} of the joke" for k, v in parts.items() if not v]
     setup, twist, payoff = parts.values()
-    if all(parts.values()) and not setup <= twist < payoff:
+    if single_at:
+        # The clip itself supplies the story. Even a hook must do more than describe the setup.
+        setup = 0
+        problems = []
+        payoff = 1 if single_at == "end" else 0
+    elif all(parts.values()) and not setup <= twist < payoff:
         problems.append(
             f"the story is out of order (setup: line {setup}, misdirection: line {twist}, payoff: line {payoff}): "
             "setup first, then the misdirection, then the payoff"
@@ -1034,11 +1076,15 @@ def _flagged_lines(verdict: dict, n: int) -> set[int] | None:
     return {i for i in out if 1 <= i <= n}
 
 
-def _rewritten(old: dict, new: dict, verdict: dict) -> dict:
+def _rewritten(old: dict, new: dict, verdict: dict, *, once: bool = False) -> dict:
     """`old` with what the joke check flagged taken from the rewrite `new`; a rewrite may not spoil the rest."""
     out = dict(old)
     if verdict.get("title_spoils") or verdict.get("title_frames_joke") is False:
         out.update({k: new[k] for k in TITLE_KEYS})
+    if once:  # one line: it changes, or only the titles did
+        if any(not p.startswith("the titles") for p in verdict["problems"]):
+            out["lines"] = new["lines"]
+        return out
     lines = sorted((x for x in old["lines"] if has_words(x["text"])), key=lambda x: x["slot"])
     free = _flagged_lines(verdict, len(lines))
     if free is None:
@@ -1059,7 +1105,7 @@ JOKE_FORM = {"setup": 1, "misdirection": 0, "payoff": 0, "payoff_tells_joke": Fa
 
 def _joke_check(
     slots, system: dict, plan: dict, texts: list[str], lang: str, calls: list[dict], *, seen: str = "",
-    titles: Sequence[str] = (), times: Sequence[float] = (),
+    titles: Sequence[str] = (), times: Sequence[float] = (), single_at: str = "",
 ) -> dict:  # fmt: skip
     """Script v3: the plan finds the joke, but a weak writer loses it (lines that contradict it, a payoff that never
     says it). One short call reads the voice lines in order and says which line is the setup, the misdirection and
@@ -1110,6 +1156,8 @@ Return:
 Answer only as a flat JSON object in this exact shape. Replace every example value with your judgment. Numbers refer
 to the lines above. No explanation outside the object.
 {json.dumps(JOKE_FORM)}"""
+    if single_at:
+        prompt = once_prompts.joke_prompt(language(lang), plan, single_at, rows, heads, seen, detail, JOKE_FORM)
     num, line = {"type": "integer", "enum": ids}, {"type": "integer", "enum": ids[1:] or [1]}
     schema = obj(setup=num, misdirection=num, payoff=num, payoff_tells_joke=BOOL, payoff_keeps_detail=BOOL,
                  against=arr(line, max_items=len(texts)), angle_line=num, restates=arr(line, max_items=len(texts)),
@@ -1124,7 +1172,16 @@ to the lines above. No explanation outside the object.
     keys = ("setup", "misdirection", "payoff", "payoff_tells_joke", "payoff_keeps_detail", "against", "angle_line",
             "restates", "too_early", "title_spoils", "title_frames_joke")  # fmt: skip
     verdict = {k: reply.data[k] for k in keys}
-    return {**verdict, "problems": joke_problems(verdict, texts, plan.get("joke") or plan["angle"], detail, times)}
+    return {
+        **verdict,
+        "problems": joke_problems(
+            verdict, texts, plan.get("joke") or plan["angle"], detail, times, single_at=single_at
+        ),
+    }
+
+
+def _voice_tag(edge: str, limit: int, lang: str) -> str:
+    return f"[voice, {edge}, max {limit} {language(lang).unit}] "
 
 
 def recheck_script(job_dir: str | Path, slots: SlotManager, spoken: Sequence[int]) -> list[str]:
@@ -1154,15 +1211,17 @@ def recheck_script(job_dir: str | Path, slots: SlotManager, spoken: Sequence[int
     def passed(name: str) -> str:
         return "fixed" if checks.get(name) == "fixed" else "passed"
 
-    if len(texts) < 2:
+    if len(texts) < 2 and not script.get("voiceover_at"):
         checks["joke"] = "not_needed"
     else:
         plan = {**script["story"], **{k: script.get(k) or "" for k in ("joke", "angle", "key_detail")}}
-        seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir))) if x)
+        heard = _speech_lines(job_dir, t, start, end) if script.get("voiceover_at") else []
+        seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir)), *heard) if x)
         titles = [*(script.get("hook_title") or []), script.get("title") or ""]
         try:
             verdict = _joke_check(slots, system, plan, texts, lang, calls, seen=seen, titles=titles,
-                                  times=[x["start"] for x in lines])  # fmt: skip
+                                  times=[x["start"] for x in lines],
+                                  single_at=script.get("voiceover_at", ""))  # fmt: skip
             found["joke_check"] = verdict
             checks["joke"] = "failed" if verdict["problems"] else passed("joke")
             warnings += [f"the final lines: {x}" for x in verdict["problems"][:2]]
@@ -1175,9 +1234,13 @@ def recheck_script(job_dir: str | Path, slots: SlotManager, spoken: Sequence[int
     # Texts the script's fact check already passed are not judged again: nothing can be rewritten now, and a second
     # opinion on the same words only turns a passed check into a failed one.
     new = [x for x in shown if x and x not in set(script.get("cleared") or [])]
+    tags = None
+    if at := script.get("voiceover_at"):
+        max_units = language(lang).caption if lang == "ja" else max((units(x, lang) for x in texts), default=0)
+        tags = [_voice_tag(at, max_units, lang) if x in texts else "" for x in new]
     try:
         flagged = [{"text": new[n], "problem": p, "fix": f or None}
-                   for n, p, f in _fact_flags(slots, system, material, new, lang, calls)]  # fmt: skip
+                   for n, p, f in _fact_flags(slots, system, material, new, lang, calls, tags)]  # fmt: skip
         found["fact_check"] = flagged
         if flagged:
             checks["fact"] = "failed"
@@ -1313,7 +1376,8 @@ def write_script(
     lang: str,
     *,
     settings: Narration | None = None,
-    voiceover: Literal["auto", "none", "minimal", "full"] | None = None,
+    voiceover: Literal["auto", "none", "minimal", "full", "once"] | None = None,
+    voiceover_mode: Voiceover | None = None,
     focus: str = "",
     sfx_categories: Sequence[str] | None = None,
     max_sfx: int | None = None,
@@ -1322,7 +1386,7 @@ def write_script(
 
     `voiceover` and `focus` come from the job request; `voiceover` wins over `settings`.
     The class of the job adds its prompts and sets the sound effects and music; `sfx_categories` (a subset of the
-    class's) and `max_sfx` win over it. Our voice always opens the video at 0 s (`ensure_intro`).
+    class's) and `max_sfx` win over it. A once script can choose the end instead of opening at 0 s.
     """
     t0 = time.monotonic()
     job_dir, settings = Path(job_dir), settings or Narration()
@@ -1373,6 +1437,10 @@ def write_script(
     level = voice_level(
         voiceover or settings.voiceover, content_type, speechless=not speech, cut_ratio=clip / source if source else 1.0
     )
+    # Existing narration controls still set density in full mode. An explicit off always wins.
+    if voiceover != "none" and (voiceover_mode or edit.voiceover) == "once":
+        level = "once"
+    once = level == "once"
     dialogue: list[dict] = []
     if cues := _source_cues(job_dir, t, start, end, lang):
         try:
@@ -1388,6 +1456,12 @@ def write_script(
     def check(d: dict) -> list[str]:
         used = [x["slot"] for x in d["lines"]]
         problems = []
+        if once:
+            if len(used) != 1 or not has_words(plain(d["lines"][0]["text"])) or d["captions"]:
+                return ["exactly one voiced line and no extra captions"]
+            line = d["lines"][0]
+            if line["kind"] != ("intro" if used[0] == 1 else "outro"):
+                problems.append("choose slot 1 with kind intro or slot 2 with kind outro")
         if len(set(used)) != len(used):
             problems.append("use each slot once")
         if level == "full" and len(set(used)) < (len(places) + 1) // 2:
@@ -1403,7 +1477,7 @@ def write_script(
         long = [d[k] for k in ("hook_title_1", "hook_title_2") if len(plain(d[k])) > info.title_line]
         problems = [f"title line {x!r} is longer than {info.title_line} characters" for x in long]
         hook = next((x for x in d["lines"] if x["slot"] == 1 and has_words(x["text"])), None)
-        if places and not hook:
+        if places and not hook and not once:
             problems.append("slot 1 needs a line: our voice opens every video with the hook (kind intro)")
         elif hook and (n := units(plain(hook["text"]), lang)) > info.hook:
             problems.append(f"the hook (slot 1) has {n} {info.unit}, at most {info.hook}: a short twist or question")
@@ -1413,6 +1487,14 @@ def write_script(
                 problems.append(f"generic praise ({', '.join(found)}) in {text!r}: name the specific detail instead")
             if found := proof_words(text, lang):
                 problems.append(f"{text!r} sells a detail as proof ({', '.join(found)}): say what it shows instead")
+        if once:
+            if lang == "ja":
+                problems += [
+                    f"the line {x['text']!r} is longer than {info.caption} characters"
+                    for x in d["lines"]
+                    if len(plain(x["text"])) > info.caption
+                ]
+            return problems
         problems += [  # only where the writer can help: with no slot left, a long talk is kept clear on purpose
             f"our voice is silent from {a:.1f} to {b:.1f} s: write a line for slot {slot} (at least every 4 s)"
             for (a, b), slot in (voice_gaps(d, places, clear, clip, lang, per_sec) if places else ())
@@ -1426,10 +1508,10 @@ def write_script(
         return problems
 
     prompt = _write_prompt(material, plan, places, clip, lang, per_sec, level, n_sfx, sfx_kinds, moods, speech)
-    if prompts.writer == "room" and len(places) >= 2:
+    if not once and prompts.writer == "room" and len(places) >= 2:
         limits = [(s, slot_limit(i, e - s, lang, per_sec)) for i, (s, e) in enumerate(places, 1)]
         prompt += room_brief(slots, planner, material, plan, lang, limits, calls, warnings)
-    schema = _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods))
+    schema = _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods), once=once)
     reply = ask(
         slots, "text_llm", [writer, user_message(prompt)], schema, step="write", check=check, advise=advise,
         max_tokens=write_tokens(clip), temperature=0.6,
@@ -1441,7 +1523,8 @@ def write_script(
     # left), unverified (the check could not run) or not_needed (nothing to check). A check that did not run never
     # counts as passed.
     checks = {"joke": "unverified", "fact": "unverified"}
-    seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir))) if x)
+    heard = _speech_lines(job_dir, t, start, end) if once else []
+    seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir)), *heard) if x)
 
     reveals: dict[int, float] = {}  # id(line) -> not-before time of the lines the last check found too early
     judged: list[str] = []  # the lines the last joke check read; `recheck_script` judges again if they change
@@ -1451,7 +1534,8 @@ def write_script(
         heads = [d["hook_title_1"], d["hook_title_2"], d["title"]]
         times = [places[x["slot"] - 1][0] if 1 <= x["slot"] <= len(places) else 0.0 for x in voiced]
         verdict = _joke_check(slots, system, plan, [plain(x["text"]) for x in voiced], lang, calls, seen=seen,
-                              titles=heads, times=times)  # fmt: skip
+                              titles=heads, times=times,
+                              single_at=("start" if voiced[0]["slot"]==1 else "end") if once else "")  # fmt: skip
         reveals.clear()
         judged[:] = [plain(x["text"]) for x in voiced]
         early = early_lines(verdict, times)
@@ -1467,7 +1551,7 @@ def write_script(
         """Judge the voice lines and rewrite what the check flags, up to JOKE_ROUNDS times over the whole stage; the
         version with the fewest problems is kept. Sets `checks["joke"]`."""
         nonlocal joke_check, joke_rounds, joke_error, calls
-        if len(voiced(d)) < 2:
+        if len(voiced(d)) < 2 and not once:
             checks["joke"] = "not_needed"  # one line or none: there is no story to check
             return d
         try:
@@ -1483,7 +1567,9 @@ def write_script(
             flagged = _flagged_lines(verdict, len(voiced(d)))
             only = f" Change only line(s) {', '.join(map(str, sorted(flagged)))}." if flagged else ""
             fix = (
-                "The joke got lost in your lines (lines counted from 1, in slot order):\n- "
+                once_prompts.fix_prompt(plan, verdict)
+                if once
+                else "The joke got lost in your lines (lines counted from 1, in slot order):\n- "
                 + "\n- ".join(verdict["problems"])
                 + f"\nThe joke: {plan.get('joke') or plan['angle']}\nRewrite the lines (and the titles, if they are "
                 "named above) so that setup, misdirection and payoff come in this order and the payoff says the joke."
@@ -1501,7 +1587,7 @@ def write_script(
                 joke_error = f" ({e})"
                 break
             calls = calls + fixed.calls
-            d = _rewritten(d, fixed.data, verdict)
+            d = _rewritten(d, fixed.data, verdict, once=once)
             joke_check["fixed"], joke_check["rounds"] = True, joke_rounds
             try:  # the rewrite is judged again: only a rewrite that passes counts as fixed
                 verdict = judge(d)
@@ -1522,6 +1608,8 @@ def write_script(
         return d
 
     def fill(d: dict) -> None:
+        if once:
+            return
         if empty := sorted({slot for _, slot in voice_gaps(d, places, clear, clip, lang, per_sec) if slot}):
             try:
                 d["lines"] = [*d["lines"], *_fill_gaps(slots, writer, material, plan, d, places, empty, lang, per_sec,
@@ -1534,6 +1622,8 @@ def write_script(
         if k in ("hook_title_1", "hook_title_2"):
             if len(new) > (limit := max(info.title_line, len(o[k]))):
                 return f"longer than {limit} characters"
+        elif once and lang == "ja" and len(new) > info.caption:
+            return f"longer than {info.caption} characters"
         elif "slot" in o:
             s, e = places[o["slot"] - 1]
             if units(new, lang) > (limit := max(slot_limit(o["slot"], e - s, lang, per_sec), units(o[k], lang))):
@@ -1541,6 +1631,14 @@ def write_script(
         elif "start" in o and len(new) > (limit := max(info.caption, len(o[k]))):
             return f"longer than {limit} characters"
         return None
+
+    def voice_tag(o: dict) -> str:
+        if "slot" not in o:
+            return ""
+        s, e = places[o["slot"] - 1]
+        edge = "start" if o["slot"] == 1 else "end"
+        limit = slot_limit(o["slot"], e - s, lang, per_sec)
+        return _voice_tag(edge, min(limit, info.caption) if lang == "ja" else limit, lang)
 
     fact_check: list[dict] = []
     fact_budget, fact_left, cleared = [FACT_ROUNDS], False, set()
@@ -1552,7 +1650,9 @@ def write_script(
         checked += [(x, "text") for x in d["lines"] + d["captions"] if has_words(x["text"])]
         checked = [(o, k) for o, k in checked if plain(clean(o[k])) not in cleared]  # as shown
         try:
-            records, drop, left = _fact_rounds(slots, system, material, checked, lang, calls, fact_budget, too_long)
+            records, drop, left = _fact_rounds(
+                slots, system, material, checked, lang, calls, fact_budget, too_long, voice_tag if once else None
+            )
         except BrainError as e:
             checks["fact"] = "unverified"
             warnings.append(f"fact check skipped: {e}")
@@ -1560,6 +1660,10 @@ def write_script(
         fact_check.extend(records)
         fact_left = fact_left or left
         cleared.update(plain(clean(o[k])) for o, k in checked if not any(o is x and k == y for x, y in drop))
+        if once and any(o is d["lines"][0] for o, _ in drop):  # the only line stays, as a failed check
+            fact_left = True
+            warnings.append(f"unsure claim kept in the only commentary line: {d['lines'][0]['text']}")
+            drop = [(o, k) for o, k in drop if o is not d["lines"][0]]
         d["lines"] = [x for x in d["lines"] if not any(x is o for o, _ in drop)]
         d["captions"] = [x for x in d["captions"] if not any(x is o for o, _ in drop)]
         if kept := [o[k] for o, k in drop if o is d]:  # a title without a fix stays: it can't be left empty
@@ -1614,10 +1718,21 @@ def write_script(
         not_before.append(reveals.get(id(x)))
 
     hook_title = [x for x in (plain(clean(d[k])) for k in ("hook_title_1", "hook_title_2")) if x]
-    if places:
+    if places and not once:
         lines = ensure_intro(lines, places[0], hook_title, lang, per_sec, warnings)
     keys = merge_spans(clear, SPEECH_PAD_SEC)
-    lines = align_lines(lines, keys, lang, per_sec)
+    if once:
+        if len(lines) != 1:
+            raise BrainError("missing single commentary line")
+        voiceover_at = "start" if d["lines"][0]["slot"] == 1 else "end"
+        if voiceover_at == "end":
+            line = lines[0]
+            # Estimate the last possible start, then anchor again using the measured audio after TTS.
+            need = units(line["text"], lang) / per_sec * 1.2 + 0.3
+            line["start"] = round(max(line["start"], clip - need, min(clip, not_before[0] or 0)), 3)
+            line["end"] = round(min(clip + MAX_HOLD_SEC, max(clip, line["start"] + need)), 3)
+    else:
+        lines = align_lines(lines, keys, lang, per_sec)
     # align_lines keeps the order and the number of lines; ensure_intro may have added a line in front.
     not_before = [None] * (len(lines) - len(not_before)) + not_before
     lines = wait_for_reveals(lines, not_before, clip, lang, per_sec, warnings)
@@ -1626,11 +1741,13 @@ def write_script(
     # Everything that wants to be shown, before layering: the render places it all again once the voice is recorded
     # (lss.subs.schedule). The layered lists are the draft, and what the quiet-stretch check looks at.
     unplaced = {"captions": [c for c in captions if c.get("kind") != "narration"], "dialogue": dialogue}
-    captions, dialogue = one_layer(captions, dialogue, clip)
+    if not once:
+        captions, dialogue = one_layer(captions, dialogue, clip)
     on_screen = [(c["start"], c["end"]) for c in [*captions, *dialogue]]
     last = lines[-1]["start"] if len(lines) > 1 else None
-    warnings += [f"quiet from {a:.1f} to {b:.1f} s" for a, b in quiet_stretches(on_screen, clip, last)]
-    if lines:
+    if not once:
+        warnings += [f"quiet from {a:.1f} to {b:.1f} s" for a, b in quiet_stretches(on_screen, clip, last)]
+    if lines and not once:
         voice = [(x["start"], x["start"] + units(x["text"], lang) / per_sec) for x in lines]
         silent = voice_silences(voice, keys, clip, last)
         warnings += [f"our voice is silent from {a:.1f} to {b:.1f} s" for a, b in silent]
@@ -1638,6 +1755,7 @@ def write_script(
         "lang": lang,
         "style": "commentary",
         "voiceover": level,
+        **({"voiceover_at": voiceover_at} if once else {}),
         "content_type": content_type,
         "angle": clean(plan["angle"]),
         "joke": clean(plan["joke"]),

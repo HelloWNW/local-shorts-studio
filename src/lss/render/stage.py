@@ -19,7 +19,8 @@ from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
 from lss.subs.ass import Layout, build_ass, centred_texts
-from lss.subs.burned import overlay_texts, split_repeated, subject_zones, zones
+from lss.subs.burned import match_speech, overlay_texts, speech_matches, subject_zones, zones
+from lss.subs.cues import Unit
 from lss.subs.lines import clean_text, is_spoken
 from lss.subs.schedule import problems, schedule
 from lss.subs.stage import SubsError, read_json, write_atomic
@@ -225,24 +226,29 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     warnings += sfx_warnings
     plan = with_sound(plan, look, script, effects, media.duration)
     music = choose_music(script, clips, edit, job_dir.name, warnings)
-    if voices and voices[0].start > 0.3:
+    if voices and voices[0].start > 0.3 and script.get("voiceover_at") != "end":
         warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one; all of it,
     # as it was before the script's draft layering (the schedule below places it with the recorded voice).
     unplaced = script.get("unplaced") or script
     dialogue = unplaced.get("dialogue") or []
-    # Overlay text found by OCR (subs stage): it stays in the picture, our texts keep clear of it, and our translation
-    # of it is a dialogue caption for the same time. None: an older job.
     burned = subs.get("burned_in") if options.get("enabled", True) else []
-    shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], burned)
-    # One schedule of every text, with the recorded voice times (lss.subs.schedule): narration, then speech and the
-    # translations of the text in the picture, then the script's own captions, one layer at a time.
+    shown = [c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])]
+    if burned and "matched_blocks" not in subs:
+        # Older cues.json files lack the subs stage's ASR matches. Never compare translations.
+        same_language = subs.get("source_lang") == lang
+        sources = [
+            Unit(c["start"], c["end"], c.get("source_text") or (c["text"] if same_language else "")) for c in shown
+        ]
+        burned = match_speech(burned, sources)
     narration_text, others = in_step({**script, "captions": script.get("captions") or []}, voices)
     if "captions" in unplaced:
         others = [c for c in unplaced["captions"] if c.get("kind") != "narration"]
     heard = [*shown, *overlay_texts(burned, caption_lang, total)] if options.get("enabled", True) else []
-    speech, captions, timetable = schedule(narration_text, heard, others, caption_lang, total)
+    speech, captions, timetable = schedule(
+        narration_text, heard, others, caption_lang, total, once=bool(script.get("voiceover_at"))
+    )
     warnings += timetable["warnings"]
     warnings += [f"readability: {x}" for x in problems([*speech, *captions], caption_lang, total)]
     ass = build_ass(
@@ -375,7 +381,8 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             "corner_radius_pct": frame[1],
         },
         "effects": plan.record(look),
-        "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
+        "matched_blocks": speech_matches(burned),
+        "voiceover_at": script.get("voiceover_at"),
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "schedule": {k: timetable[k] for k in ("left_out", "merged", "shortened", "fast", "narration_hidden")},
         "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)
