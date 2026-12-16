@@ -16,10 +16,10 @@ reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --re
 
 - **ocr** (orchestrator process, CPU, lane `ocr`; after reframe, next to scene). `lss.ocr.run_ocr` decodes the clip
   at its own frame rate (at most 60 fps, 540 px wide) and follows the text found so far with cheap pixel tests
-  (`lss.ocr.change`, below). `lss.ocr.track` joins lines under each other into blocks, follows a block from frame to
-  frame (a caption shown word by word, or wiped off, stays one block) and sorts it: `subtitle` / `title` (overlay text
-  an editor put on the video: it stays where it is, near the middle, not cut off by the frame edge) or `scene` (signs,
-  labels, a watermark in a corner, text on a thing that moves). A failure is a warning: the video is made, with the burned-in text left as it is.
+  (`lss.ocr.change`, below). `lss.ocr.track` follows each line from frame to frame (a caption shown word by word, or
+  wiped off, stays one block), drops what does not stand still, and sorts the rest: `subtitle` / `title` (overlay text
+  an editor put on the video) or `scene` (still text that is part of the picture: signs, labels, a watermark in a
+  corner). A failure is a warning: the video is made, with the burned-in text left as it is.
 - **subs** reads ocr.json. Overlay text in a script the viewer of the output language reads needs nothing (`keep`);
   the rest is translated (`translate`) in the same call as the speech, in time order, through the localized
   translation of issue #50 (`translate_lines` -> LocalLlmTranslator with the situation, or DeepL when configured).
@@ -38,21 +38,31 @@ A burned-in subtitle is drawn on the same pixels in every frame it is shown, whi
 
 | Step | What happens |
 |---|---|
-| Template | Of each found box: its strong edges (the glyph outlines, weaker ones for faint text) that also hold still in the next frame. |
-| Every frame | The share of those pixels whose grey changed. Above 0.3 the text is gone or replaced, even in the same box. Too few pixels to tell counts as gone. |
+| Template | Of each found line: its strong edges (the glyph outlines, weaker ones for faint text) inside the detector's box, without those of a line lying across it, that also hold still in the next frame. If only a small part of the box holds still (something moving was read with it), that part is read again. |
+| Every frame | The share of those pixels whose grey changed, and where the left, right, top and bottom parts of the text are now (searched 8 px around). Text that can't be found ends, even in the same box. |
 | New content | A grid of the frame's still edges notices something that newly holds still where no text is followed, from the first frame. |
-| Detector | On the whole frame every 0.4 s. On just the changed part (16 px around it, at the decoded size) when one of the two tests fires, at most every 0.1 s. Many or large changes: the whole frame. |
-| Reader | Only for a new or changed line. Text that only moved a few pixels keeps its reading; a safety re-read every 2 s. |
+| Detector | On the whole frame every 0.4 s. On just the changed part (16 px around it, at the decoded size) when one of the two tests fires, at most every 0.1 s. Many or large changes: the whole frame. A box around two lines is split at the gap between them. |
+| Reader | Only for a new or changed line; a safety re-read every 2 s. |
 | Runs | Pixels that hold are one run. Other pixels start a new one, and two runs are one text only when the letters are the same or words were added at the end. |
 | Times | A new line is followed back to the frame where its pixels appeared. A block is on screen from the start of its first frame to the end of its last. |
 
-A **subtitle** holds the same pixels in the same place for at least 0.15 s without a break (5 frames at 30 fps, 9 at
-60). Shorter text is dropped. Text that never holds that long is `scene`, and so is text whose box wanders (both across
-and down) or shifts together with the picture around it. A subtitle that reads like a text seen moving, off the line the
-captions are on, is that thing held still (`scene`).
+## The stillness rule
 
-The stored box is the extent of the glyph pixels plus a few px, inside the detector's box. Where the picture behind the
-text is still, it cannot be told from the text, and the box stays close to the detector's.
+A line is stored only if it stands still. Measured in px of the frame scaled to 540x960, on every frame of the text:
+
+| Test | Limit |
+|---|---|
+| Frames in a row with the same pixels | at least 0.15 s: 5 at 30 fps, 9 at 60 |
+| Centre of the line, across and down (largest minus smallest) | 3 px |
+| Width and height (difference from the line's median) | 6 px |
+
+Text that fails is **not stored at all**, not even as `scene`: a book title on a filmed cover moves with the hand and
+the camera. A quiet moment of such a thing is left out too (same template, or a reading like it off the rows of the
+video's captions). A caption that adds words is judged state by state.
+
+There is one block per line (`lines` is always 1): a two-line caption is two blocks, each with its own text, box and
+times, and a translation is drawn over each line without covering the next one. The stored box is the extent of the
+glyph pixels plus a few px, inside the detector's box.
 
 ## ocr/ocr.json
 
@@ -101,8 +111,10 @@ long clips with much changing text.
 
 ## Limits
 
-- Text that moves with the camera is taken for part of the scene and stays; so is a single letter. A thing held quite
-  still with text on it (a book cover) can still pass for a subtitle.
+- Text that moves is not stored, so an animated caption (flying in, bouncing, scaling) is covered only while it holds
+  still, and one that never does is not translated.
+- A thing held within the limits above for 0.15 s with text on it (a label, a cover lying still) passes as still text.
+- A moving word crossing a caption can be read into it for the time they overlap.
 - Small single words are not seen by the detector on the whole frame; they are found only where the pixel tests notice
   something new or changed.
 - Picture effects (punch-ins, shakes) move the burned-in text a little; the zones are those of the unmoved frame.

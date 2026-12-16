@@ -18,14 +18,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lss.ocr.change import Surface, Template, regions, shift
+from lss.ocr.change import Surface, Template, edges, regions
 from lss.ocr.engine import DET_MODEL, KOREAN_MODEL, MIN_SCORE, REC_MODEL, OcrError, Reader, Reading
-from lss.ocr.track import Line, blocks, letters
+from lss.ocr.track import Line, blocks, letters, same_state
 
 MAX_FPS = 60.0  # frames looked at per second, at most
 DECODE_THREADS = 1  # the detector runs at the same time on the other CPU
 WIDTH = 540  # px of the sampled frames: recognition reads the lines at this size
 PAD = 4  # px around a detected line for recognition
+STILL_PART = 0.6  # text whose still pixels reach less than this share of its box is read again, as that part
 DETECT_SEC = 0.4  # the detector sees the whole frame at least this often
 GAP_SEC = 0.1  # and, when the pixel tests ask for it, parts of it at most this often
 CROP_PAD = 16  # px around a changed part
@@ -40,8 +41,10 @@ REPLACED = 0.3  # a box that shares this much with a new one is that text, grown
 REREAD_SEC = 2.0
 SIZE_PX, SIZE_SHARE = 4, 0.04  # how much a box may differ in width or height and still hold the same text
 RECALL_SEC = 1.0  # text that ended this lately and shows again, moved a little, is not read again
+# A detector box this tall may hold two lines; they are read and followed one by one.
+TWO_LINES, LINE_PART, GAP_ROWS = 44, 0.3, 3
 LOST_SEC = 0.5  # text the detector no longer finds is dropped after this, even when its pixels still hold
-STABLE_SEC = 0.15  # overlay text holds the same pixels in the same place for at least this long (change.Template)
+STABLE_SEC = 0.15  # text is stored when its pixels hold still this long in one place (change.Template, track.py)
 
 
 def probe(video: Path) -> tuple[int, int, float, float]:
@@ -98,7 +101,7 @@ def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> floa
 
 @dataclass
 class _Shown:
-    """One reading of a box for as long as its pixels hold."""
+    """One line of text for as long as its pixels are found."""
 
     box: tuple[int, int, int, int]
     template: Template
@@ -106,14 +109,11 @@ class _Shown:
     read_t: float
     born: int
     seen_t: float  # when the detector last found it
+    run: int  # the number of its template
     frames: int = 0
     settled: bool = False
     ended_t: float = 0.0
-    run: int = 0  # shared by the readings of the same pixels
-    at: float = 0.0  # the frame `box` was measured in
-
-    def __post_init__(self) -> None:
-        self.at = self.seen_t
+    offsets: tuple[int, int, int, int] = (0, 0, 0, 0)  # of the current frame, lss.ocr.change.Template.offsets
 
     @property
     def readable(self) -> bool:
@@ -129,6 +129,25 @@ def _touches(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool
     return w * h >= REPLACED * small
 
 
+def split_lines(grey: Any, box: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
+    """A detector box around two lines -> one box per line, at rows without any text edge between them."""
+    import numpy as np
+
+    x0, y0, x1, y1 = box
+    height = y1 - y0
+    if height < TWO_LINES:
+        return [box]
+    ink = edges(grey[y0:y1, x0:x1]).sum(1)
+    empty = np.flatnonzero(ink <= max(1, 0.02 * (x1 - x0)))
+    gaps = [g for g in np.split(empty, np.flatnonzero(np.diff(empty) > 1) + 1) if len(g) >= GAP_ROWS]
+    for gap in sorted(gaps, key=len, reverse=True):
+        top, bottom = int(gap[0]), int(gap[-1]) + 1
+        if top >= LINE_PART * height and height - bottom >= LINE_PART * height:
+            cut = y0 + (top + bottom) // 2
+            return [*split_lines(grey, (x0, y0, x1, cut)), *split_lines(grey, (x0, cut, x1, y1))]
+    return [box]
+
+
 def _fraction(box: tuple[int, int, int, int], w: int, h: int) -> tuple[float, float, float, float]:
     return (box[0] / w, box[1] / h, box[2] / w, box[3] / h)
 
@@ -136,6 +155,10 @@ def _fraction(box: tuple[int, int, int, int], w: int, h: int) -> tuple[float, fl
 def _same_size(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
     """Boxes of about one size: a caption that got or lost a word is wider or narrower than this allows."""
     return all(abs((a[i + 2] - a[i]) - (b[i + 2] - b[i])) <= SIZE_PX + SIZE_SHARE * (b[i + 2] - b[i]) for i in (0, 1))
+
+
+def _area(box: tuple[int, int, int, int]) -> int:
+    return (box[2] - box[0]) * (box[3] - box[1])
 
 
 def _meet(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
@@ -182,19 +205,15 @@ def _cut(box: tuple[int, int, int, int], part: tuple[int, int, int, int], w: int
 
 
 def read_frames(
-    frames: Iterator[tuple[float, Any]],
-    reader: Reader,
-    fps: float,
-    seen_greys: dict[float, Any] | None = None,
+    frames: Iterator[tuple[float, Any]], reader: Reader, fps: float
 ) -> tuple[list[tuple[float, list[Line]]], dict[str, int]]:
     """Lines of every frame. The text found by the detector is followed from frame to frame by its pixels, back to
-    the frame where it appeared and on to the frame where it changes. `seen_greys` is filled with the half-size grey
-    image of every frame the detector looked at (see `background`)."""
+    the frame where it appeared and on to the frame where it changes, and measured in each of them."""
     import numpy as np
 
     stats = {"frames": 0, "boxes": 0, "recognised": 0, "detections": 0, "crops": 0}
     times: list[float] = []
-    shown_at: list[list[_Shown]] = []
+    shown_at: list[list[tuple[_Shown, Reading, tuple[int, int, int, int]]]] = []
     history: deque[tuple[int, Any]] = deque(maxlen=max(2, round(fps * 2 * DETECT_SEC)))
     alive: list[_Shown] = []
     gone: deque[_Shown] = deque(maxlen=64)  # ended lately: nothing is followed back into the time of these
@@ -202,9 +221,30 @@ def read_frames(
     full_t, scan_t, size = -math.inf, -math.inf, (1, 1)
     dirty: list[tuple[int, int, int, int]] = []  # changed since the last look
     runs = 0
+    tight: dict[int, tuple[int, int, int, int]] = {}  # per run: the text itself where its template has it
 
-    def add(k: int, s: _Shown) -> None:
-        shown_at[k].append(s)
+    def measure_as_before(s: _Shown) -> None:
+        """A new template of text that was just there is placed by where the frame before shows it, so that only real
+        movement makes the two differ, not another cut of the same text."""
+        kept_greys = dict(history)
+        for g in reversed(gone):
+            last = g.born + g.frames - 1
+            if (
+                g.run == s.run
+                or last not in kept_greys
+                or not (_touches(g.box, s.box) and same_state(g.reading.text, s.reading.text))
+            ):  # fmt: skip
+                continue
+            found = s.template.offsets(kept_greys[last])
+            if found is None:
+                continue
+            x0, y0, x1, y1 = tight.setdefault(g.run, g.template.tight(g.box))
+            left, right, top, bottom = (a - b for a, b in zip(g.offsets, found, strict=True))
+            tight[s.run] = (x0 + left, y0 + top, x1 + right, y1 + bottom)
+            return
+
+    def add(k: int, s: _Shown, offsets: tuple[int, int, int, int]) -> None:
+        shown_at[k].append((s, s.reading, offsets))
         s.frames += 1
 
     def backwards(s: _Shown) -> None:
@@ -212,10 +252,11 @@ def read_frames(
         for k, grey in reversed(history):
             if k >= s.born:
                 continue
-            if k < floor or not s.template.holds(grey):
+            found = s.template.offsets(grey) if k >= floor else None
+            if found is None:
                 return
             s.born = k
-            add(k, s)
+            add(k, s, found)
 
     for i, (t, frame) in enumerate(frames):
         stats["frames"] += 1
@@ -229,7 +270,24 @@ def read_frames(
             if first:
                 s.settled = True
                 s.template.settle(grey)
-            if s.template.holds(grey):
+                x0, y0, x1, y1 = s.template.tight(s.box)
+                if (
+                    s.readable
+                    and min((x1 - x0) / (s.box[2] - s.box[0]), (y1 - y0) / (s.box[3] - s.box[1])) < STILL_PART
+                ):
+                    # something that moved was read with it (a book cover over a subtitle): read what stayed
+                    part = np.ascontiguousarray(
+                        frame[max(0, y0 - PAD) : y1 + PAD, max(0, x0 - PAD) : x1 + PAD]
+                    )  # fmt: skip
+                    s.reading = reader.read(part)
+                    stats["recognised"] += 1
+                if s.run not in tight:
+                    measure_as_before(s)
+            found = s.template.offsets(grey)
+            if found is not None:
+                s.offsets = found
+                if found == (0, 0, 0, 0):
+                    s.template.refine(grey)
                 if first:
                     backwards(s)
                 continue
@@ -285,10 +343,8 @@ def read_frames(
                 surface.mark(parts)
                 looked = parts
             dirty = []
-            if seen_greys is not None:
-                seen_greys[t] = grey[::2, ::2].copy()
-            kept, found = [], []
-            for box in boxes:
+            kept, fresh = [], []
+            for box in [line for found_box in boxes for line in split_lines(grey, found_box)]:
                 crop = (max(0, box[0] - PAD), max(0, box[1] - PAD), min(w, box[2] + PAD), min(h, box[3] + PAD))
                 if crop[2] - crop[0] < 4 or crop[3] - crop[1] < 4:
                     continue
@@ -300,12 +356,8 @@ def read_frames(
                     if known not in kept:
                         kept.append(known)
                     continue
-                if old and t - old.read_t < REREAD_SEC - 1e-6:
-                    old.seen_t = t
-                    kept.append(old)
-                    continue
                 if not old:
-                    same = next(
+                    old = next(
                         (
                             s
                             for s in alive
@@ -313,11 +365,11 @@ def read_frames(
                         ),
                         None,
                     )
-                    if same and t - same.read_t < REREAD_SEC - 1e-6:
-                        same.seen_t = t  # its pixels hold: the detector only drew its box a little differently
-                        kept.append(same)
-                        continue
-                    template = Template(grey, crop)
+                if old and t - old.read_t < REREAD_SEC - 1e-6:
+                    old.seen_t = t  # its pixels hold: the detector only drew its box a little differently
+                    kept.append(old)
+                    continue
+                if not old:
                     before = next(
                         (
                             g
@@ -325,75 +377,84 @@ def read_frames(
                             if t - g.ended_t <= RECALL_SEC
                             and t - g.read_t < REREAD_SEC
                             and _touches(g.box, box)
-                            and _same_size(crop, g.template.box)
-                            and g.template.moved(grey, template)
+                            and _same_size(box, g.box)
+                            and g.template.offsets(grey) is not None
                         ),
                         None,
                     )
-                    if before:
-                        runs += 1  # it moved: not the same place
-                        found.append(_Shown(box, template, before.reading, before.read_t, i, t, run=runs))
+                    if before:  # the same text again: its template goes on, so that how it moved is measured
+                        back = _Shown(box, before.template, before.reading, before.read_t, i, t, before.run)
+                        back.offsets = before.template.offsets(grey)
+                        back.box = before.box
+                        fresh.append(back)
                         continue
                 reading = reader.read(np.ascontiguousarray(frame[crop[1] : crop[3], crop[0] : crop[2]]))
                 stats["recognised"] += 1
                 old = old or next((s for s in alive if s not in kept and _overlap(box, s.box) >= SAME_PLACE), None)
-                if old and letters(reading.text) in letters(old.reading.text):
+                if old and (
+                    letters(reading.text) in letters(old.reading.text)
+                    or (_same_size(box, old.box) and same_state(old.reading.text, reading.text))
+                ):
                     # the same pixels hold and nothing new is read: the box wobbled, or a part of the text was found
-                    if letters(reading.text) == letters(old.reading.text):
-                        old.reading = max(old.reading, reading, key=lambda r: r.score)
+                    if reading.score > old.reading.score and len(reading.text) >= len(old.reading.text):
+                        old.reading = reading
                     old.read_t, old.seen_t = t, t
                     kept.append(old)
                     continue
-                # text whose pixels held until now (read again, or grown) goes on; other text starts a run
-                held = old or next((s for s in alive if s not in kept and _touches(s.box, box)), None)
-                runs += held is None
-                found.append(_Shown(box, Template(grey, crop), reading, t, i, t, run=held.run if held else runs))
+                again = next(
+                    (
+                        (g, found)
+                        for g in [*(s for s in alive if s not in kept), *reversed(gone)]
+                        if t - max(g.ended_t, g.seen_t) <= RECALL_SEC
+                        and _touches(g.box, box)
+                        and same_state(g.reading.text, reading.text)
+                        and (found := g.template.offsets(grey)) is not None
+                    ),
+                    None,
+                )
+                if again:  # its old template still shows it: that one goes on, so that only movement is measured
+                    g, found = again
+                    back = _Shown(g.box, g.template, max(g.reading, reading, key=lambda r: r.score), t, i, t, g.run)
+                    back.offsets = found  # not yet settled: it is followed back like a new one
+                    fresh.append(back)
+                    continue
+                runs += 1
+                others = [b for b in [*boxes, *(s.box for s in alive)] if _area(b) < 0.7 * _area(box) and _meet(b, box)]
+                fresh.append(_Shown(box, Template(grey, crop, box, others), reading, t, i, t, runs))
             for s in alive:
                 if s in kept:
                     continue
-                if not any(_meet(s.box, part) for part in looked):
+                replaced = any(_touches(s.box, n.box) for n in fresh)
+                if not replaced and not any(_meet(s.box, part) for part in looked):
                     kept.append(s)
-                elif t - s.seen_t > LOST_SEC or any(_touches(s.box, n.box) for n in [*found, *kept]):
+                elif replaced or t - s.seen_t > LOST_SEC or any(_touches(s.box, n.box) for n in kept):
                     s.ended_t = t
                     gone.append(s)
                 else:
                     kept.append(s)
-            alive = kept + found
+            alive = kept + fresh
         for s in alive:
-            add(i, s)
+            add(i, s, s.offsets)
         history.append((i, grey))
 
-    stable = math.ceil(STABLE_SEC * fps - 1e-6)
     w, h = size
-    length: dict[int, set[int]] = {}
-    for k, found in enumerate(shown_at):
-        for s in found:
-            length.setdefault(s.run, set()).add(k)
-    tight: dict[int, tuple] = {}  # per reading, once
 
-    def line(s: _Shown) -> Line:
-        if id(s) not in tight:
-            tight[id(s)] = _fraction(s.template.tight(s.box), w, h)
-        return Line(_fraction(s.box, w, h), s.reading.text, s.reading.score, len(length[s.run]) >= stable,
-                    tight[id(s)], s.run, s.at)  # fmt: skip
+    def line(s: _Shown, reading: Reading, offsets: tuple[int, int, int, int]) -> Line:
+        if s.run not in tight:
+            tight[s.run] = s.template.tight(s.box)
+        x0, y0, x1, y1 = tight[s.run]
+        left, right, top, bottom = offsets
+        dx, dy = (left + right) / 2, (top + bottom) / 2
+        moved = (s.box[0] + dx, s.box[1] + dy, s.box[2] + dx, s.box[3] + dy)
+        ink = (x0 + left, y0 + top, x1 + right, y1 + bottom)
+        return Line(_fraction(moved, w, h), reading.text, reading.score, _fraction(ink, w, h), s.run)
 
-    out = [(t, [line(s) for s in found if s.readable]) for t, found in zip(times, shown_at, strict=True)]
+    out = [
+        (t, [line(s, r, o) for s, r, o in found if r.score >= MIN_SCORE and letters(r.text)])
+        for t, found in zip(times, shown_at, strict=True)
+    ]
     stats["width"], stats["height"] = size
     return out, stats
-
-
-def background(greys: dict[float, Any]) -> Callable:
-    """For lss.ocr.track.blocks: how the picture around a box moved between two looks of the detector."""
-
-    def moved(t0: float, t1: float, box: tuple[float, float, float, float]) -> tuple[float, float] | None:
-        a, b = greys.get(t0), greys.get(t1)
-        if a is None or b is None:
-            return None
-        h, w = a.shape
-        got = shift(a, b, (round(box[0] * w), round(box[1] * h), round(box[2] * w), round(box[3] * h)))
-        return None if got is None else (got[0] / w, got[1] / h)
-
-    return moved
 
 
 def run_ocr(job_dir: str | Path, *, reader: Reader | None = None, fps: float | None = None,
@@ -410,11 +471,10 @@ def run_ocr(job_dir: str | Path, *, reader: Reader | None = None, fps: float | N
     load = time.monotonic()
     reader = reader or Reader()
     load_sec = time.monotonic() - load
-    greys: dict[float, Any] = {}
-    seen, stats = read_frames((frames or (lambda v: sample(v, fps)))(clip), reader, fps, greys)
+    seen, stats = read_frames((frames or (lambda v: sample(v, fps)))(clip), reader, fps)
     aspect = stats["height"] / max(1, stats["width"])
     stable = math.ceil(STABLE_SEC * fps - 1e-6)
-    found = blocks(seen, 1 / fps, duration, aspect, stable, background(greys))
+    found = blocks(seen, 1 / fps, duration, aspect, stable)
     result = {
         "video": "reframe/clip.mp4",
         "duration_sec": round(duration, 3),

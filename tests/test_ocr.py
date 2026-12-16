@@ -3,17 +3,18 @@
 import importlib.util
 import json
 import math
+import re
 import shutil
 import subprocess
 
 import pytest
 
 from lss.ocr import stage
-from lss.ocr.change import Template, shift
+from lss.ocr.change import Template
 from lss.ocr.engine import Reading
-from lss.ocr.track import Line, best_text, blocks, group_lines, join_lines, kind_of, moves_with_picture, same_text
+from lss.ocr.track import Line, best_text, blocks, join_lines, kind_of, rows, same_text
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import match_speech, overlay_texts, plan, speech_matches, zones
+from lss.subs.burned import match_speech, overlay_texts, plan, speech_matches, translated, zones
 from lss.subs.cues import Unit
 
 STEP = 0.2
@@ -32,24 +33,26 @@ SUB = (0.2, 0.70, 0.8, 0.74)
 SUB2 = (0.25, 0.745, 0.75, 0.785)
 
 
-def test_lines_under_each_other_are_one_block():
-    (block,) = group_lines([Line(SUB2, "with my cat", 0.9), Line(SUB, "first time unboxing", 0.8)])
-    assert block[1] == "first time unboxing with my cat" and block[3] == 2
-    assert block[0] == (0.2, 0.70, 0.8, 0.785)
-    apart = group_lines([Line(SUB, "a line", 0.9), Line((0.2, 0.2, 0.8, 0.24), "a title", 0.9)])
-    assert [b[1] for b in apart] == ["a title", "a line"]
+def test_every_line_has_its_own_box():
+    got = rows([Line(SUB2, "with my cat", 0.9), Line(SUB, "first time unboxing", 0.8)])
+    assert [(line.text, line.box) for line, _ in got] == [("first time unboxing", SUB), ("with my cat", SUB2)]
+    found = blocks(frames((0.0, 2.0, [(SUB, "first time unboxing"), (SUB2, "with my cat")])), STEP, 6.0)
+    assert [(b["id"], b["text"], b["lines"], b["box"]) for b in found] == [
+        (0, "first time unboxing", 1, list(SUB)),
+        (1, "with my cat", 1, list(SUB2)),
+    ]
     assert join_lines(["猫が", "来た"]) == "猫が来た" and join_lines(["a", "猫"]) == "a 猫"
     # a piece of a line found twice by the detector is not a second line
-    (only,) = group_lines([Line(SUB, "they'll be talking", 0.9), Line((0.5, 0.705, 0.7, 0.735), "talk", 0.9)])
-    assert only[1] == "they'll be talking"
+    ((only, _),) = rows([Line(SUB, "they'll be talking", 0.9), Line((0.5, 0.705, 0.7, 0.735), "talk", 0.9)])
+    assert only.text == "they'll be talking"
     # a line the detector cut in two: apart, or overlapping (as found in a real reel at 540 x 960)
     cut = [Line((0.178, 0.359, 0.396, 0.407), "*noises o", 0.9), Line((0.465, 0.371, 0.694, 0.4), "ure adorat", 0.8)]
-    (one,) = group_lines(cut)
-    assert one[1] == "*noises o ure adorat" and one[0] == (0.178, 0.359, 0.694, 0.407) and one[3] == 1
+    ((one, pieces),) = rows(cut)
+    assert one.text == "*noises o ure adorat" and one.box == (0.178, 0.359, 0.694, 0.407) and len(pieces) == 2
     cut = [Line((0.178, 0.36, 0.431, 0.406), "*noises of", 0.9), Line((0.415, 0.365, 0.813, 0.406), "f pure", 0.9)]
-    assert len(group_lines(cut)) == 1
+    assert len(rows(cut)) == 1
     far = [Line((0.05, 0.36, 0.3, 0.4), "left", 0.9), Line((0.7, 0.36, 0.95, 0.4), "right", 0.9)]
-    assert len(group_lines(far)) == 2  # two texts on one level
+    assert len(rows(far)) == 2  # two texts on one level
 
 
 def test_a_subtitle_gets_its_exact_time_and_box():
@@ -73,35 +76,21 @@ def test_a_caption_shown_word_by_word_is_one_block_with_all_its_words():
 def test_a_title_wiped_off_line_by_line_stays_one_block():
     title = [(SUB, "first time unboxing"), (SUB2, "antimatter with my cat")]
     wiped = [((0.2, 0.70, 0.35, 0.74), "firs"), ((0.25, 0.745, 0.4, 0.785), "antima")]
-    (b,) = blocks(frames((0.0, 4.0, title), (4.0, 4.6, wiped)), STEP, 6.0)
-    assert b["text"] == "first time unboxing antimatter with my cat" and b["end"] == 4.6 and b["lines"] == 2
+    top, bottom = blocks(frames((0.0, 4.0, title), (4.0, 4.6, wiped)), STEP, 6.0)
+    assert (top["text"], bottom["text"]) == ("first time unboxing", "antimatter with my cat")
+    assert top["start"] == bottom["start"] == 0.0 and top["end"] >= 4.0 and bottom["end"] >= 4.0
 
 
-def test_a_list_written_line_by_line_has_a_state_per_line():
-    """Twingo (review 2026-12-16): "Christmas List: BMW / Twingo / YOU" is written item by item. The translation
-    named the last item seconds before it was written, because the block had only its final text."""
-    head, bmw, twingo, you = (
+def test_a_list_written_line_by_line_has_a_block_per_line():
+    """Twingo (review 2026-12-16): the translation named the last item seconds before it was written."""
+    head, bmw, twingo = (
         ((0.2, 0.27, 0.78, 0.31), "Christmas List:"),
         ((0.25, 0.32, 0.5, 0.36), "BMW"),
         ((0.25, 0.37, 0.55, 0.41), "Twingo"),
-        ((0.25, 0.42, 0.45, 0.46), "YOU"),
     )
-    shown = [(0.0, 2.0, [head, bmw]), (2.0, 3.0, [head, bmw, twingo]), (3.0, 3.2, [head, bmw])]  # a line missed
-    shown += [(3.2, 5.2, [head, bmw, twingo]), (5.2, 9.0, [head, bmw, twingo, you])]  # for a frame: no new state
-    (b,) = blocks(frames(*shown, until=9.0), STEP, 9.0)
-    assert b["text"] == "Christmas List: BMW Twingo YOU"
-    assert b["states"] == [
-        {"t": 0.0, "text": "Christmas List: BMW"},
-        {"t": 2.0, "text": "Christmas List: BMW Twingo"},
-        {"t": 5.2, "text": "Christmas List: BMW Twingo YOU"},
-    ]
-    # a caption shown word by word on one line, and a block wiped off, have one state only
-    words = [
-        (1.0 + 0.4 * i, 1.4 + 0.4 * i, [((0.2, 0.7, 0.3 + 0.2 * i, 0.74), w)]) for i, w in enumerate(["a", "a b c"])
-    ]
-    assert "states" not in blocks(frames(*words), STEP, 6.0)[0]
-    title = [(SUB, "first time unboxing"), (SUB2, "antimatter with my cat")]
-    assert "states" not in blocks(frames((0.0, 4.0, title), (4.0, 4.6, title[:1])), STEP, 6.0)[0]
+    shown = [(0.0, 2.0, [head, bmw]), (2.0, 6.0, [head, bmw, twingo])]
+    got = [(b["text"], b["start"]) for b in blocks(frames(*shown), STEP, 6.0)]
+    assert got == [("Christmas List:", 0.0), ("BMW", 0.0), ("Twingo", 2.0)]
 
 
 def test_misreadings_and_gaps():
@@ -117,14 +106,12 @@ def test_misreadings_and_gaps():
 
 def test_what_is_overlay_text():
     still = [SUB] * 5
-    assert kind_of("hello there", still, 1, 0.0, 2.0, 12.0) == "subtitle"
-    assert kind_of("POV: making friends", still, 1, 0.0, 11.0, 12.0) == "title"
-    moving = [(0.2, 0.3 + 0.02 * i, 0.5, 0.34 + 0.02 * i) for i in range(5)]
-    assert kind_of("EXIT", moving, 1, 0.0, 2.0, 12.0) == "scene"  # moves with the camera
-    assert kind_of("tiny print", [(0.4, 0.5, 0.6, 0.51)] * 3, 1, 0.0, 2.0, 12.0) == "scene"
-    assert kind_of("@someone", [(0.03, 0.9, 0.3, 0.94)] * 3, 1, 0.0, 2.0, 12.0) == "scene"  # off to the side
-    assert kind_of("寺", [(0.5, 0.9, 0.7, 0.95)] * 3, 1, 0.0, 2.0, 12.0) == "scene"  # one letter
-    assert kind_of("cut off sign", [(0.3, 0.95, 0.7, 0.999)] * 3, 1, 0.0, 2.0, 12.0) == "scene"  # at the edge
+    assert kind_of("hello there", still, 0.0, 2.0, 12.0) == "subtitle"
+    assert kind_of("POV: making friends", still, 0.0, 11.0, 12.0) == "title"
+    assert kind_of("tiny print", [(0.4, 0.5, 0.6, 0.51)] * 3, 0.0, 2.0, 12.0) == "scene"
+    assert kind_of("@someone", [(0.03, 0.9, 0.3, 0.94)] * 3, 0.0, 2.0, 12.0) == "scene"  # off to the side
+    assert kind_of("寺", [(0.5, 0.9, 0.7, 0.95)] * 3, 0.0, 2.0, 12.0) == "scene"  # one letter
+    assert kind_of("cut off sign", [(0.3, 0.95, 0.7, 0.999)] * 3, 0.0, 2.0, 12.0) == "scene"  # at the edge
 
 
 FPS = 30
@@ -207,25 +194,103 @@ def test_a_short_word_gets_its_own_frames_and_a_flash_is_dropped():
     assert [(b["text"], b["start"], b["end"]) for b in found] == [("does", 0.467, 0.667)]
 
 
-@pytest.mark.parametrize(("fps", "frames"), [(30, 5), (60, 9)])
-def test_overlay_text_holds_still_for_at_least_a_sixth_of_a_second(fps, frames):
-    line = Line((0.3, 0.6, 0.7, 0.66), "hello there", 0.9)
-    shaky = Line(line.box, line.text, line.score, still=False)
-    short = [(i / fps, [line] if i < frames - 1 else []) for i in range(30)]
-    assert blocks(short, 1 / fps, 1.0, min_frames=frames) == []
-    held = [(i / fps, [line] if i < frames else []) for i in range(30)]
-    assert blocks(held, 1 / fps, 1.0, min_frames=frames)[0]["kind"] == "subtitle"
-    moved = [(i / fps, [shaky] if i < frames else []) for i in range(30)]
-    assert blocks(moved, 1 / fps, 1.0, min_frames=frames)[0]["kind"] == "scene"  # its pixels never held
-
-
-def test_text_that_moves_with_the_picture_is_part_of_the_scene():
+def test_text_that_moves_with_the_picture_is_not_stored():
     found, _ = _blocks((0, 60, "hello", 30, 200, 2), seconds=2.0)
-    assert found and all(b["kind"] == "scene" for b in found), found
-    held = [(0.3 + 0.001 * i, 0.5 + 0.0015 * i, 0.55 + 0.001 * i, 0.54 + 0.0015 * i) for i in range(20)]
-    assert kind_of("DEATH NOTE", held, 1, 0.0, 2.0, 12.0) == "scene"  # drifts across and down
-    wider = [(0.3, 0.5, 0.45 + 0.01 * i, 0.54) for i in range(20)]
-    assert kind_of("a caption that grows", wider, 1, 0.0, 2.0, 12.0) == "subtitle"
+    assert found == []
+    found, _ = _blocks((0, 60, "hello", 30, 200, 2), (0, 60, "finger", 75, 300, 0), seconds=2.0)
+    assert [b["text"] for b in found] == ["finger"]  # the caption beside it stays
+
+
+def _still(boxes, text="DEATH NOTE", step=1 / 30):
+    """blocks() of one line with these boxes in turn, given in px of the 540 x 960 grid."""
+    shown = [
+        (i * step, [Line((a / 540, b / 960, c / 540, d / 960), text, 0.9, run=1)])
+        for i, (a, b, c, d) in enumerate(boxes)
+    ]
+    return blocks(shown, step, len(boxes) * step, min_frames=5)
+
+
+BOX = (100, 600, 300, 640)
+
+
+def _moved(dx=0, dy=0, dw=0, dh=0):
+    return (BOX[0] + dx, BOX[1] + dy, BOX[2] + dx + dw, BOX[3] + dy + dh)
+
+
+def test_the_stillness_tolerance():
+    """The centre varies by at most 3 px, width and height by at most 6 px from their median."""
+    assert _still([BOX] * 6 + [_moved(dx=3, dy=3)] * 6)
+    assert _still([BOX] * 6 + [_moved(dx=4)] * 6) == [] == _still([BOX] * 6 + [_moved(dy=4)] * 6)
+    assert _still([BOX] * 8 + [_moved(dx=-3, dw=6)] * 3)
+    assert _still([BOX] * 8 + [_moved(dx=-4, dw=8)] * 3) == []  # resized about its centre
+    assert _still([BOX] * 8 + [_moved(dy=-4, dh=8)] * 3) == []
+    assert _still([_moved(dy=i // 3) for i in range(30)]) == []  # a slow drift
+    assert _still([BOX] * 10 + [_moved(dy=9)] * 3 + [BOX] * 10) == []  # shaken and back
+    assert _still([BOX] * 40 + [_moved(dx=8)] * 2) == []  # late movement drops the whole appearance
+
+
+def test_a_part_of_a_line_read_on_its_own_is_not_stored_twice():
+    whole = Line((0.2, 0.3, 0.8, 0.36), "Peak Audi Experience", 0.9, run=1)
+    part = Line((0.2, 0.3, 0.5, 0.36), "Peak Audi Ex", 0.9, run=2)
+    shown = [(i / 30, [whole, part] if 10 <= i < 20 else [whole]) for i in range(40)]
+    assert [b["text"] for b in blocks(shown, 1 / 30, 2.0, min_frames=5)] == ["Peak Audi Experience"]
+
+
+def test_a_quiet_read_of_a_piece_of_a_moving_thing_is_not_stored():
+    cover = [(i / 30, [Line((0.3 + i / 200, 0.3, 0.6 + i / 200, 0.36), "XEATZ NTE", 0.9, run=1)]) for i in range(20)]
+    piece = [(i / 30, [Line((0.5, 0.42, 0.56, 0.45), "水", 0.9, run=1)]) for i in range(26, 32)]
+    assert blocks(cover + piece, 1 / 30, 2.0, min_frames=5) == []
+    other = [(t, [Line(x.box, x.text, x.score, run=2) for x in lines]) for t, lines in piece]
+    assert [b["text"] for b in blocks(cover + other, 1 / 30, 2.0, min_frames=5)] == ["水"]
+
+
+def test_rows_and_props_that_overlap():
+    def cover(i):
+        return Line((0.1, 0.55 + 0.004 * i, 0.9, 0.7 + 0.004 * i), "XEATX NOTE", 0.9, run=1)
+
+    top = Line((0.2, 0.68, 0.8, 0.71), "you can't spell death", 0.9, run=2)
+    low = Line((0.3, 0.715, 0.7, 0.745), "without eat.", 0.9, run=3)
+    found = blocks([(i / 30, [cover(i), top, low]) for i in range(30)], 1 / 30, 1.0, min_frames=5)
+    assert [b["text"] for b in found] == ["you can't spell death", "without eat."]
+
+
+def test_a_box_around_two_lines_is_split_between_them():
+    np = pytest.importorskip("numpy")
+    grey = np.full((200, 200), 100, np.uint8)
+    for top in (40, 80):
+        grey[top : top + 24, 20:180:6] = 250
+    assert stage.split_lines(grey, (10, 36, 190, 108)) == [(10, 36, 190, 72), (10, 72, 190, 108)]
+    assert stage.split_lines(grey, (10, 36, 190, 68)) == [(10, 36, 190, 68)]
+
+
+def test_a_translation_box_keeps_off_the_line_next_to_it():
+    def block(i, top, text, end=2.0):
+        return {"id": i, "start": 0.0, "end": end, "text": text, "kind": "subtitle", "script": "Latn", "lang": None,
+                "box": [0.2, top, 0.8, top + 0.04], "frames": []}  # fmt: skip
+
+    entries = plan({"blocks": [block(0, 0.6, "first line here"), block(1, 0.642, "second line here")]}, "ja")
+    entries = translated(entries, ["いちぎょうめ", "にぎょうめです"], "ja")
+    ass = build_ass(overlay_texts(entries, "ja", 3.0), "ja", 3.0)
+    events = [x.split(",", 9) for x in ass.splitlines() if x.startswith("Dialogue") and "Replacement" in x]
+    assert sorted({e[4] for e in events}) == ["ocr0", "ocr1"]  # each drawn box says whose it is
+    spans = {}
+    for e in events:
+        if m := re.search(r"pos\((\d+),(\d+)\).*m 0 0 l (\d+) 0 \d+ (\d+)", e[9]):
+            spans[e[4]] = (int(m[2]), int(m[2]) + int(m[4]))
+    assert spans["ocr0"][0] <= 1152 and spans["ocr1"][1] >= 1309  # each covers its line: 1152-1229, 1233-1309
+    assert spans["ocr0"][1] <= spans["ocr1"][0]  # and neither box reaches over the other
+    assert {e[0] for e in events} == {"Dialogue: 0", "Dialogue: 1"}  # every box under every text
+
+
+def test_a_line_is_a_part_of_another_only_where_it_is():
+    def block(i, top, text):
+        return {"id": i, "start": 0.0, "end": 2.0, "text": text, "kind": "subtitle", "script": "Latn", "lang": None,
+                "box": [0.2, top, 0.8, top + 0.04], "frames": []}  # fmt: skip
+
+    apart = plan({"blocks": [block(0, 0.6, "eat note"), block(1, 0.7, "an eat note here")]}, "ja")
+    assert [e["action"] for e in apart] == ["translate", "translate"]
+    over = plan({"blocks": [block(0, 0.6, "eat note"), block(1, 0.6, "an eat note here")]}, "ja")
+    assert [e["action"] for e in over] == ["keep", "translate"]
 
 
 def test_the_stored_box_is_the_text_not_the_detectors_margin():
@@ -245,10 +310,10 @@ def test_text_moved_a_few_px_is_not_read_again():
     frames = [f for _, f in _video((0, 1, "hello", 75, 300, 0), (1, 2, "hello", 79, 302, 0), seconds=2 / FPS)]
     greys = [np.ascontiguousarray(f[..., 1]) for f in frames]
     old, new = Template(greys[0], (71, 296, 199, 328)), Template(greys[1], (75, 298, 203, 330))
-    assert not old.holds(greys[1]) and old.moved(greys[1], new)
+    assert old.offsets(greys[1]) == (4, 4, 2, 2) and new.offsets(greys[1]) == (0, 0, 0, 0)
     (other,) = [f for _, f in _video((0, 1, "finger", 75, 300, 0), seconds=1 / FPS)]
     grey = np.ascontiguousarray(other[..., 1])
-    assert not old.moved(grey, Template(grey, (71, 296, 199, 328)))
+    assert old.offsets(grey) is None
 
 
 def test_a_caption_without_its_first_word_is_the_next_caption():
@@ -321,12 +386,24 @@ def test_a_replacement_splits_and_a_caption_that_grows_does_not():
 
     assert len(blocks(seen("they'll be talking", 2), 1 / 30, 1.0, min_frames=5)) == 1  # words added
     assert len(blocks(seen("they'llbe", 2), 1 / 30, 1.0, min_frames=5)) == 2  # other text on other pixels
-    assert len(blocks(seen("they'llbe", 1), 1 / 30, 1.0, min_frames=5)) == 1  # the old pixels hold
+    same = [(i / 30, [Line(box, "they'll" if i < 15 else "theyll", 0.9, run=1)]) for i in range(30)]
+    assert len(blocks(same, 1 / 30, 1.0, min_frames=5)) == 1  # a misread letter: the old pixels hold
+
+
+def test_the_same_text_shown_again_after_others_is_a_new_block():
+    found, _ = _blocks(
+        (0, 15, "hello", 75, 300, 0), (15, 24, "finger", 75, 300, 0), (24, 40, "hello", 75, 300, 0), seconds=2.0
+    )
+    assert [(b["text"], b["start"], b["end"]) for b in found] == [
+        ("hello", 0.0, 0.5),
+        ("finger", 0.5, 0.8),
+        ("hello", 0.8, 1.333),
+    ]
 
 
 def test_two_short_stretches_with_a_gap_are_not_a_subtitle():
     found, _ = _blocks((10, 13, "does", 75, 300, 0), (15, 18, "does", 75, 300, 0), seconds=1.0)
-    assert all(b["kind"] == "scene" for b in found), found
+    assert found == [], found
 
 
 def test_a_faint_flash_ends_with_its_pixels():
@@ -337,47 +414,6 @@ def test_a_faint_flash_ends_with_its_pixels():
     template = Template(faint, (10, 30, 90, 70))
     assert template.holds(faint) and not template.holds(flat)
     assert not Template(flat, (10, 30, 90, 70)).holds(flat)  # nothing to tell by: no evidence, no hold
-
-
-def test_the_picture_moving_with_a_box_makes_it_scene():
-    at = {i / 10: (0.3 + 0.01 * i, 0.5, 0.6 + 0.01 * i, 0.54) for i in range(5)}  # one axis only
-    frames = [(t, [Line(box, "DEATH NOTE", 0.9, at=t)]) for t, box in at.items()]
-
-    def follows(t0, t1, box):
-        return (0.1 * (t1 - t0), 0.0)
-
-    def kinds(background):
-        return [b["kind"] for b in blocks(frames, 0.1, 1.0, background=background)]
-
-    assert kinds(follows) == ["scene"]
-    assert kinds(lambda *a: (0.0, 0.0)) == kinds(None) == ["subtitle"]  # the picture stands still
-    grows = {t: (0.3, 0.5, 0.6 + t / 10, 0.54) for t in at}
-    assert not moves_with_picture(grows, follows)
-
-
-def test_a_cover_read_while_held_still_is_scene_and_the_captions_stay():
-    def cover(i):
-        return Line((0.3 + 0.01 * i, 0.3 + 0.012 * i, 0.6 + 0.01 * i, 0.34 + 0.012 * i), "DEATH NOTE", 0.9)
-
-    said = Line((0.2, 0.7, 0.8, 0.74), "why is my death note here", 0.9)
-    shown = [(i / 10, [cover(i)]) for i in range(8)]
-    shown += [(2 + i / 10, [said, Line((0.3, 0.3, 0.6, 0.34), "XEATH NOTE", 0.9)]) for i in range(8)]
-    shown += [(2.8 + i / 10, [said]) for i in range(8)]
-    found = blocks(shown, 0.1, 6.0)
-    assert [(b["text"], b["kind"]) for b in found] == [
-        ("DEATH NOTE", "scene"),
-        ("XEATH NOTE", "scene"),
-        ("why is my death note here", "subtitle"),
-    ]
-
-
-def test_the_shift_of_the_picture_is_measured_around_the_box():
-    np = pytest.importorskip("numpy")
-    picture = np.random.default_rng(1).integers(0, 255, (30, 20)).astype(np.uint8)
-    before = np.repeat(np.repeat(picture, 8, 0), 8, 1)
-    after = np.roll(before, (3, 5), (0, 1))
-    assert shift(before, after, (60, 100, 100, 120)) == (5, 3)
-    assert shift(np.full((240, 160), 9, np.uint8), after, (60, 100, 100, 120)) is None
 
 
 @pytest.mark.parametrize(("seconds", "translate"), [(0.15, False), (0.599, False), (0.6, True)])

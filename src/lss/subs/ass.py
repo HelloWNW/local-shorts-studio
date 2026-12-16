@@ -274,8 +274,15 @@ def _replacement(c: Mapping, lang: str, layout: Layout, font: Font, size: float)
         y1, y2 = max(layout.top, round(layout.y(top))), min(HEIGHT - layout.bottom, round(layout.y(bottom)))
         w, h = x2 - x1, y2 - y1
         if w > 0 and h > 0:  # a margin, so no edge of the original glyphs shows around the box
+            above, below = y1 - REPLACE_PAD, y2 + REPLACE_PAD
+            for x, y, (l2, t2, r2, b2) in c.get("beside") or []:
+                if x < b and y > a and l2 * WIDTH < x2 and r2 * WIDTH > x1:  # the line above or below: half the gap
+                    if (t2 + b2) / 2 < (top + bottom) / 2:
+                        above = max(above, min(y1, round((layout.y(b2) + y1) / 2)))
+                    else:
+                        below = min(below, max(y2, round((layout.y(t2) + y2) / 2)))
             x1, x2 = max(0, x1 - REPLACE_PAD), min(WIDTH, x2 + REPLACE_PAD)
-            y1, y2 = max(layout.top, y1 - REPLACE_PAD), min(HEIGHT - layout.bottom, y2 + REPLACE_PAD)
+            y1, y2 = max(layout.top, above), min(HEIGHT - layout.bottom, below)
             w, h = x2 - x1, y2 - y1
         if end <= start or w <= 0 or h <= 0:
             continue
@@ -289,8 +296,9 @@ def _replacement(c: Mapping, lang: str, layout: Layout, font: Font, size: float)
         px = max(1, px)
         x, y = round((x1 + x2) / 2), round((y1 + y2) / 2)
         tags = rf"{{\an5\pos({x},{y})\clip({x1},{y1},{x2},{y2})\fs{px}\1c&HFFFFFF&\alpha&H00&}}"
-        events.append((start, end, "Replacement", rect))
-        events.append((start, end, "Replacement", tags + ass_escape("\n".join(rows))))
+        ident = f"ocr{c['id']}" if c.get("id") is not None else ""
+        events.append((start, end, "Replacement", rect, 0, ident))  # every box under every text
+        events.append((start, end, "Replacement", tags + ass_escape("\n".join(rows)), 1, ident))
     return events
 
 
@@ -476,10 +484,10 @@ def build_ass(
             body = f"{{\\c{colour}{small}}}{ass_escape(label)}:{{\\c{back}}}\\N{body}"
         events.append((c["start"], c["end"], kind.style, f"{{{tags}}}{body}"))
 
-    rows = [
-        f"Dialogue: 0,{ass_time(a)},{ass_time(b)},{name},,0,0,0,,{text}"
-        for a, b, name, text in sorted(events, key=lambda e: e[0])
-    ]
+    rows = []
+    for a, b, name, text, *more in sorted(events, key=lambda e: e[0]):
+        layer, ident = more or (0, "")
+        rows.append(f"Dialogue: {layer},{ass_time(a)},{ass_time(b)},{name},{ident},0,0,0,,{text}")
     fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     return "\n".join([header, "", "[Events]", fmt, *rows]) + "\n"
 

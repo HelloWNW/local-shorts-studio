@@ -2,7 +2,8 @@
 
 A burned-in subtitle is drawn on the same pixels of every frame it is shown in, while the picture behind it moves. A
 `Template` remembers the strong edges of a text box (the glyph outlines); `changed` is the share of them that no longer
-have their grey value. `Surface` notices edges that newly hold still anywhere in the frame: text that just appeared.
+have their grey value, and `offsets` finds where each side of the text is now. `Surface` notices edges that newly
+hold still anywhere in the frame: text that just appeared.
 Frames here are grey uint8 arrays (the green channel of the RGB frame).
 """
 
@@ -17,8 +18,14 @@ CHANGED = 0.3  # share of a box's glyph pixels that differ: other text (compress
 STATIC_LEFT = 0.3  # share of the edges that hold still in the next frame for the template to be trusted
 MIN_PIXELS = 24  # a template with fewer pixels cannot tell anything
 FAINT_EDGE, FAINT_GREY = 24, 12  # the same two steps for text too faint for EDGE and SAME_GREY
-SHIFT = 6  # px: how far `moved` looks
-MOVED = 0.2  # share of the old glyph pixels that may differ there
+FAINT_SHARE = 0.02  # text with fewer strong edges than this share of its box is faint
+REACH = 8  # px: how far `offsets` looks for a side of the text
+QUIET = 0.1  # share of differing glyph pixels up to which the text has not moved at all
+KEPT_REACH = 0.85  # share of its width and height that a refined template keeps
+MATCH = 0.2  # share of differing pixels at which a side is found somewhere else
+BETTER = 0.1  # how much better than in place a side must be seen elsewhere to have moved: less is noise behind it
+SEARCH_PIXELS = 700  # glyph pixels of one side compared per offset, at most
+INSIDE = 2  # px around the text box whose edges are its own (a line right above or below is not)
 INK, INK_PAD = 2, 0.08  # pixels that make a row or column part of the text; margin, of the detector box's height
 
 CELL = 32  # px of the half-size frame: the grid of `Surface`
@@ -40,19 +47,44 @@ def edges(grey: Any, step: int = EDGE) -> Any:
     return out
 
 
+def _reach(mask: Any, axis: int) -> int:
+    """How far the set pixels of `mask` reach across `axis`: width for 0, height for 1."""
+    used = mask.any(axis=axis).nonzero()[0]
+    return int(used[-1] - used[0]) + 1 if used.size else 0
+
+
 class Template:
     """The glyph pixels of a text box (pixel coordinates x0, y0, x1, y1) as one frame shows them."""
 
-    def __init__(self, grey: Any, box: tuple[int, int, int, int]):
+    def __init__(
+        self,
+        grey: Any,
+        box: tuple[int, int, int, int],
+        text: tuple[int, int, int, int] | None = None,
+        others: Sequence[tuple[int, int, int, int]] = (),
+    ):
+        """`box`: the pixels looked at. `text`: the detector's box in it, whose edges alone are the template, without
+        those of `others` (lines lying across it)."""
         import numpy as np
 
         self.box = box
         x0, y0, x1, y1 = box
         crop = grey[y0:y1, x0:x1]
-        self.mask, self.tolerance = edges(crop), SAME_GREY
-        if self.mask.sum() < MIN_PIXELS:
-            self.mask, self.tolerance = edges(crop, FAINT_EDGE), FAINT_GREY
+        own = np.ones(crop.shape, bool)
+        if text:
+            own[:] = False
+            own[
+                max(0, text[1] - INSIDE - y0) : text[3] + INSIDE - y0,
+                max(0, text[0] - INSIDE - x0) : text[2] + INSIDE - x0,
+            ] = True
+        for o in others:
+            own[max(0, o[1] - y0) : max(0, o[3] - y0), max(0, o[0] - x0) : max(0, o[2] - x0)] = False
+        self.mask, self.tolerance = edges(crop) & own, SAME_GREY
+        if self.mask.sum() < max(MIN_PIXELS, FAINT_SHARE * own.sum()):  # too faint for the usual steps
+            self.mask, self.tolerance = edges(crop, FAINT_EDGE) & own, FAINT_GREY
         self.values = crop.astype(np.int16)
+        self._sides: list[tuple[Any, Any, Any]] | None = None
+        self.full: int | None = None  # pixels of the template before `refine`
 
     def _differ(self, grey: Any) -> Any:
         import numpy as np
@@ -65,7 +97,17 @@ class Template:
         Left as it is when hardly any do (the text changed in that very frame)."""
         still = self.mask & ~self._differ(grey)
         if still.sum() >= max(MIN_PIXELS, STATIC_LEFT * self.mask.sum()):
-            self.mask = still
+            self.mask, self._sides = still, None
+
+    def refine(self, grey: Any) -> None:
+        """Of a frame that shows the text in place: edges that changed were the picture behind it, not the text."""
+        still = self.mask & ~self._differ(grey)
+        if self.full is None:
+            self.full = int(self.mask.sum())
+        enough = still.sum() >= max(MIN_PIXELS, STATIC_LEFT * self.full) and still.sum() < self.mask.sum()
+        # a part of what was read is not it: the edges left have to reach as far as before
+        if enough and all(_reach(still, axis) >= KEPT_REACH * _reach(self.mask, axis) for axis in (0, 1)):
+            self.mask, self._sides = still, None
 
     def changed(self, grey: Any) -> float:
         """Share of the glyph pixels that differ in `grey` (0: the same text in the same place). 1 without enough
@@ -93,35 +135,59 @@ class Template:
         )
         return out if out[0] < out[2] and out[1] < out[3] else within
 
-    def holds(self, grey: Any) -> bool:
-        return self.changed(grey) <= CHANGED
+    def offsets(self, grey: Any) -> tuple[int, int, int, int] | None:
+        """How far the left, right, top and bottom of the text are from where the template has them, in px: the two
+        halves across and the two halves down are looked for on their own, so that text that grows or shrinks shows.
+        None when a half is nowhere within REACH: these are other pixels."""
+        changed = self.changed(grey)
+        if changed <= QUIET:
+            return (0, 0, 0, 0)
+        if int(self.mask.sum()) < MIN_PIXELS:
+            return None
+        found = [self._find(grey, side) for side in self._halves()]
+        if any(f is None for f in found):
+            return None
+        left, right, top, bottom = found
+        return (left[0], right[0], top[1], bottom[1])
 
-    def moved(self, grey: Any, new: Template) -> bool:
-        """Whether `new`, of the frame `grey`, shows the glyphs of this one a few px away: text on something that
-        moves, not other text. Both ways round: the old glyphs are there, and the new box has few others."""
+    def holds(self, grey: Any) -> bool:
+        return self.offsets(grey) is not None
+
+    def _halves(self) -> list[tuple[Any, Any, Any]]:
+        """(rows, columns, grey values) of the glyph pixels of the left, right, top and bottom half, in the frame."""
         import numpy as np
 
-        total, x0, y0, x1, y1 = int(self.mask.sum()), *self.box
-        if total < MIN_PIXELS:
-            return False
+        if self._sides is None:
+            rows, cols = np.nonzero(self.mask)
+            values = self.values[rows, cols]
+            middle_x, middle_y = (cols.min() + cols.max()) / 2, (rows.min() + rows.max()) / 2
+            self._sides = []
+            for part in (cols <= middle_x, cols > middle_x, rows <= middle_y, rows > middle_y):
+                picked = np.flatnonzero(part)
+                picked = picked[:: max(1, len(picked) // SEARCH_PIXELS)]
+                self._sides.append((rows[picked] + self.box[1], cols[picked] + self.box[0], values[picked]))
+        return self._sides
+
+    def _find(self, grey: Any, side: tuple[Any, Any, Any]) -> tuple[int, int] | None:
+        """(dx, dy) at which the pixels of one half are seen best, the smallest of equal ones; None: nowhere."""
+        import numpy as np
+
+        rows, cols, values = side
+        if not len(rows):
+            return (0, 0)
         h, w = grey.shape
-        for dy in range(-SHIFT, SHIFT + 1, 2):
-            for dx in range(-SHIFT, SHIFT + 1, 2):
-                if x0 + dx < 0 or y0 + dy < 0 or x1 + dx > w or y1 + dy > h:
-                    continue
-                there = grey[y0 + dy : y1 + dy, x0 + dx : x1 + dx].astype(np.int16)
-                if (self.mask & (np.abs(there - self.values) > SAME_GREY)).sum() > MOVED * total:
-                    continue
-                # the other way: the new glyph pixels, looked up in the old picture
-                rows, cols = np.nonzero(new.mask)
-                oy, ox = rows + new.box[1] - y0 - dy, cols + new.box[0] - x0 - dx
-                inside = (oy >= 0) & (ox >= 0) & (oy < y1 - y0) & (ox < x1 - x0)
-                differ = (
-                    np.abs(new.values[rows[inside], cols[inside]] - self.values[oy[inside], ox[inside]]) > SAME_GREY
-                )
-                if differ.sum() + (~inside).sum() <= CHANGED * len(rows):
-                    return True
-        return False
+        steps = np.arange(-REACH, REACH + 1)
+        dy, dx = (g.ravel() for g in np.meshgrid(steps, steps, indexing="ij"))
+        r = np.clip(rows[None, :] + dy[:, None], 0, h - 1)
+        c = np.clip(cols[None, :] + dx[:, None], 0, w - 1)
+        differ = (np.abs(grey[r, c].astype(np.int16) - values) > self.tolerance).mean(1)
+        far = np.abs(dx) + np.abs(dy)
+        best = np.lexsort((far, differ))[0]
+        here = int(np.flatnonzero(far == 0)[0])
+        if differ[here] - differ[best] < BETTER:
+            best = here
+        # in place, as much may differ as of other text never does; somewhere else, only a good match counts
+        return (int(dx[best]), int(dy[best])) if differ[best] <= (CHANGED if best == here else MATCH) else None
 
 
 class Surface:
@@ -197,35 +263,3 @@ def regions(cells: Any) -> list[tuple[int, int, int, int]]:
         rows, cols = [r for r, _ in group], [c for _, c in group]
         out.append((min(cols) * side, min(rows) * side, (max(cols) + 1) * side, (max(rows) + 1) * side))
     return sorted(out)
-
-
-def shift(before: Any, after: Any, box: tuple[int, int, int, int], reach: int = 24) -> tuple[int, int] | None:
-    """How far (dx, dy, in px of these grey images) the picture around `box` moved from `before` to `after`; the
-    text itself is left out. None when the surroundings are too flat or match nowhere."""
-    import numpy as np
-
-    h, w = before.shape
-    x0, y0, x1, y1 = box
-    pad = max(12, y1 - y0)
-    left, top, right, bottom = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
-    patch = before[top:bottom, left:right].astype(np.int16)
-    ring = np.ones(patch.shape, bool)
-    ring[max(0, y0 - top) : y1 - top, max(0, x0 - left) : x1 - left] = False
-    if ring.sum() < MIN_PIXELS or patch[ring].std() < 6:
-        return None
-    rows, cols = np.nonzero(ring)
-    values = patch[rows, cols]
-    rows, cols = rows + top, cols + left
-    flat = after.astype(np.int16).ravel()
-
-    def error(dx: int, dy: int) -> float:
-        r, c = rows + dy, cols + dx
-        inside = (r >= 0) & (c >= 0) & (r < h) & (c < w)
-        if inside.sum() < len(values) / 2:
-            return np.inf
-        return float(np.abs(flat[r[inside] * w + c[inside]] - values[inside]).mean())
-
-    coarse = min((error(dx, dy), dx, dy) for dx in range(-reach, reach + 1, 3) for dy in range(-reach, reach + 1, 3))
-    fine = min((error(coarse[1] + i, coarse[2] + j), coarse[1] + i, coarse[2] + j)
-               for i in (-1, 0, 1) for j in (-1, 0, 1))  # fmt: skip
-    return (fine[1], fine[2]) if fine[0] <= 0.8 * values.std() else None

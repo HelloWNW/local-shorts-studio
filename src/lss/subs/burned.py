@@ -175,10 +175,16 @@ def _drop_parts(entries: list[dict]) -> list[dict]:
         for other in entries:
             if other is e or other["action"] != "translate" or len(_letters(other["source_text"])) <= len(own):
                 continue
+            if not _cross(e["box"], other["box"]):
+                continue  # the same words on another line are their own text
             if any(a < e["end"] and b > e["start"] and own in _letters(src) for a, b, src, _ in versions(other)):
                 e["action"], e["reason"] = "keep", "part_of_other"
                 break
     return entries
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
 
 def units(entries: Sequence[Mapping]) -> list[Unit]:
@@ -284,6 +290,16 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
                     "boxes": _pieces(e),
                 }
             )
+    for c in out:  # the other texts of the picture at the same time: a box keeps its margin off them
+        beside = [
+            (x, y, box)
+            for e in entries or []
+            if e.get("id") != c["id"]
+            for x, y, box in _pieces(e)
+            if x < c["end"] and y > c["start"]
+        ]
+        if beside:
+            c["beside"] = beside
     return out
 
 
