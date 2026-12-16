@@ -114,7 +114,7 @@ main > section { min-width: 0; }
 #gpus { display: grid; gap: 10px; margin-bottom: 10px; }
 .gpu-name { display: flex; align-items: baseline; gap: 8px; }
 .gpu-name .pcie { margin-left: auto; font-size: 13px; font-weight: 600; }
-.gpu-now { display: flex; align-items: center; gap: 8px; min-height: 26px; margin: 2px 0 8px; }
+.gpu-now { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 26px; margin: 2px 0 8px; }
 .gpu-now.idle { color: var(--ink-2); }
 .meter { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 13px; padding: 2px 0; }
 .meter .sub { font-size: 13px; }
