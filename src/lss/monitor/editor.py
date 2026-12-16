@@ -187,16 +187,14 @@ class EditorProxy:
             target_query = clean_query(route, query)
             if write:
                 check_write(handler.headers, route, self.origin, allow_http=self.allow_http)
-            status = self._forward(handler, route, m, method, path + target_query, note)
+            self._forward(handler, route, m, method, path + target_query, note)
         except Refused as e:
             if write:
                 self.log({**note, "status": e.status, "refused": str(e)})
             handler.close_connection = True  # an unread body must not be taken for the next request
             return handler.send_refusal(e.status, str(e))
-        if write:
-            self.log({**note, "status": status})
 
-    def _forward(self, handler, route: Route, m: re.Match, method: str, path: str, note: dict) -> int:
+    def _forward(self, handler, route: Route, m: re.Match, method: str, path: str, note: dict) -> None:
         headers = {"Accept": "*/*"}
         body: bytes | None = None
         length = 0
@@ -236,8 +234,9 @@ class EditorProxy:
                 resp = conn.getresponse()
             except (OSError, http.client.HTTPException) as e:
                 raise Refused(502, "the orchestrator did not answer") from e
+            if method != "GET":  # logged before the answer goes back, so the line exists once the page has it
+                self.log({**note, "status": resp.status})
             self._stream_down(handler, resp)
-            return resp.status
         finally:
             conn.close()
 
