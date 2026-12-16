@@ -39,8 +39,20 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "tts": ("script",),
     "fit": ("tts",),
     "render": ("reframe", "fit", "locate"),
+    "qa": ("render",),
 }
 ORDER = tuple(NEEDS)
+
+
+def downstream(stage: str) -> list[str]:
+    """Every stage that reads what `stage` wrote, directly or not."""
+    found = {stage}
+    for name in ORDER:  # listed after what they need
+        if found & set(NEEDS[name]):
+            found.add(name)
+    return [s for s in ORDER if s in found and s != stage]
+
+
 MAX_HOLD_SEC = 60.0  # longest a lane stays idle for a stage that would not need a model swap
 TICK_SEC = 0.05
 
@@ -129,6 +141,8 @@ class Scheduler:
         out = []
         for job in self.jobs.values():
             if job.error or self.store.require(job.ctx.job_id)["cancel_requested"]:
+                continue
+            if "qa" in job.running:  # it may be sending stages back: they start once `_stopped` has forgotten them
                 continue
             done = self._done(job)
             for stage in job.stages:
@@ -278,6 +292,10 @@ class Scheduler:
 
     def _stopped(self, job: _Job, stage: str, error: BaseException | None) -> None:
         job.running.discard(stage)
+        if stage == "qa" and not error:  # it may have sent stages back: they queue again
+            done = self._done(job)
+            for again in [s for s in job.queued_at if s not in done]:
+                del job.queued_at[again], job.lanes[again], job.keys[again]
         if error and (job.error is None or isinstance(error, Cancelled)):
             job.error = error
         if job.running and not job.error:

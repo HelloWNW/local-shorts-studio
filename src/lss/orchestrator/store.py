@@ -122,12 +122,25 @@ class JobStore:
         """Checkpoint: a resumed job starts after its last finished stage."""
         with self._lock:  # scene and subs finish on two threads
             job = self.require(job_id)
+            if warnings:
+                timing = {**timing, "warnings": warnings}  # so that `rewind` can take them back
             self.update(
                 job_id,
                 done=[*(s for s in job["done"] if s != stage), stage],
                 timings={**job["timings"], stage: timing},
                 live={k: v for k, v in job["live"].items() if k != stage},
                 warnings=list(dict.fromkeys([*job["warnings"], *warnings])),
+            )
+
+    def rewind(self, job_id: str, stages: list[str]) -> None:
+        """Forget that `stages` ran, with their warnings: they will run again."""
+        with self._lock:
+            job = self.require(job_id)
+            gone = {w for s in stages for w in (job["timings"].get(s) or {}).get("warnings") or []}
+            self.update(
+                job_id,
+                done=[s for s in job["done"] if s not in stages],
+                warnings=[w for w in job["warnings"] if w not in gone],
             )
 
     def set_live(self, job_id: str, stage: str, **fields: Any) -> None:

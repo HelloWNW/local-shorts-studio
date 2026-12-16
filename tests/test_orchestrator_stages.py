@@ -140,6 +140,7 @@ class FakeLibs(Libraries):
             tts_client=FakeTts,
             tts_settings=lambda: Settings(voices=voices),
             narrate=narrate,
+            qa=lambda job: {"result": "passed", "retrying": None},  # lss.qa has its own tests
         )
 
 

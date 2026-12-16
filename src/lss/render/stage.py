@@ -385,6 +385,11 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "voiceover_at": script.get("voiceover_at"),
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "schedule": {k: timetable[k] for k in ("left_out", "merged", "shortened", "fast", "narration_hidden")},
+        "shown": [
+            {k: c.get(k) for k in ("start", "end", "text", "line", "source_text")}
+            | {"kind": "overlay" if c.get("source") == "overlay" else c.get("kind") or "dialogue"}
+            for c in [*speech, *captions]
+        ],
         "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)
         "checks": checks,
         "warnings": warnings,

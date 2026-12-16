@@ -52,6 +52,7 @@ from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, recording_c
 from lss.brain.writers import room_brief
 from lss.classes.model import SFX_TAGS, Voiceover, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
+from lss.qa.feedback import note as qa_note
 from lss.slots.client import user_message
 from lss.slots.manager import SlotError, SlotManager
 from lss.sounds.choice import job_categories
@@ -1511,6 +1512,7 @@ def write_script(
     if not once and prompts.writer == "room" and len(places) >= 2:
         limits = [(s, slot_limit(i, e - s, lang, per_sec)) for i, (s, e) in enumerate(places, 1)]
         prompt += room_brief(slots, planner, material, plan, lang, limits, calls, warnings)
+    prompt += qa_note(job_dir, "script")
     schema = _write_schema(len(places), list(sfx_kinds), plan["characters"], n_sfx, list(moods), once=once)
     reply = ask(
         slots, "text_llm", [writer, user_message(prompt)], schema, step="write", check=check, advise=advise,

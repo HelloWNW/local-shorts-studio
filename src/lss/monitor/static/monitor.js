@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 const STAGE = {
   fetch: "Download", asr: "Transcribe", classify: "Find class", highlight: "Highlight", subs: "Subtitles", reframe: "Crop",
-  scene: "Scene", ocr: "Read text", locate: "Find subject", script: "Script", tts: "Voice", fit: "Fit", render: "Render",
+  scene: "Scene", ocr: "Read text", locate: "Find subject", script: "Script", tts: "Voice", fit: "Fit", render: "Render", qa: "Check",
 };
 const LANG = { ja: "Japanese", en: "English" };
 const PLATFORM = { instagram: "Instagram", youtube: "YouTube", youtube_shorts: "YouTube", tiktok: "TikTok", x: "X" };
@@ -211,12 +211,22 @@ function details(job, t) {
   });
   const sum = totals(job, t);
   return [
+    ...(job.qa ? qaLines(job.qa) : []),
     ...job.warnings.map((w) => h("p", { class: "note sub" }, `Note: ${w}`)),
     h("table", { class: "stages" },
       h("thead", {}, h("tr", {}, ...["Step", "Where", "When", "Waited", "Worked"].map((x, i) => h("th", { class: i > 2 ? "r" : i === 1 ? "lane-c" : i === 2 ? "bar" : "", scope: "col" }, x)))),
       h("tbody", {}, ...rows),
       h("tfoot", {}, h("tr", {}, h("td", { colspan: 3 }, `Total ${short(sum.total)}`), h("td", { class: "r" }, short(sum.waited)), h("td", { class: "r" }, short(sum.worked))))),
     h("div", { class: "key" }, h("span", {}, h("i", { class: "w" }), "waiting"), h("span", {}, h("i", { class: "k" }), "working")),
+  ];
+}
+
+const QA = { passed: "passed", warnings: "passed with warnings", failed: "failed" };
+function qaLines(qa) {
+  const what = qa.retrying ? `failed, writing the ${qa.retrying === "subs" ? "translation" : "script"} again` : QA[qa.result] ?? qa.result;
+  return [
+    h("p", { class: "note sub" }, `Quality check ${qa.attempts}: ${what}`),
+    ...qa.reasons.map((r) => h("p", { class: "note sub" }, `– ${r}`)),
   ];
 }
 

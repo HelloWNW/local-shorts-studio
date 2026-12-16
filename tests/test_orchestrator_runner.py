@@ -24,6 +24,7 @@ ALL = [
     "tts",
     "fit",
     "render",
+    "qa",
 ]
 
 
@@ -188,9 +189,9 @@ def test_progress_and_eta(tmp_path):
     runner.store.create("j1", JobRequest(url="https://example.com/v").model_dump())
     averages = dict.fromkeys(ALL, 10.0)
     job = runner.store.require("j1")
-    assert progress_of(job, averages, 0) == (0.0, 130.0)
+    assert progress_of(job, averages, 0) == (0.0, 140.0)
     job = runner.store.update("j1", status="running", stage="asr", done=["fetch"], stage_started_at=100.0)
-    assert progress_of(job, averages, 105.0) == (0.115, 115.0)
+    assert progress_of(job, averages, 105.0) == (0.107, 125.0)
     # A stage that takes longer than usual never counts as finished.
     assert progress_of(job, averages, 500.0)[0] < 0.2
     assert progress_of({**job, "status": "succeeded"}, averages, 0) == (1.0, 0.0)

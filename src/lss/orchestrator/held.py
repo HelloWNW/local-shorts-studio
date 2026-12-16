@@ -14,7 +14,7 @@ from lss.orchestrator.store import JobStore
 
 RECORD = "classify/classify.json"
 KEPT = {"fetch": "src", "asr": "asr"}  # what does not depend on the class, and the proof that it is still there
-AGAIN = ("classify", "highlight", "reframe", "scene", "subs", "narration", "out", "upload")  # written after that
+AGAIN = ("classify", "highlight", "reframe", "scene", "subs", "narration", "out", "upload", "qa")  # written after that
 UNCHANGED = object()  # rerun: keep the class the request asks for, if any
 
 

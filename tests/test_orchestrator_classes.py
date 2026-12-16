@@ -20,7 +20,7 @@ from test_orchestrator_stages import FakeLibs
 
 DOGS = {"id": "dogs", "name": "Dogs", "fit": {"description": "Videos about dogs."}}
 EXPECTED = {"id": "dogs", "name": "Dogs", "description": "Dog videos.", "reason_code": "no_matching_subject"}
-REDONE = ["classify", "highlight", "reframe", "scene", "ocr", "subs", "locate", "script", "tts", "fit", "render"]
+REDONE = ["classify", "highlight", "reframe", "scene", "ocr", "subs", "locate", "script", "tts", "fit", "render", "qa"]
 
 
 class ClassyStages(FakeStages):

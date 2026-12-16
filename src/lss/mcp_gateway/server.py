@@ -138,8 +138,12 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
 
     @mcp.tool(annotations=read_only)
     def get_status(job_id: str) -> dict[str, Any]:
-        """Status, stage, progress (0-1), message and eta_sec of a job. Poll every 20-60 seconds."""
-        return ask("GET", f"/jobs/{_checked(job_id)}")
+        """Status, stage, progress (0-1), message and eta_sec of a job. Poll every 20-60 seconds. `qa`, once the
+        video was checked: result passed, warnings or failed, with the reasons."""
+        status = ask("GET", f"/jobs/{_checked(job_id)}")
+        if (status.get("error") or {}).get("code") == "qa_failed":
+            status |= media(job_id, False)  # the last video, to watch what failed
+        return status
 
     @mcp.tool(annotations=read_only)
     def get_result(job_id: str) -> dict[str, Any]:
