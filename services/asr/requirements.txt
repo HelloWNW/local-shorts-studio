@@ -7,3 +7,6 @@ av==18.1.1
 huggingface-hub==2.7.0
 tokenizers==0.23.3
 onnxruntime==1.23.2
+# Speaker detection (lss.asr.voices); torch itself is installed by the Dockerfile from the CPU index.
+speechbrain==1.0.3
+pyannote.audio==4.0.4

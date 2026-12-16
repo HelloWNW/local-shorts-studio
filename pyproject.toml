@@ -26,6 +26,11 @@ asr = [
   "faster-whisper>=1.1",
   "av<19",  # PyAV 19 dropped an argument faster-whisper 1.2 passes when decoding
 ]
+voices = [  # who is talking (lss.asr.voices); the asr image pins its own versions
+  "speechbrain>=1.0.3",
+  "torch>=2.2",
+  "torchaudio>=2.2,<2.9",  # speechbrain 1.0 uses what torchaudio 2.9 removed
+]
 reframe = [
   "mediapipe==0.10.21",        # last line with mp.solutions, which OpenShorts uses
   "scenedetect>=0.7,<0.8",

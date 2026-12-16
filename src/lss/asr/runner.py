@@ -56,6 +56,8 @@ class AsrResult:
     words: list[dict] | None = field(default_factory=list)  # None for platform tracks (cue timing only)
     sentences: list[dict] = field(default_factory=list)
     cues: list[dict] = field(default_factory=list)
+    voices: list[dict] = field(default_factory=list)  # [{id, seconds}] (lss.asr.voices)
+    diarizer: str | None = None  # which speaker backend found them
 
     def to_dict(self) -> dict:
         return asdict(self)

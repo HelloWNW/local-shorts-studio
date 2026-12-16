@@ -12,7 +12,9 @@
     GET  /health      200 {"status": "ok"|"degraded", "busy", "loaded", "devices", "models", "cuda_devices", ...}
 
     python -m lss.asr.service [--port 8091] [--jobs-dir /data/jobs] [--config /config/config.yaml]
-    python -m lss.asr.service download <model>...     explicit model download into $HF_HOME (needs network)
+    python -m lss.asr.service download <model>...     explicit model download into $HF_HOME (needs network);
+                                                     "speechbrain" and "pyannote" are the
+                                                     speaker models (lss.asr.voices)
 
 The input comes from the #21 ingest bundle (<job>/src/video.*, meta.json, subtitles/). Devices follow
 placement.asr with fallback, then CPU (lss.asr.devices); each attempt runs in a worker process pinned to one GPU by
@@ -35,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from lss import jobscope
-from lss.asr import runner
+from lss.asr import runner, voices
 from lss.asr.core import script_hint
 from lss.asr.devices import candidates_for
 from lss.asr.engine import track_transcript
@@ -331,6 +333,8 @@ class AsrService:
                     "sentences",
                     "words",
                     "cues",
+                    "voices",
+                    "diarizer",
                     "warnings",
                     "timings",
                     "attempts",
@@ -449,7 +453,7 @@ def download(models: list[str]) -> int:
 
     os.environ.pop("HF_HUB_OFFLINE", None)
     for m in models:
-        print(f"{m}: {download_model(m)}", flush=True)
+        print(f"{m}: {voices.download(m) if m in voices.MODELS else download_model(m)}", flush=True)
     return 0
 
 

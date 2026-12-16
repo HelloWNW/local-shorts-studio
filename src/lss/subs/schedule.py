@@ -132,9 +132,8 @@ def _join(a: Mapping, b: Mapping, rules: LineRules) -> dict:
 
 
 def _neighbours(a: Mapping, b: Mapping) -> bool:
-    return (a.get("speaker") or "") == (b.get("speaker") or "") and float(b["start"]) - float(
-        a.get("speech_end", a["end"])
-    ) <= MERGE_GAP_SEC
+    same = (a.get("speaker") or "") == (b.get("speaker") or "") and a.get("voice") == b.get("voice")
+    return same and float(b["start"]) - float(a.get("speech_end", a["end"])) <= MERGE_GAP_SEC
 
 
 def _place_speech(speech, voice, kept, rules, fast, end, report, leave) -> tuple[list[dict], list[dict]]:

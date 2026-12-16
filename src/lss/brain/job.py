@@ -65,6 +65,7 @@ def load_transcript(job_dir: Path) -> Transcript:
     def texts(items: list[dict]) -> list[dict]:
         return [
             {"start": float(s["start"]), "end": float(s["end"]), "text": clean(s["text"])}
+            | ({"voice": s["voice"]} if s.get("voice") else {})
             for s in items
             if clean(s.get("text"))
         ]
@@ -79,6 +80,16 @@ def load_transcript(job_dir: Path) -> Transcript:
         cues=texts(cues),
         words=[w for w in words if isinstance(w, dict) and w.get("start") is not None and w.get("end") is not None],
     )
+
+
+def voice_of(t: Transcript, start: float, end: float) -> str | None:
+    """The voice (lss.asr.voices) heard most between `start` and `end`, in source time."""
+    heard: dict[str, float] = {}
+    for x in [w for w in t.words if w.get("voice")] or [c for c in t.cues if c.get("voice")]:
+        overlap = min(end, float(x["end"])) - max(start, float(x["start"]))
+        if overlap > 0:
+            heard[x["voice"]] = heard.get(x["voice"], 0.0) + overlap
+    return max(heard, key=heard.get) if heard else None
 
 
 def source_video(job_dir: Path) -> Path:

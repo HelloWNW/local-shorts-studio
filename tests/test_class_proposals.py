@@ -36,7 +36,6 @@ REPLY = {
     "bgm": "upbeat",
     "effects": {
         "cut": "freeze",
-        "punch_in": "keywords",
         "text": "pop",
         "keywords": "colour_scale",
         "title": "slide",
@@ -265,7 +264,7 @@ def test_propose_class_writes_a_valid_class(job, tmp_path):
     assert new.edit.prompts.persona == "A dog lover."
     fx = new.edit.effects
     assert (fx.cut, fx.text, fx.keywords, fx.title, fx.shake) == ("freeze", "pop", "colour_scale", "slide", True)
-    assert fx.punch_in.model_dump() == {"on": True, "scale": 1.1, "at": "keywords"}
+    assert fx.punch_in.on is False
     (prompt,) = fake.prompts()
     for part in ("Lake day", "A dog jumps.", "it is a dog", "id: dogs", "surprise:", "upbeat:", "bubbly", "karaoke"):
         assert part in prompt

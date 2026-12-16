@@ -57,7 +57,7 @@ def joke(n=3, **kw):
 JOKE = joke()
 
 
-DIALOGUE = {"lines": [{"id": 1, "speaker": "猫", "key": True}]}  # labels only: the text is localized before
+DIALOGUE = {"lines": [{"id": 1, "key": True}]}  # which lines matter: the text is localized before
 
 
 def localized(*texts):
@@ -349,7 +349,7 @@ def test_talking_clip_gets_minimal_voice_and_a_hold(tmp_path):
     lines = [_line(1, "Look at this bench.", "intro"), _line(2, "Honestly, they picked him.", "outro")]
     out = _written(lines, hook_title_1="They chose him", hook_title_2="",
                    captions=[], title="New bench", description="Cats.")  # fmt: skip
-    said = {"lines": [{"id": 1, "speaker": "", "key": True}]}  # it matters: no talking over it
+    said = {"lines": [{"id": 1, "key": True}]}  # it matters: no talking over it
     with fake_slots([{**PLAN, "content_type": "talking", "characters": []}, said, out, joke(2), NOFACT]) as (
         slots,
         fake,
@@ -441,7 +441,7 @@ def test_localized_cues_are_the_dialogue(tmp_path):
     with fake_slots([PLAN, DIALOGUE, _written(FULL_JA), JOKE, NOFACT]) as (slots, fake):
         r = write_script(job, slots, "ja")
     assert r["dialogue"] == [
-        {"start": 1, "end": 2, "text": "どうも", "speaker": "猫", "key": True, "source_text": "hey"}
+        {"start": 1, "end": 2, "text": "どうも", "speaker": None, "key": True, "source_text": "hey"}
     ]
     assert "1. [1.0-2.0 s] hey  (subtitle: どうも)" in fake.prompts()[1] and r["characters"] == ["猫"]
     assert "[1.0-2.0] どうも (original: hey)" in fake.prompts()[0]
@@ -719,7 +719,7 @@ def test_narration_over_speech_hides_the_dialogue_beneath(tmp_path):
     words = [{"start": 0.3, "end": 1.2, "word": " hey"}, {"start": 6, "end": 8, "word": " look"}]
     said = [sentence(0.3, 1.2, "hey"), sentence(6, 8, "look")]
     job = make_job(tmp_path, transcript(said, duration=12, words=words), scene__scene=SCENE)
-    two = {"lines": [{"id": 1, "speaker": "猫", "key": True}, {"id": 2, "speaker": "猫", "key": True}]}
+    two = {"lines": [{"id": 1, "key": True}, {"id": 2, "key": True}]}
     with fake_slots([PLAN, *localized("やあ", "見て"), two, _written(FULL_JA), JOKE, NOFACT]) as (slots, _):
         r = write_script(job, slots, "ja")
     assert [x["text"] for x in r["dialogue"]] == ["見て"]  # "hey" is under the opening line
@@ -766,7 +766,7 @@ def _exclaiming_job(tmp_path):
 
 
 def test_exclamations_are_talked_over_so_the_voice_never_goes_quiet(tmp_path):
-    shouts = {"lines": [{"id": 1, "speaker": "", "key": False}, {"id": 2, "speaker": "", "key": False}]}
+    shouts = {"lines": [{"id": 1, "key": False}, {"id": 2, "key": False}]}
     lines = [_line(1, "フェラーリより？", "intro"), _line(2, "注目はこのマツダ。"), _line(3, "見られたい車と、"),
              _line(4, "走りたい車は違う。", "outro")]  # fmt: skip
     with fake_slots([{**PLAN, "content_type": "talking"}, *localized("やばい、あの車見て！", "レーサーだね！"), shouts,
@@ -782,7 +782,7 @@ def test_exclamations_are_talked_over_so_the_voice_never_goes_quiet(tmp_path):
 
 
 def test_a_silent_stretch_of_our_voice_gets_a_repair_round(tmp_path):
-    shouts = {"lines": [{"id": 1, "speaker": "", "key": False}, {"id": 2, "speaker": "", "key": False}]}
+    shouts = {"lines": [{"id": 1, "key": False}, {"id": 2, "key": False}]}
     sparse = [_line(1, "フェラーリより？", "intro"), _line(4, "走りたい車は違う。", "outro")]
     full = [*sparse[:1], _line(2, "注目はこのマツダ。"), _line(3, "見られたい車と、"), sparse[1]]
     with fake_slots(

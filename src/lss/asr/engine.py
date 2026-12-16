@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from lss.asr import voices
 from lss.asr.core import (
     DEFAULT_MIN_SPEECH_RATIO,
     LOW_LANGUAGE_CONFIDENCE,
@@ -84,6 +85,8 @@ def _empty_result(duration: float, language: str | None) -> dict:
         "platform_track": None,
         "segments": [],
         "words": [],
+        "voices": [],
+        "diarizer": None,
         "sentences": [],
         "cues": [],
         "warnings": [],
@@ -168,6 +171,38 @@ def drop_unlikely(out: dict, words_lang: list[str | None]) -> None:
     words_lang[:] = [words_lang[k] for k in keep]
 
 
+def label_voices(out: dict, audio: Any, diarizers: Sequence[tuple[str, Callable[[], voices.Diarizer]]]) -> None:
+    """Put a voice id on every word (platform tracks: every cue) and `out["voices"]`, with the first backend that
+    works. A failure here (model not downloaded) only costs the speaker labels."""
+    items = out["words"] if out["words"] is not None else out["cues"]
+    if not items:
+        return
+    words = [{"start": x["start"], "end": x["end"], "word": x.get("word", x.get("text", ""))} for x in items]
+    t = time.monotonic()
+    for name, load in diarizers:
+        try:
+            ids = load()(audio, words)
+        except Exception as e:  # noqa: BLE001  the transcript is worth more than the labels
+            out["warnings"].append(
+                f"no speaker detection with {name}: {type(e).__name__}: {' '.join(str(e).split())[:200]}"
+            )
+            continue
+        for x, voice in zip(items, ids, strict=True):
+            if voice:
+                x["voice"] = voice
+        out["voices"] = voices.summary(words, ids)
+        out["diarizer"] = name
+        out["timings"]["voices_sec"] = round(time.monotonic() - t, 3)
+        return
+
+
+def _segment_voices(out: dict) -> None:
+    for seg in out["segments"]:
+        heard = [w["voice"] for w in out["words"] if w.get("voice") and seg["start"] <= w["start"] < seg["end"]]
+        if heard:
+            seg["voice"] = max(heard, key=heard.count)
+
+
 def transcribe_audio(
     audio: Sequence[float],
     *,
@@ -180,11 +215,13 @@ def transcribe_audio(
     twin_default: str | None = None,
     platform_tracks: Sequence[dict] | None = None,
     pauses: Callable[[Any], list[tuple[float, float]]] | None = None,
+    diarizers: Sequence[tuple[str, Callable[[], voices.Diarizer]]] = (),
 ) -> dict:
     """Return the result record fields for one clip (no device info; the worker adds that).
 
     hints: {"script": "Arab"|"Deva"|None, "languages": [...]} for the Hindi/Urdu guard (from the bundle's title,
     description and subtitle tracks). platform_tracks: manual tracks [{"file", "lang", "cues"}] from the bundle.
+    diarizers: (name, loader) of the speaker backends to try (lss.asr.voices); none: no voice ids.
     pauses: a fine VAD (short silences kept) used only to place a cut between languages; default: `vad`.
     """
     hints = hints or {}
@@ -255,6 +292,10 @@ def transcribe_audio(
                 continue
             out["sentences"], out["cues"] = track_transcript(track["cues"], out["language"])
             out.update(source="platform_manual", platform_track=track.get("file"), words=None)
+            label_voices(out, audio, diarizers)
+            for s in out["sentences"]:
+                if voice := out["cues"][s["cues"][0]].get("voice"):
+                    s["voice"] = voice
             return out
 
     t = time.monotonic()
@@ -273,6 +314,8 @@ def transcribe_audio(
             words_lang.extend([r["language"]] * len(d["words"]))
     timings["transcribe_sec"] = round(time.monotonic() - t, 3)
     drop_unlikely(out, words_lang)
+    label_voices(out, audio, diarizers)
+    _segment_voices(out)
     out["sentences"] = build_sentences(out["words"], out["language"], word_languages=words_lang)
     out["cues"] = build_cues(out["sentences"], out["words"])
     return out

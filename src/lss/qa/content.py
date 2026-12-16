@@ -45,6 +45,16 @@ def check_story(script: dict) -> list[dict]:
     return found
 
 
+def check_voices(script: dict) -> list[dict]:
+    """Two voices under one speaker label: the viewer cannot tell who says what. A warning only."""
+    names = [v.get("label") for v in script.get("voices") or [] if v.get("label")]
+    twice = sorted({x for x in names if names.count(x) > 1})
+    if not twice:
+        return []
+    detail = f"two voices have the same speaker label: {', '.join(twice)}"
+    return [finding("speakers", detail, severity=WARN, stage="script")]
+
+
 def check_translation(cues: dict) -> list[dict]:
     """Text that should have been translated and has no translation."""
     found = []
