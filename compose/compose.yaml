@@ -135,6 +135,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_ASR_PIDS_LIMIT:-256}
+    init: true  # reaps what a cancelled job's killed processes leave behind
     cpus: ${LSS_ASR_CPUS:-2}
     mem_limit: ${LSS_ASR_MEM_LIMIT:-8g}
     deploy:
@@ -179,6 +180,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_REFRAME_PIDS_LIMIT:-512}
+    init: true  # reaps what a cancelled job's killed processes leave behind
     cpus: ${LSS_REFRAME_CPUS:-2}
     mem_limit: ${LSS_REFRAME_MEM_LIMIT:-6g}
     deploy:
@@ -218,6 +220,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: ${LSS_RENDER_PIDS_LIMIT:-256}
+    init: true  # reaps what a cancelled job's killed processes leave behind
     mem_limit: ${LSS_RENDER_MEM_LIMIT:-4g}
     cpus: ${LSS_RENDER_CPUS:-2}
     cpu_shares: 256  # a quarter of the default weight: on a busy machine the text model goes first

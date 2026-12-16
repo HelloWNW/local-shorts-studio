@@ -13,6 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
+from lss import jobscope
+
 URL_ENV = "LSS_GPU_BROKER_URL"
 POLL_SEC = 2.0
 
@@ -78,6 +80,7 @@ class BrokerClient:
                     on_queued = None
                 if deadline is not None and time.monotonic() >= deadline:
                     raise BrokerError(f"no GPU within {timeout:g}s (queue position {lease['position']})")
+                jobscope.current().check()  # a cancelled job leaves the queue
                 time.sleep(poll)
                 lease = self.get(lease["id"])
         except BaseException:

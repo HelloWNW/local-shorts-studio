@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from lss import jobscope
 from lss.asr.core import DEFAULT_MIN_SPEECH_RATIO
 from lss.asr.devices import Candidate
 
@@ -69,15 +70,14 @@ def spawn_worker(cand: Candidate, request: dict, env: dict) -> dict:
         req_path, res_path = Path(tmp) / "request.json", Path(tmp) / "result.json"
         req_path.write_text(json.dumps(request), encoding="utf-8")
         try:
-            proc = subprocess.run(
+            proc = jobscope.run(
                 [sys.executable, "-m", "lss.asr.worker", str(req_path), str(res_path)],
                 env=env,
-                capture_output=True,
                 text=True,
                 timeout=WORKER_TIMEOUT_SEC,
             )
         except subprocess.TimeoutExpired as e:
-            raise WorkerError(f"worker timed out after {WORKER_TIMEOUT_SEC} s") from e
+            raise WorkerError(f"worker timed out after {e.timeout:.0f} s") from e
         if proc.returncode != 0 or not res_path.exists():
             lines = (proc.stderr or "").strip().splitlines()
             raise WorkerError(f"worker exited {proc.returncode}: {lines[-1] if lines else 'no output'}")
@@ -100,16 +100,29 @@ class ResidentWorker:
 
     def __call__(self, cand: Candidate, request: dict, env: dict) -> dict:
         with self._lock:
+            scope = jobscope.current()
+            scope.check()
+            if scope.clamp(self.timeout) <= 0:
+                raise WorkerError("no time left for this device")
             if self._proc is None or self._proc.poll() is not None or self._cand != cand:
                 self._stop()
                 self._proc = subprocess.Popen(
-                    self.command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
+                    self.command,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    start_new_session=True,
                 )
                 self._cand = cand
             try:
-                out = self._ask(self._proc, request)
+                with scope.tracking(self._proc):
+                    out = self._ask(self._proc, request)
+                scope.check()
             except BaseException:
                 self._stop()
+                scope.check()  # a killed worker is a cancel, not a device failure
                 raise
             if out.get("compute_type"):  # None: no speech, so no model was needed
                 self.device = cand.name
@@ -117,12 +130,13 @@ class ResidentWorker:
 
     def _ask(self, proc: subprocess.Popen, request: dict) -> dict:
         late = threading.Event()
+        limit = jobscope.current().clamp(self.timeout)
 
         def give_up() -> None:
             late.set()
-            proc.kill()  # ends the readline below
+            jobscope.kill(proc)  # ends the readline below
 
-        timer = threading.Timer(self.timeout, give_up)
+        timer = threading.Timer(limit, give_up)
         timer.start()
         try:
             proc.stdin.write(json.dumps(request) + "\n")
@@ -133,7 +147,7 @@ class ResidentWorker:
         finally:
             timer.cancel()
         if late.is_set():
-            raise WorkerError(f"worker timed out after {self.timeout:g} s")
+            raise WorkerError(f"worker timed out after {limit:g} s")
         if not line.endswith("\n"):
             raise WorkerError(f"worker exited {proc.wait()} (see the log)")
         out = json.loads(line)
@@ -145,7 +159,7 @@ class ResidentWorker:
         proc, self._proc, self._cand, self.device = self._proc, None, None, None
         if proc is None:
             return
-        proc.kill()  # it holds no state worth saving
+        jobscope.kill(proc)  # it holds no state worth saving
         proc.wait()
         proc.stdout.close()
         with contextlib.suppress(OSError):  # an unsent request in the buffer

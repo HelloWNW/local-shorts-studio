@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from lss import jobscope
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import (
     BUSY,
@@ -42,10 +43,10 @@ class StageSpec:
 
 STAGES: dict[str, StageSpec] = {
     "fetch": StageSpec(900, 20, "Downloading the video"),
-    "asr": StageSpec(1800, 20, "Transcribing the speech", gpu=True),
+    "asr": StageSpec(jobscope.STAGE_SEC["asr"], 20, "Transcribing the speech", gpu=True),
     "classify": StageSpec(900, 10, "Finding the class of the video", gpu=True),
     "highlight": StageSpec(1200, 30, "Choosing the best part", gpu=True),
-    "reframe": StageSpec(1800, 40, "Cutting and reframing to 9:16", gpu=True),
+    "reframe": StageSpec(jobscope.STAGE_SEC["reframe"], 40, "Cutting and reframing to 9:16", gpu=True),
     "scene": StageSpec(900, 30, "Describing the scene", gpu=True),
     "ocr": StageSpec(900, 15, "Reading the text in the picture"),
     "locate": StageSpec(900, 15, "Locating the subject", gpu=True),
@@ -53,7 +54,7 @@ STAGES: dict[str, StageSpec] = {
     "script": StageSpec(1800, 90, "Writing the narration", gpu=True),
     "tts": StageSpec(1200, 30, "Recording the narration", gpu=True),
     "fit": StageSpec(1200, 10, "Fitting the narration to the clip", gpu=True),
-    "render": StageSpec(1800, 40, "Rendering the video"),
+    "render": StageSpec(jobscope.STAGE_SEC["render"], 40, "Rendering the video"),
 }
 # The plan and the order stages are listed in; what really runs side by side follows scheduler.NEEDS and the lanes.
 # The chain ends at out/final.mp4. Delivery (YouTube upload) is added here later as one more stage after render.
@@ -79,6 +80,7 @@ class JobContext:
     dir: Path
     request: JobRequest
     pending: list[threading.Thread] = field(default_factory=list)  # calls given up on, maybe still writing
+    stop: threading.Event = field(default_factory=threading.Event)  # given up on: a stage still running starts no more
 
 
 class Stages(Protocol):
@@ -88,6 +90,8 @@ class Stages(Protocol):
     def run(self, name: str, ctx: JobContext) -> dict: ...
     # (GPU or queue it runs on, model it needs there). With a ctx whose inputs exist: for that job.
     def lane(self, name: str, ctx: JobContext | None = None) -> tuple[str, str]: ...
+    # Stop the work of a stage whose call was given up on (cancel, time limit). May be called more than once.
+    def abort(self, name: str, ctx: JobContext) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -125,6 +129,7 @@ class JobRunner:
         self.store, self.stages, self.policy = store, stages, policy
         self.jobs_dir = Path(jobs_dir)
         self.cancel_poll_sec = cancel_poll_sec
+        self.abort_again_sec = 5.0
         self._sleep = sleep
         self.leases = leases or NoLeases()
 
@@ -357,11 +362,11 @@ class JobRunner:
             if not t.is_alive():
                 break
             if self._cancelled(ctx):
-                ctx.pending.append(t)
+                self._give_up(ctx, name, t)
                 raise Cancelled
             if time.monotonic() > deadline:
                 # The call may still be writing its folder, so a second attempt could collide with it: fail.
-                ctx.pending.append(t)
+                self._give_up(ctx, name, t)
                 raise StageError("stage_timeout", INTERNAL, f"{name} did not finish within {timeout:g} s")
         err = box.get("err")
         if err is None:
@@ -369,6 +374,23 @@ class JobRunner:
         if isinstance(err, StageError | Cancelled):
             raise err
         raise StageError("stage_failed", INTERNAL, f"{name}: {type(err).__name__}: {err}") from err
+
+    def _give_up(self, ctx: JobContext, name: str, call: threading.Thread) -> None:
+        """Leave a running stage call behind and tell the services to stop what it started."""
+        ctx.pending.append(call)
+        abort = getattr(self.stages, "abort", None)
+        if abort is None:
+            return
+
+        def work() -> None:
+            while call.is_alive():  # again: the request may not have reached the service the first time
+                try:
+                    abort(name, ctx)
+                except Exception as e:  # noqa: BLE001  the service also stops when the call hangs up
+                    log("abort_failed", job_id=ctx.job_id, stage=name, error=f"{type(e).__name__}: {e}")
+                call.join(self.abort_again_sec)
+
+        threading.Thread(target=work, name=f"{ctx.job_id}-abort", daemon=True).start()
 
     # ---------- endings ----------
     def _stop(self, ctx: JobContext, e: StageError) -> None:

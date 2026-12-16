@@ -4,6 +4,7 @@
                    start/end in seconds, optional (default: the whole video); optional "device" (cpu or a GPU name)
         200 the content of reframe.json; files written to <jobs_dir>/<job_id>/reframe/{clip.mp4, reframe.json}
         4xx/5xx {"error": {"code", "class", "message"}}
+    POST /reframe/<job_id>/cancel  200 {"job_id", "cancelled": bool}  (answers once the worker is gone)
     GET  /health   200 {"status": "ok"|"degraded", "busy", "devices", "cuda_devices", "models", ...}
 
     python -m lss.reframe.service [--port 8092] [--jobs-dir /data/jobs] [--config /config/config.yaml]
@@ -16,12 +17,14 @@ worker process pinned to one GPU by UUID.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -29,6 +32,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from lss import jobscope
 from lss.config import Config, load_config
 from lss.reframe import runner
 from lss.reframe.devices import candidates_for
@@ -38,6 +42,7 @@ from lss.reframe.vendor import vendor_dir
 SCHEMA_VERSION = 1
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 DEVICE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+CANCEL_RE = re.compile(r"^/reframe/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/cancel$")
 MAX_BODY = 16 * 1024
 # Official Ultralytics release asset, pinned by tag.
 YOLO_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n.pt"
@@ -72,6 +77,7 @@ class ReframeService:
         self.yolo = cfg.reframe.yolo if cfg else False
         self._lock = threading.Lock()  # one job at a time
         self._cuda_devices: int | None = None
+        self._jobs = jobscope.Jobs()
 
     def parse(self, body) -> dict:
         if not isinstance(body, dict):
@@ -97,7 +103,10 @@ class ReframeService:
             raise BadRequest(f"no video in {job_id}/src/", "input_not_found", 404)
         return {"job_id": job_id, "job_dir": job_dir, "media": media, "start": start, "end": end, "device": device}
 
-    def reframe(self, body) -> tuple[int, dict]:
+    def cancel(self, job_id: str) -> tuple[int, dict]:
+        return 200, {"job_id": job_id, "cancelled": self._jobs.cancel(job_id)}
+
+    def reframe(self, body, caller: socket.socket | None = None) -> tuple[int, dict]:
         try:
             req = self.parse(body)
             candidates = candidates_for(self.cfg, req["device"])
@@ -108,15 +117,16 @@ class ReframeService:
         if not self._lock.acquire(blocking=False):
             return 503, _error("busy", "busy", "another reframe is running; retry later")
         try:
-            return 200, self._run(req, candidates)
+            with self._jobs.run(req["job_id"], "reframe", caller, on_exit=self._lock.release):
+                return 200, self._run(req, candidates)
+        except jobscope.Cancelled:
+            return 409, _error("cancelled", "non_retryable_internal", f"reframe of {req['job_id']} was cancelled")
         except InputError as e:
             return 422, _error("bad_input", "non_retryable_input", str(e))
         except runner.ReframeError as e:
             return 503, {**_error("reframe_failed", "retryable_device", str(e)), "attempts": e.attempts}
         except Exception as e:  # noqa: BLE001  one bad job must not kill the service
             return 500, _error("internal", "non_retryable_internal", f"{type(e).__name__}: {e}")
-        finally:
-            self._lock.release()
 
     def _run(self, req: dict, candidates: list) -> dict:
         out_dir = req["job_dir"] / "reframe"
@@ -196,7 +206,8 @@ def make_handler(service: ReframeService) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            with contextlib.suppress(ConnectionError):  # a caller that hung up
+                self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health":
@@ -205,6 +216,9 @@ def make_handler(service: ReframeService) -> type[BaseHTTPRequestHandler]:
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
 
         def do_POST(self) -> None:  # noqa: N802
+            if m := CANCEL_RE.match(self.path):
+                self._send(*service.cancel(m.group(1)))
+                return
             if self.path != "/reframe":
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
                 return
@@ -220,7 +234,7 @@ def make_handler(service: ReframeService) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._send(400, _error("bad_json", "non_retryable_input", "body is not valid JSON"))
                 return
-            self._send(*service.reframe(body))
+            self._send(*service.reframe(body, self.connection))
 
         def log_message(self, fmt: str, *args) -> None:
             sys.stderr.write(f"reframe: {self.address_string()} {fmt % args}\n")

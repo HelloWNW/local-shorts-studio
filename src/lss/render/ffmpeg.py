@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from lss import jobscope
 from lss.render.audio import DUCK_GAIN, MAX_STRETCH, Effect, Music, Voice, duck_expression
 from lss.subs.ass import HEIGHT, WIDTH, Layout
 
@@ -38,11 +39,11 @@ def _run(
     if shutil.which(cmd[0]) and shutil.which("nice"):  # never starve the host's other services
         cmd = ["nice", "-n", str(NICE), *cmd]
     try:
-        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
+        p = jobscope.run(cmd, cwd=cwd, env=env, text=True, errors="replace", timeout=timeout)
     except FileNotFoundError as e:
         raise FfmpegError(f"{tool} is not installed") from e
     except subprocess.TimeoutExpired as e:
-        raise FfmpegError(f"{tool} took longer than {timeout:.0f} s") from e
+        raise FfmpegError(f"{tool} took longer than {e.timeout:.0f} s") from e
     if p.returncode != 0:
         tail = " | ".join(p.stderr.strip().splitlines()[-4:])
         raise FfmpegError(f"{tool} failed ({p.returncode}): {tail[-600:]}")

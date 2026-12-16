@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from lss import jobscope
 from lss.classes.model import Edit, job_edit, job_sounds
 from lss.config import Config
 from lss.render import effects as fx
@@ -317,7 +318,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
                     *("-t", f"{total:.3f}", "-map_metadata", "-1", "-movflags", "+faststart", str(partial)),
                 ],
                 cwd=work,
-                timeout=3600,
+                timeout=jobscope.work_sec("render"),
                 env=video.env,
             )
 

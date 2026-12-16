@@ -15,10 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lss import jobscope
 from lss.classes import ClassStore, job_edit
 from lss.classes.model import BUILTIN, SNAPSHOT
 from lss.config import Config, Narration, RenderSettings, TtsSettings
-from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, StageError
+from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, Cancelled, StageError
 from lss.orchestrator.fit import fit_lines, retime_captions, too_long
 from lss.orchestrator.held import RECORD, forced
 from lss.orchestrator.http import call_json
@@ -33,6 +34,8 @@ TASK_OF = {"asr": "asr", "classify": "vlm", "highlight": "text_llm", "reframe": 
 DEFAULT_GPU = {"text_llm": "gpu1", "vlm": "gpu2", "asr": "gpu3", "reframe": "gpu3", "tts": "gpu3"}  # 3-GPU layout
 SHORT_SEC = 60.0  # a source this short is never cut, unless the request says mode "highlight"
 SERVICES = {"fetch": 8090, "asr": 8091, "reframe": 8092, "tts": 8093, "render": 8094}
+# Stages whose service can stop a job's work: POST <path>/<job_id>/cancel.
+CANCEL_PATHS = {"asr": ("asr", "/transcribe"), "reframe": ("reframe", "/reframe"), "render": ("render", "/render")}
 
 
 def service_urls(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -56,6 +59,21 @@ def sound_categories() -> dict[str, list[tuple[str, str]]] | None:
         }
     except Exception:  # noqa: BLE001  not installed or unreadable: the built-in categories
         return None
+
+
+class _Stoppable:
+    """The tts client of one job: a job that was given up on records no further line."""
+
+    def __init__(self, client: Any, ctx: JobContext):
+        self._client, self._ctx = client, ctx
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def speech(self, *args: Any, **kwargs: Any) -> Any:
+        if self._ctx.stop.is_set():
+            raise Cancelled
+        return self._client.speech(*args, **kwargs)
 
 
 @dataclass
@@ -207,7 +225,24 @@ class PipelineStages:
     # ---------- services ----------
     def _post(self, service: str, path: str, body: dict, stage: str) -> dict:
         # A little less than the runner's limit, so a slow service is reported as one and can be retried.
-        return self.call("POST", self.urls[service] + path, body, timeout=STAGES[stage].timeout - 5)
+        try:
+            return self.call("POST", self.urls[service] + path, body, timeout=jobscope.call_sec(STAGES[stage].timeout))
+        except StageError as e:
+            if e.code == "timeout":  # the work must be gone before a second attempt
+                self._cancel_service(stage, body["job_id"])
+            raise
+
+    def _cancel_service(self, stage: str, job_id: str) -> None:
+        if stage not in CANCEL_PATHS:
+            return
+        service, path = CANCEL_PATHS[stage]
+        with contextlib.suppress(StageError):  # not there: nothing runs; it also stops when the call hangs up
+            self.call("POST", f"{self.urls[service]}{path}/{job_id}/cancel", {}, timeout=20)
+
+    def abort(self, name: str, ctx: JobContext) -> None:
+        """The runner gave up on this stage (cancel, time limit): stop its work."""
+        ctx.stop.set()
+        self._cancel_service(name, ctx.job_id)
 
     def _fetch(self, ctx: JobContext) -> dict:
         if not ctx.request.url:
@@ -368,7 +403,7 @@ class PipelineStages:
         client, settings = self._voice(ctx)
         if read_json(ctx.dir / "narration" / "script.json").get("lines"):
             self._make_room("tts")
-        return self.libs.use("narrate")(ctx.dir, client, settings, lang=ctx.request.target_lang)
+        return self.libs.use("narrate")(ctx.dir, _Stoppable(client, ctx), settings, lang=ctx.request.target_lang)
 
     def _fit(self, ctx: JobContext) -> dict:
         path = ctx.dir / "narration" / "narration.json"
@@ -376,6 +411,7 @@ class PipelineStages:
         if not record.get("lines"):
             return {}
         client, settings = self._voice(ctx)
+        client = _Stoppable(client, ctx)
         prompts = job_edit(ctx.dir).prompts
         persona = {"persona": prompts.persona} if prompts.persona else {}
 
