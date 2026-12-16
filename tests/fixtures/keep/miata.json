@@ -1,0 +1,143 @@
+{
+ "duration_sec": 14.833,
+ "narration": [
+  {
+   "start": 0.0,
+   "end": 1.019,
+   "text": "赤いフェラーリ",
+   "kind": "narration",
+   "speaker": null,
+   "line": 0
+  },
+  {
+   "start": 1.019,
+   "end": 1.747,
+   "text": "目立ちすぎ！",
+   "kind": "narration",
+   "speaker": null,
+   "line": 0
+  },
+  {
+   "start": 2.65,
+   "end": 3.83,
+   "text": "でも、本当に走るのが",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 3.83,
+   "end": 4.486,
+   "text": "好きな人は",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 4.486,
+   "end": 5.01,
+   "text": "こっちを",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 5.01,
+   "end": 5.797,
+   "text": "選ぶんだよね",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 11.84,
+   "end": 12.564,
+   "text": "フェラーリは",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 12.564,
+   "end": 13.047,
+   "text": "目立つし",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 13.047,
+   "end": 14.133,
+   "text": "ミアータは走るのが",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 14.133,
+   "end": 14.736,
+   "text": "楽しいよね",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  }
+ ],
+ "captions": [
+  {
+   "start": 1.5,
+   "end": 3.0,
+   "text": "見栄えだけ？",
+   "kind": "inner_voice",
+   "speaker": null
+  },
+  {
+   "start": 5.5,
+   "end": 7.0,
+   "text": "ミアータ登場！",
+   "kind": "reaction",
+   "speaker": null
+  },
+  {
+   "start": 11.5,
+   "end": 13.0,
+   "text": "これこそ正解！",
+   "kind": "emphasis",
+   "speaker": null
+  }
+ ],
+ "dialogue": [
+  {
+   "start": 0.24,
+   "end": 5.986,
+   "text": "やばい、あの車見て！ あのミアータ、最高じゃん！",
+   "speaker": null,
+   "key": false,
+   "source_text": "oh my god look at that car look at that miata right there baby oh that's what i'm"
+  },
+  {
+   "start": 5.986,
+   "end": 6.786,
+   "text": "これこれ！",
+   "speaker": null,
+   "key": false,
+   "source_text": "talking about"
+  },
+  {
+   "start": 7.76,
+   "end": 10.199,
+   "text": "これだよ！ ステッカーもバッチリだし、",
+   "speaker": null,
+   "key": true,
+   "source_text": "that's what i'm talking about he's got all the stickers on"
+  },
+  {
+   "start": 10.199,
+   "end": 11.64,
+   "text": "もうレーサーじゃん！",
+   "speaker": null,
+   "key": true,
+   "source_text": "he's a race car driver right there"
+  }
+ ],
+ "overlays": []
+}

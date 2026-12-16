@@ -66,6 +66,7 @@ def localized(*texts):
 
 
 CHECKED = {"flagged": []}
+NOSHORT = {"lines": []}  # no shorter versions of the dialogue
 LOC = localized("どうも、相席いいですか")
 
 
@@ -383,7 +384,7 @@ def test_no_markup_reaches_the_screen_or_the_voice(tmp_path):
                   {"start": 4, "end": 5.5, "text": "*RIP 💀*", "kind": "emphasis", "speaker": ""}],
     )  # fmt: skip
     filled = {"lines": [{"slot": 3, "text": "**悪いのは飼い主**"}]}  # slot 3 had no words: our voice went quiet
-    with fake_slots([{**PLAN, "characters": ["*猫*"]}, styled, styled, joke(2), filled, NOFACT]) as (slots, fake):
+    with fake_slots([{**PLAN, "characters": ["*猫*"]}, styled, styled, filled, JOKE, NOFACT]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
     # An emoji is no line.
     assert [x["text"] for x in r["lines"]] == ["猫がバカだって？", "いや、よく見て。", "悪いのは飼い主"]
@@ -400,7 +401,7 @@ def test_sounds_that_are_not_words_are_no_dialogue(tmp_path):
     assert speech_in_clip(load_transcript(job), 0, 12) == [(1, 2)]
     two = _written([_line(1, "見てこれ"), _line(2, "見てこれ")])
     filled = {"lines": [{"slot": 3, "text": "箱の向きが逆"}]}
-    with fake_slots([PLAN, *LOC, DIALOGUE, two, two, joke(2), filled, NOFACT]) as (slots, fake):
+    with fake_slots([PLAN, *LOC, DIALOGUE, two, two, filled, JOKE, NOFACT, NOSHORT]) as (slots, fake):
         r = write_script(job, slots, "ja")
     assert [x["source_text"] for x in r["dialogue"]] == ["hey"] and "..." not in fake.prompts()[0]
 
@@ -421,7 +422,7 @@ def test_clip_times_are_relative_to_the_chosen_segment(tmp_path):
     asr = transcript([sentence(0, 90, "before"), sentence(101, 110, "inside")], duration=600)
     job = make_job(tmp_path, asr, scene__scene=SCENE, highlight__segments={"segments": [{"start": 100, "end": 130}]})
     eight = _written([_line(1, "見てこれ"), *(_line(i, "見てこれ、箱の向きが逆") for i in range(2, 9))])
-    with fake_slots([PLAN, *LOC, DIALOGUE, eight, joke(8), NOFACT]) as (slots, fake):
+    with fake_slots([PLAN, *LOC, DIALOGUE, eight, joke(8), NOFACT, NOSHORT]) as (slots, fake):
         r = write_script(job, slots, "ja")
     assert (r["dialogue"][0]["start"], r["dialogue"][0]["source_text"]) == (1.0, "inside")  # in clip time
     assert r["dialogue"][0]["end"] < 10.0  # shown until our voice cuts in
@@ -539,7 +540,7 @@ def test_render_can_lay_out_the_script(tmp_path):
     job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE)
     captions = [{"start": 5, "end": 6.5, "text": "え…？", "kind": "inner_voice", "speaker": "猫"},
                 {"start": 9, "end": 11, "text": "飼い主ェ…", "kind": "reaction", "speaker": ""}]  # fmt: skip
-    with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA, captions=captions), JOKE, NOFACT]) as (slots, _):
+    with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA, captions=captions), JOKE, NOFACT, NOSHORT]) as (slots, _):
         r = write_script(job, slots, "ja")
     assert {c["kind"] for c in r["captions"]} <= set(KINDS)
     assert all((ROOT / "sounds" / "sfx" / c).is_dir() for c in ("surprise", "funny", "focus", "pop", "transition"))
@@ -699,7 +700,7 @@ def test_the_fact_check_rewrites_or_drops_wrong_claims(tmp_path):
         {"id": 6, "problem": "unsure", "fix": "いや、ちゃんと見て。"},
         {"id": 1, "problem": "unsure", "fix": ""},
     ]}  # fmt: skip
-    with fake_slots([PLAN, written, JOKE, facts]) as (slots, fake):
+    with fake_slots([PLAN, written, JOKE, facts, NOFACT, JOKE]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
     assert "black and white" in fake.prompts()[3] and "9. 全部黒く見えてるよ" in fake.prompts()[3]
     assert [c["text"] for c in r["captions"] if c["kind"] != "narration"] == ["え…？"]
@@ -769,7 +770,7 @@ def test_exclamations_are_talked_over_so_the_voice_never_goes_quiet(tmp_path):
     lines = [_line(1, "フェラーリより？", "intro"), _line(2, "注目はこのマツダ。"), _line(3, "見られたい車と、"),
              _line(4, "走りたい車は違う。", "outro")]  # fmt: skip
     with fake_slots([{**PLAN, "content_type": "talking"}, *localized("やばい、あの車見て！", "レーサーだね！"), shouts,
-                     _written(lines), joke(4), NOFACT]) as (slots, fake):  # fmt: skip
+                     _written(lines), joke(4), NOFACT, NOSHORT]) as (slots, fake):  # fmt: skip
         r = write_script(_exclaiming_job(tmp_path), slots, "ja")
     assert r["voiceover"] == "minimal" and len(r["lines"]) == 4  # was: the hook, then nothing until 11.8 s
     starts = [x["start"] for x in r["lines"]]
@@ -822,7 +823,8 @@ def test_a_lost_joke_is_written_again(tmp_path):
     fix = fake.prompts()[3]
     assert "The joke got lost" in fix and "contradicts or undercuts the joke" in fix and PLAN["joke"] in fix
     assert "結局は君が一番大切" in fake.calls("/v1/chat/completions")[3]["messages"][2]["content"]  # its own reply
-    assert [x["text"] for x in r["lines"]] == [x["text"] for x in kept]
+    assert "Change only line(s) 2, 3." in fix
+    assert [x["text"] for x in r["lines"]] == [lost[0]["text"], kept[1]["text"], kept[2]["text"]]
     assert r["joke_check"]["fixed"] is True and r["joke_check"]["against"] == [2]
     assert r["checks"] == {"joke": "fixed", "fact": "passed"}
     assert [c["step"] for c in r["timings"]["llm"]] == [
@@ -952,20 +954,20 @@ def test_joke_problems_v4():
 def test_a_silence_left_by_the_writer_is_filled_with_one_short_call(tmp_path):
     sparse = [_line(1, "猫がバカだって？", "intro"), _line(3, "悪いのは飼い主！", "outro")]  # nothing in slot 2
     filled = {"lines": [{"slot": 2, "text": "蓋の向き、逆じゃない？"}]}
-    with fake_slots([PLAN, _written(sparse), _written(sparse), joke(2), filled, NOFACT]) as (slots, fake):
+    with fake_slots([PLAN, _written(sparse), _written(sparse), filled, JOKE, NOFACT]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
     assert "our voice is silent from" in fake.prompts()[2] and "write a line for slot 2" in fake.prompts()[2]
-    fill = fake.prompts()[4]
+    fill = fake.prompts()[3]
     assert fill.startswith("Our voice-over goes silent") and "[slot 2: write this line, at most" in fill
     assert "- 0.0 s: 猫がバカだって？" in fill and PLAN["joke"] in fill
     assert [x["text"] for x in r["lines"]] == ["猫がバカだって？", "蓋の向き、逆じゃない？", "悪いのは飼い主！"]
-    assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "write", "jokecheck", "gapfill", "factcheck"]
+    assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "write", "gapfill", "jokecheck", "factcheck"]
     assert not [w for w in r["warnings"] if "silent" in w]
 
 
 def test_a_failed_gap_fill_is_a_warning(tmp_path):
     sparse = [_line(1, "猫がバカだって？", "intro"), _line(3, "悪いのは飼い主！", "outro")]
-    with fake_slots([PLAN, _written(sparse), _written(sparse), joke(2), "{bad", "{bad", NOFACT]) as (slots, _):
+    with fake_slots([PLAN, _written(sparse), _written(sparse), "{bad", "{bad", joke(2), NOFACT]) as (slots, _):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
     assert len(r["lines"]) == 2
     assert any(w.startswith("silent stretches left unfilled") for w in r["warnings"])
@@ -1028,7 +1030,7 @@ def test_narrator_style_asks_for_simple_words_for_young_viewers():
 def test_the_render_gets_everything_to_schedule(tmp_path):
     """The script's draft layering trims what collides; the render places all of it again with the recorded voice."""
     job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE)
-    with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA), JOKE, NOFACT]) as (slots, _):
+    with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA), JOKE, NOFACT, NOSHORT]) as (slots, _):
         r = write_script(job, slots, "ja")
     said = r["unplaced"]["dialogue"]
     assert [x["text"] for x in said] == ["どうも、相席いいですか"] and said[0]["start"] == 1.0
@@ -1046,6 +1048,13 @@ def test_the_final_lines_are_judged_again_after_the_fit(tmp_path):
     with fake_slots([]) as (slots, fake):
         assert recheck_script(job, slots, [0, 1, 2]) == [] and not fake.prompts()  # nothing changed
 
+    def shorten_line(i, text):
+        script = json.loads(path.read_text(encoding="utf-8"))
+        script["lines"][i]["text"] = text
+        path.write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+
+    shorten_line(2, "飼い主！")
+    r = json.loads(path.read_text(encoding="utf-8"))
     flagged = {"flagged": [{"id": 1, "problem": "overstated", "fix": "別の言い方"}]}
     with fake_slots([joke(2, payoff=0), flagged]) as (slots, fake):
         warnings = recheck_script(job, slots, [0, 2])  # the fit dropped the middle line
@@ -1054,7 +1063,62 @@ def test_the_final_lines_are_judged_again_after_the_fit(tmp_path):
     assert r["lines"][1]["text"] not in fake.prompts()[0].split("Lines:")[1].split("Titles:")[0]
     assert any("no line is the payoff" in w for w in warnings) and any("unsure claim" in w for w in warnings)
     assert saved["hook_title"] == r["hook_title"] and saved["lines"] == r["lines"]  # reported, not rewritten
+    assert "1. 飼い主！" in fake.prompts()[1] and "猫がバカだって？" not in fake.prompts()[1]  # passed: not again
+
+    shorten_line(0, "バカ？")
 
     with fake_slots(["{bad"] * 4) as (slots, _):
         recheck_script(job, slots, [0, 1])
     assert json.loads(path.read_text(encoding="utf-8"))["checks"] == {"joke": "unverified", "fact": "unverified"}
+
+
+# --- keep fixing until the checks pass (review of build f4f2fb5) --------------------------------------------------
+
+
+def test_the_joke_check_rewrites_up_to_three_times_then_fails(tmp_path):
+    lost = joke(3, payoff_tells_joke=False)
+    rounds = [r for i in range(3) for r in (_written([*FULL_JA[:2], _line(3, f"オチ{i}", "outro")]), lost)]
+    with fake_slots([PLAN, _written(FULL_JA), lost, *rounds, NOFACT]) as (slots, _):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert r["checks"]["joke"] == "failed" and r["joke_check"]["rounds"] == 3
+    assert [c["step"] for c in r["timings"]["llm"]].count("jokefix") == 3
+    assert any(w.startswith("the joke may be lost") for w in r["warnings"])
+
+
+def test_the_second_rewrite_of_a_joke_can_pass(tmp_path):
+    lost = joke(3, payoff_tells_joke=False)
+    better = _written([*FULL_JA[:2], _line(3, "蓋を逆にした人の勝ち", "outro")])
+    with fake_slots([PLAN, _written(FULL_JA), lost, _written(FULL_JA), lost, better, JOKE, NOFACT]) as (slots, _):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert r["checks"]["joke"] == "fixed" and r["lines"][2]["text"] == "蓋を逆にした人の勝ち"
+
+
+def test_a_fact_fix_must_keep_the_writers_rules(tmp_path):
+    praise = {"flagged": [{"id": 6, "problem": "unproven", "fix": "すごくかっこいいよね"}]}
+    again = {"lines": [{"id": 1, "text": "蓋を見て。"}]}
+    with fake_slots([PLAN, _written(FULL_JA), JOKE, praise, again, NOFACT, JOKE]) as (slots, fake):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert "generic praise" in fake.prompts()[4]
+    assert r["lines"][1]["text"] == "蓋を見て。" and r["checks"]["fact"] == "fixed"
+
+
+def test_a_claim_still_flagged_after_three_rounds_is_dropped_and_fails(tmp_path):
+    def flag(n, fix):
+        return {"flagged": [{"id": n, "problem": "unsure", "fix": fix}]}
+
+    # Round 1 flags line 2 (id 6 of the titles and lines); the later rounds see only the new text (id 1).
+    facts = [flag(6, "言い方その一"), flag(1, "言い方その二"), flag(1, "言い方その三"), flag(1, "言い方その四")]
+    with fake_slots([PLAN, _written(FULL_JA), JOKE, *facts, joke(2)]) as (slots, _):
+        r = write_script(_speechless_job(tmp_path), slots, "ja")
+    assert r["checks"]["fact"] == "failed" and len(r["lines"]) == 2
+    assert not any("言い方" in x["text"] for x in r["lines"])
+
+
+def test_long_dialogue_gets_a_shorter_version_for_the_schedule(tmp_path):
+    job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE)
+    short = {"lines": [{"id": 0, "text": "相席いい？"}]}
+    with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA), JOKE, NOFACT, short]) as (slots, fake):
+        r = write_script(job, slots, "ja")
+    assert r["unplaced"]["dialogue"][0]["short"] == "相席いい？"
+    assert r["unplaced"]["dialogue"][0]["text"] == "どうも、相席いいですか"
+    assert '"max_chars": 7' in fake.prompts()[-1]

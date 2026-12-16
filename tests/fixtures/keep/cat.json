@@ -1,0 +1,112 @@
+{
+ "duration_sec": 13.4,
+ "narration": [
+  {
+   "start": 0.0,
+   "end": 0.947,
+   "text": "これ、どうすると思う？",
+   "kind": "narration",
+   "speaker": null,
+   "line": 0
+  },
+  {
+   "start": 4.41,
+   "end": 5.124,
+   "text": "ターゲットは猫",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 6.83,
+   "end": 7.709,
+   "text": "ただのフォークなのに",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 11.71,
+   "end": 12.574,
+   "text": "刺すつもりなの？",
+   "kind": "narration",
+   "speaker": null,
+   "line": 3
+  }
+ ],
+ "captions": [
+  {
+   "start": 3.5,
+   "end": 5.5,
+   "text": "なんか嫌な予感",
+   "kind": "reaction",
+   "speaker": null
+  },
+  {
+   "start": 11.5,
+   "end": 13.0,
+   "text": "フォークでどうするの？",
+   "kind": "emphasis",
+   "speaker": null
+  }
+ ],
+ "dialogue": [
+  {
+   "start": 0.11,
+   "end": 1.83,
+   "text": "これ、どうすると思う？",
+   "speaker": "人",
+   "key": true,
+   "source_text": "Do you know what I'm going to do with this?"
+  },
+  {
+   "start": 3.73,
+   "end": 4.53,
+   "text": "フォークで…",
+   "speaker": "人",
+   "key": true,
+   "source_text": "Forking..."
+  },
+  {
+   "start": 6.15,
+   "end": 6.95,
+   "text": "フォークで…",
+   "speaker": "人",
+   "key": true,
+   "source_text": "Forking..."
+  },
+  {
+   "start": 8.61,
+   "end": 9.41,
+   "text": "フォークで…",
+   "speaker": "人",
+   "key": true,
+   "source_text": "Forking..."
+  },
+  {
+   "start": 10.25,
+   "end": 11.05,
+   "text": "フォークで…",
+   "speaker": "人",
+   "key": true,
+   "source_text": "Forking..."
+  },
+  {
+   "start": 11.05,
+   "end": 11.85,
+   "text": "フォークで…",
+   "speaker": "人",
+   "key": true,
+   "source_text": "Forking him!"
+  },
+  {
+   "start": 11.89,
+   "end": 12.69,
+   "text": "やったー！",
+   "speaker": "人",
+   "key": false,
+   "source_text": "Yeah!"
+  }
+ ],
+ "overlays": []
+}
