@@ -17,8 +17,8 @@ The last stage of every job, `qa`, runs after `render` in the orchestrator (CPU,
 
 Text that is too short to cut, speech shown as it was said, and dropped captions of our own are warnings. Without a
 local text model (nothing translated, or DeepL), translation faults are not sent back.
-Doubt about who speaks (`speakers`: the check was unsure or failed, or no voices were detected, so all speech has one
-subtitle colour; see [classes.md](classes.md#who-is-talking)) is a warning too.
+Doubt about who speaks (`speakers`: the check was unsure or failed, so the voices keep separate subtitle colours, or no
+voices were detected; see [classes.md](classes.md#who-is-talking)) is a warning too.
 
 ## What happens
 

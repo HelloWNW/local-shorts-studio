@@ -33,6 +33,7 @@ class ChatResult:
     model: str | None
     timings: dict[str, Any] = field(default_factory=dict)
     usage: dict[str, Any] = field(default_factory=dict)
+    finish_reason: str | None = None  # "stop", or "length" for a reply cut off at max_tokens
 
     def json(self) -> Any:
         """Parse the reply as JSON (raises json.JSONDecodeError if it isn't)."""
@@ -173,9 +174,10 @@ class LlamaClient:
         data = self._request("POST", "/v1/chat/completions", body)
         try:
             content = data["choices"][0]["message"]["content"] or ""
+            finish = data["choices"][0].get("finish_reason")
         except (KeyError, IndexError, TypeError) as e:
             raise SlotError(f"unexpected chat response from {self.base_url}: {str(data)[:200]}") from e
-        return ChatResult(content, data.get("model"), data.get("timings") or {}, data.get("usage") or {})
+        return ChatResult(content, data.get("model"), data.get("timings") or {}, data.get("usage") or {}, finish)
 
 
 def _error_message(raw: bytes) -> str:

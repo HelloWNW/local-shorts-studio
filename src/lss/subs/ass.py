@@ -274,6 +274,20 @@ def _contrast(a: float, b: float) -> float:
     return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 
 
+def _more_fills() -> list[str]:
+    """A fixed grid of further fills: light enough to read on black, and none near a key word colour."""
+    keywords = [_rgb(f"#{k[6:8]}{k[4:6]}{k[2:4]}") for k in KEYWORD_COLOURS]
+    levels = range(96, 225, 32)
+    return [
+        f"#{r:02X}{g:02X}{b:02X}"
+        for r in levels
+        for g in levels
+        for b in levels
+        if _contrast(_luminance((r, g, b)), 0.0) >= MIN_CONTRAST
+        and all(math.dist((r, g, b), k) > NEAR_COLOUR for k in keywords)
+    ]
+
+
 def dialogue_colours(n: int, style: str = "standard", lang: str = "ja", look: SubtitleLook | None = None) -> list[str]:
     """The fills (#RRGGBB) of `n` speakers: the first keeps the Dialogue colour of the style and class, the others
     take the next swatch that is not near one already taken or the class accent."""
@@ -287,6 +301,13 @@ def dialogue_colours(n: int, style: str = "standard", lang: str = "ja", look: Su
             break
         if all(math.dist(_rgb(colour), _rgb(x)) > NEAR_COLOUR for x in [*chosen, *accent]):
             chosen.append(colour)
+    for colour in _more_fills():  # more voices than swatches
+        if len(chosen) >= n:
+            break
+        if all(math.dist(_rgb(colour), _rgb(x)) > NEAR_COLOUR for x in [*chosen, *accent]):
+            chosen.append(colour)
+    while len(chosen) < n:  # even those ran out: colours come round again
+        chosen.append(chosen[len(chosen) % len(set(chosen))])
     return chosen[:n]
 
 

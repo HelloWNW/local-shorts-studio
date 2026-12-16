@@ -132,7 +132,7 @@ services/render/           render image (ffmpeg, libass, Noto fonts); sounds/ = 
                            media.py (upload check + ffmpeg convert), choice.py (seeded clip), routes.py (/sounds, /render/options)
   classes/                 edit presets: model.py (class file, fallback to cats, job copy), store.py ($LSS_CLASSES_DIR, built-in cats)
   brain/                   LLM stages: classify.py (frames -> class or "none fits"), propose.py (held video -> proposed class), highlight.py, scene.py (frames -> vision model), script.py (commentary script, shorten),
-                           speakers.py (who really speaks: voice ids -> people, one subtitle colour each),
+                           speakers.py (subtitle colour per detected voice; one narrow merge check),
                            lang.py (per-language rates, limits, hook, generic praise, caption chunks), layers.py (one caption layer at a
                            time, quiet stretches), llm.py (schema calls, repair round), job.py (comments ranked by likes)
 docker/fetch/             fetch image: Dockerfile + pinned yt-dlp (requirements.txt)

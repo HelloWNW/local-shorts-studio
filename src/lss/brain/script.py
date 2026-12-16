@@ -3,8 +3,8 @@
 Three text-model calls, four if somebody speaks. The first reads everything, the most liked viewer comments first,
 explains the joke (citing the comments that support it) and picks the angle, and says whether speech or the event
 carries the video. From that the code decides how much voice-over there is and where it fits. The next call localizes
-what is said and marks the lines that matter; if more than one voice was heard (lss.asr.voices), a fourth call says
-who really speaks (lss.brain.speakers) and code gives each person a subtitle colour. Then one line per free
+what is said and marks the lines that matter; each voice heard (lss.asr.voices) then gets a subtitle colour, and in one
+narrow case a short call says whether two voices are one turn (lss.brain.speakers). Then one line per free
 slot, the captions, sound effects, titles and description are written. A last short call checks claims about the
 real world and rewrites or drops the wrong ones.
 
@@ -1487,10 +1487,11 @@ def write_script(
         ]  # fmt: skip
         evidence = speaker_evidence(cues, t, start, end)
         people, speaker_check = check_speakers(slots, cues, evidence, scene, calls)
-        for p, colour in zip(
-            people, dialogue_colours(len(people), _colour_style(job_dir), lang, edit.subtitles), strict=True
-        ):
+        fills = dialogue_colours(len(people), _colour_style(job_dir), lang, edit.subtitles)
+        for p, colour in zip(people, fills, strict=True):
             p["colour"] = colour
+        if len(set(fills)) < len(fills):
+            warnings.append(f"speakers: {len(people)} voices and not as many colours, some are used twice")
         stamp(dialogue, people)
         if speaker_check in ("uncertain", "fallback", "undetected"):
             warnings.append(f"speakers: {people[0]['reason']}")
