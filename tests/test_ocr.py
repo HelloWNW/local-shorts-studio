@@ -181,6 +181,7 @@ class FakeReader:
 
 
 def _blocks(*shown, seconds, fps=FPS, reader=None):
+    pytest.importorskip("numpy")
     reader = reader or FakeReader()
     seen, stats = stage.read_frames(_video(*shown, seconds=seconds, fps=fps), reader, fps)
     return blocks(seen, 1 / fps, seconds, 480 / 270, math.ceil(stage.STABLE_SEC * fps - 1e-6)), stats
