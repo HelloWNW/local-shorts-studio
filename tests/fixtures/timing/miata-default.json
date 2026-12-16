@@ -1,0 +1,186 @@
+{
+ "source": "review build 4ec8934, miata-default (text and times only)",
+ "duration_sec": 12.967,
+ "voice": [
+  {
+   "i": 0,
+   "start": 0.0,
+   "end": 1.724,
+   "tempo": 1.0
+  },
+  {
+   "i": 1,
+   "start": 2.65,
+   "end": 6.021,
+   "tempo": 1.0
+  },
+  {
+   "i": 2,
+   "start": 10.52,
+   "end": 12.184,
+   "tempo": 1.0
+  }
+ ],
+ "script": {
+  "lang": "ja",
+  "clip_sec": 13.096,
+  "hook_title": [
+   "フェラーリより",
+   "選ぶ車はどっち？"
+  ],
+  "lines": [
+   {
+    "start": 0.0,
+    "end": 2.5,
+    "text": "赤いフェラーリか、それとも...",
+    "kind": "intro"
+   },
+   {
+    "start": 2.65,
+    "end": 7.56,
+    "text": "黒いミアータの走りの楽しさか。これだよ、これ！",
+    "kind": "comment"
+   },
+   {
+    "start": 10.52,
+    "end": 13.096,
+    "text": "やっぱりミアータが正解だね。",
+    "kind": "outro"
+   }
+  ],
+  "captions": [
+   {
+    "start": 0.0,
+    "end": 1.149,
+    "text": "赤いフェラーリか",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 1.149,
+    "end": 1.724,
+    "text": "それとも...",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 2.65,
+    "end": 3.83,
+    "text": "黒いミアータの",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 3.83,
+    "end": 5.01,
+    "text": "走りの楽しさか",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 5.01,
+    "end": 6.021,
+    "text": "これだよ、これ！",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 6.021,
+    "end": 7.521,
+    "text": "本物はこっちだ",
+    "kind": "emphasis",
+    "speaker": null
+   },
+   {
+    "start": 10.52,
+    "end": 11.672,
+    "text": "やっぱりミアータが",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 11.672,
+    "end": 12.184,
+    "text": "正解だね",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 12.231,
+    "end": 13.096,
+    "text": "走りの楽しさを知っている証拠だね",
+    "kind": "inner_voice",
+    "speaker": null
+   }
+  ],
+  "dialogue": [
+   {
+    "start": 1.724,
+    "end": 2.65,
+    "text": "やばい、あの車見て！ あのミアータ、最高じゃん！",
+    "speaker": null,
+    "key": false,
+    "source_text": "oh my god look at that car look at that miata right there baby oh that's what i'm"
+   },
+   {
+    "start": 7.76,
+    "end": 10.199,
+    "text": "これだよ！ ステッカーもバッチリだし、",
+    "speaker": null,
+    "key": true,
+    "source_text": "that's what i'm talking about he's got all the stickers on"
+   }
+  ],
+  "end_hold_sec": 0.0,
+  "joke_check": null,
+  "fact_check": [
+   {
+    "text": "走りのプロの証",
+    "problem": "unproven claim about professional status",
+    "fix": "走りの楽しさを知っている証拠だね"
+   }
+  ],
+  "warnings": [
+   "joke check skipped: jokecheck: POST /v1/chat/completions: HTTP 502: structured output was incomplete (finish_reason=length); increase the output budget",
+   "2 dialogue subtitle(s) hidden under our voice",
+   "1 caption(s) left out: no free moment next to their time"
+  ]
+ },
+ "cues": {
+  "lang": "ja",
+  "cues": [
+   {
+    "start": 0.24,
+    "end": 5.986,
+    "text": "やばい、あの車見て！\nあのミアータ、最高じゃん！",
+    "source_text": "oh my god look at that car look at that miata right there baby oh that's what i'm"
+   },
+   {
+    "start": 5.986,
+    "end": 6.786,
+    "text": "これこれ！",
+    "source_text": "talking about"
+   },
+   {
+    "start": 7.76,
+    "end": 10.199,
+    "text": "これだよ！\nステッカーもバッチリだし、",
+    "source_text": "that's what i'm talking about he's got all the stickers on"
+   },
+   {
+    "start": 10.199,
+    "end": 11.64,
+    "text": "まるでレーサーだね！",
+    "source_text": "he's a race car driver right there"
+   }
+  ],
+  "burned_in": []
+ }
+}

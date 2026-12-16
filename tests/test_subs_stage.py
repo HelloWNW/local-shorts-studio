@@ -8,7 +8,18 @@ import pytest
 
 from lss import cli
 from lss.subs import SubsError, make_subs, run_subs
-from lss.subs.ass import Box, Layout, ass_escape, ass_time, build_ass, choose_y, color_words, highlight
+from lss.subs.ass import (
+    Box,
+    Layout,
+    ass_escape,
+    ass_time,
+    build_ass,
+    centre_zone,
+    centred_texts,
+    choose_y,
+    color_words,
+    highlight,
+)
 from lss.subs.burned import burned_in_zones, plan, same_text, split_repeated, zones
 
 CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
@@ -91,7 +102,7 @@ def covered(y, height, at, zones):
 )
 def test_texts_stay_clear_of_located_blocks_and_in_one_place(lang, text, height, voice):
     cues = [{"start": t, "end": t + 1, "text": text, "speaker": "A"} for t in (0.2, 4.8, 9.8)]
-    captions = [{"start": t, "end": t + 1, "text": "voice", "kind": "narration"} for t in (0.2, 3, 4.5, 9, 14)]
+    captions = [{"start": t, "end": t + 1, "text": "voice", "kind": "narration"} for t in (2, 3, 6, 11.5, 14)]
     zones_ = zones(plan(REEL, lang), None, BANDS)  # nothing translated: all of it stays
     ass = build_ass(cues, lang, 17, layout=BANDS, zones=zones_, captions=captions)
     dialogue, narration = events(ass, "Dialogue"), events(ass, "Narration")
@@ -108,14 +119,15 @@ def test_choose_y():
         as_zones = [[(0, 9, z) for z in zones] for zones in (burned, taken)]
         return choose_y(want, [Box(1, 2, height)], *as_zones, BANDS)
 
-    assert choose(1300) == 1300
-    assert choose(1300, burned=[(1280, 1440)]) + 100 <= 1280
-    assert choose(1300, taken=[(1200, 1400)]) <= 1100
+    # Never the middle of the picture (598 to 1324 px here): the nearer edge zone.
+    assert choose(1300) == 1424 and choose(960) == 498 and choose(1500) == 1440
+    assert choose(1300, burned=[(1320, 1540)]) + 100 <= 598
+    assert choose(1300, taken=[(1400, 1500)]) + 100 <= 598
     assert choose(0) - 100 >= 250  # never on the title band
     assert choose(1900) + 100 <= 1540  # nor under the app's own UI
     # No free place: rather cover burned-in text than our own.
-    assert choose(1300, burned=[(0, 1920)], taken=[(1000, 1540)]) + 100 <= 1000
-    assert choose_y(1300, [Box(1, 2, 200)], [(2, 9, (1200, 1400))], [], BANDS) == 1300  # not on screen yet
+    assert choose(1300, burned=[(0, 1920)], taken=[(1000, 1540)]) + 100 <= 598
+    assert choose_y(1300, [Box(1, 2, 200)], [(2, 9, (1320, 1540))], [], BANDS) == 1424  # not on screen yet
 
 
 def test_same_text():
@@ -152,11 +164,13 @@ def test_repeated_subtitles_are_not_shown():
 
 @pytest.mark.parametrize("region", [None, "top", "middle", "bottom"])
 def test_texts_avoid_burned_in_text_and_each_other(region):
-    captions = [{"start": 1, "end": 2, "text": "*よいしょ*", "kind": "inner_voice", "speaker": "猫"}]
+    # With the middle out of bounds, burned-in text at the top or bottom leaves one edge zone: one text at a time.
+    at = 1 if region in (None, "middle") else 3
+    captions = [{"start": at, "end": at + 1, "text": "*よいしょ*", "kind": "inner_voice", "speaker": "猫"}]
     zones = burned_in_zones(scene(region=region), BANDS)
     ass = build_ass(CUES, "ja", 5, layout=BANDS, zones=zones, captions=captions)
     (sub, _), (inner, text) = events(ass, "Dialogue")[0], events(ass, "InnerVoice")[0]
-    assert abs(sub - inner) >= 170
+    assert at == 3 or abs(sub - inner) >= 170
     assert all(y < a or y > b for y in (sub, inner) for _, _, (a, b) in zones)
     assert "猫:" in text and "\\N*よいしょ*" in text
 
@@ -355,3 +369,24 @@ def test_translation_gets_the_situation_and_records_the_check(tmp_path):
     assert first["top_viewer_comments"][0] == "the face lol" and first["lines"][0]["seen"] == "two hands"
     assert res["cues"][0]["text"] == "やあ、ねこたち"
     assert res["checked"][0]["before"] == "ハイキャッツ" and res["checked"][0]["after"] == "やあ、ねこたち"
+
+
+def test_our_text_never_covers_the_middle_of_the_picture():
+    """Owner 2026-12-16: a caption over the cat's face, a translation of centred text placed right next to it."""
+    kinds = ["narration", "inner_voice", "emphasis", "reaction"]
+    captions = [{"start": 2 * i, "end": 2 * i + 1.5, "text": "残高がマイナスみたい", "kind": k, "speaker": "猫"}
+                for i, k in enumerate(kinds)]  # fmt: skip
+    cues = [{"start": 9, "end": 10, "text": "長い台詞の一行目がここ\n二行目もここにある", "speaker": "人"},
+            {"start": 11, "end": 12, "text": "中央より上の訳", "source_y": 0.45},
+            {"start": 13, "end": 14, "text": "中央より下の訳", "source_y": 0.6}]  # fmt: skip
+    for layout in (Layout(), BANDS):
+        ass = build_ass(cues, "ja", 15, layout=layout, captions=captions, text_fx="slide")
+        assert centred_texts(ass, layout) == []
+        middle = sum(centre_zone(layout)) / 2
+        ys = [int(m[1]) for m in re.finditer(r"\\move\(540,\d+,540,(\d+)", ass)]
+        assert ys and all(abs(y - middle) > 250 for y in ys)
+    ass = build_ass(cues[1:], "ja", 15, layout=BANDS)
+    (up, _), (down, _) = events(ass, "Dialogue")
+    assert up < 598 and down > 1324  # each translation goes to the edge nearest its source
+    moved = ass.replace(f"\\pos(540,{up})", "\\pos(540,960)")
+    assert centred_texts(moved, BANDS) == ["Dialogue at 0:00:11.00"]

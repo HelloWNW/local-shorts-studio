@@ -364,7 +364,7 @@ def test_captions_keep_off_the_subject():
     y = choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout(), subjects)
     low, high = subjects[0][2]
     assert not low - 50 < y < high + 50  # its box would overlap the cat
-    assert choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout()) == 1330  # no subject: as before
+    assert choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout()) == 1356  # no subject: the lower edge zone
 
 
 def test_only_overlay_text_the_viewer_cannot_read_is_translated():
@@ -398,15 +398,23 @@ def test_burned_in_text_is_kept_clear_of_for_its_time_and_place():
 
 def test_the_translation_is_a_caption_for_the_same_time():
     entries = translated(plan(OCR, "ja"), ["外国語です"])
+    # As long as it takes to read, not the six seconds the original is there.
     assert on_screen(entries, "ja", 8) == [
-        {"start": 0.0, "end": 6.0, "text": "外国語です", "source_text": "foreign words"}
+        {
+            "start": 0.0,
+            "end": 1.5,
+            "text": "外国語です",
+            "source_text": "foreign words",
+            "source": "overlay",
+            "source_y": 0.645,
+        }
     ]
-    assert on_screen(entries, "ja", 5)[0]["end"] == 5.0 and on_screen(None, "ja", 8) == []
+    assert on_screen(entries, "ja", 1.2)[0]["end"] == 1.2 and on_screen(None, "ja", 8) == []
     assert on_screen(plan(OCR, "ja"), "ja", 8) == []  # not translated yet
     long = on_screen(
         translated(plan(OCR, "ja"), ["とても長い翻訳の文章がここに入っていて一行には収まりませんのでわけます"]), "ja", 8
     )
-    assert len(long) >= 1 and long[0]["start"] == 0.0 and long[-1]["end"] == 6.0
+    assert len(long) >= 2 and long[0]["start"] == 0.0 and 4.5 < long[-1]["end"] <= 6.0  # its reading time
 
 
 def sec(stamp):
@@ -419,7 +427,7 @@ def test_our_texts_keep_clear_of_the_burned_in_text():
     found = zones(entries, None, BANDS)
     shown = sorted([*CUES, *on_screen(entries, "ja", 8)], key=lambda c: c["start"])
     ass = build_ass(shown, "ja", 8, layout=BANDS, captions=CAPS, zones=found)
-    assert any("外国語です" in r and "Dialogue: 0,0:00:00.00,0:00:06.00" in r for r in ass.splitlines())
+    assert any("外国語です" in r and "Dialogue: 0,0:00:00.00,0:00:01.50" in r for r in ass.splitlines())
     assert "\\N" not in "".join(r for r in ass.splitlines() if "外国語です" in r)
     for row in ass.splitlines():
         fields = row.split(",", 9)

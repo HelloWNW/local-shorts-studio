@@ -26,9 +26,10 @@ NO_LINKS = "Video links are off (MCP_MEDIA_KEY is not set)."
 EDIT_HELP = (
     "optional edit setup; what is missing comes from the class 'cats'. Parts: voice {ja, en}; subtitles {font, "
     "primary, outline, accent, size_scale}; sound {sfx: {category: 'all' or [clip ids]}, sfx_max, sfx_volume, "
-    "duck_db}; music {bgm: {category: 'all' or [clip ids]}, volume, duck_db, fade_sec}; frame {background, "
-    "corner_radius_pct}; effects {cut, punch_in {on, scale, at}, text, keywords, title, shake}; prompts {writer, "
-    "persona, highlight, script, metadata}. Sound categories, fonts, effect choices and limits: list_options "
+    "duck_db}; music {bgm: {category: 'all' or [clip ids]}, volume, duck_db, fade_sec}; frame {layout: bands "
+    "(title above the video) or full_bleed (no title), background, corner_radius_pct}; effects {cut, punch_in "
+    "{on, scale, at}, text, keywords, title, shake}; prompts {writer, focus (what the channel is about), persona, "
+    "highlight, script, metadata}. Sound categories, fonts, effect choices and limits: list_options "
     "(sounds, edit_options). See get_class for an example."
 )
 APPROVE_TIMEOUT = 90.0  # older orchestrators copied the video before answering

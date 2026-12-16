@@ -1,0 +1,282 @@
+{
+ "source": "review build 4ec8934, balloons-room (text and times only)",
+ "duration_sec": 22.9,
+ "voice": [
+  {
+   "i": 0,
+   "start": 0.0,
+   "end": 1.003,
+   "tempo": 1.0
+  },
+  {
+   "i": 1,
+   "start": 2.65,
+   "end": 3.737,
+   "tempo": 1.0
+  },
+  {
+   "i": 2,
+   "start": 8.46,
+   "end": 9.408,
+   "tempo": 1.0
+  },
+  {
+   "i": 3,
+   "start": 14.92,
+   "end": 16.55,
+   "tempo": 1.0
+  },
+  {
+   "i": 4,
+   "start": 18.977,
+   "end": 21.003,
+   "tempo": 1.0
+  }
+ ],
+ "script": {
+  "lang": "ja",
+  "clip_sec": 23.034,
+  "hook_title": [
+   "まさかの充電中？",
+   "猫の脳みそがピンチ"
+  ],
+  "lines": [
+   {
+    "start": 0.0,
+    "end": 2.5,
+    "text": "まさかの充電中？",
+    "kind": "intro"
+   },
+   {
+    "start": 2.65,
+    "end": 6.14,
+    "text": "え、これマッサージじゃないの？",
+    "kind": "comment"
+   },
+   {
+    "start": 8.46,
+    "end": 10.46,
+    "text": "なんか可愛くなった？",
+    "kind": "critique"
+   },
+   {
+    "start": 14.92,
+    "end": 18.827,
+    "text": "静電気で脳みそをフルチャージ中？",
+    "kind": "critique"
+   },
+   {
+    "start": 18.977,
+    "end": 23.034,
+    "text": "マッサージどころか、もはや充電器みたいだね。",
+    "kind": "outro"
+   }
+  ],
+  "captions": [
+   {
+    "start": 0.0,
+    "end": 1.003,
+    "text": "まさかの充電中？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 2.65,
+    "end": 3.737,
+    "text": "え、これマッサージじゃないの？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 8.46,
+    "end": 9.408,
+    "text": "なんか可愛くなった？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 14.92,
+    "end": 15.789,
+    "text": "静電気で脳みそを",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 15.789,
+    "end": 16.55,
+    "text": "フルチャージ中？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 18.977,
+    "end": 19.889,
+    "text": "マッサージどころか",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   },
+   {
+    "start": 19.889,
+    "end": 21.003,
+    "text": "もはや充電器みたいだね",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   }
+  ],
+  "dialogue": [
+   {
+    "start": 1.003,
+    "end": 2.46,
+    "text": "ごはん、ご機嫌になった？",
+    "speaker": "飼い主",
+    "key": false,
+    "source_text": "우리 밥이 기분 좋아 나도 된 거야?"
+   },
+   {
+    "start": 6.34,
+    "end": 8.46,
+    "text": "なんか可愛くなった？",
+    "speaker": "飼い主",
+    "key": true,
+    "source_text": "된 거 같아 몰라!"
+   },
+   {
+    "start": 9.644,
+    "end": 14.72,
+    "text": "ねえ、 ネズミみたいになっちゃった？",
+    "speaker": "飼い主",
+    "key": true,
+    "source_text": "아이 누가 없어 된 거냐 생쥐 같아 생쥐"
+   }
+  ],
+  "end_hold_sec": 0.0,
+  "joke_check": null,
+  "fact_check": [
+   {
+    "text": "マッサージかと思いきや、実は大事な充電中だったようです。",
+    "problem": "states charging as a fact",
+    "fix": "マッサージかと思いきや、実は充電してるみたいだね。"
+   },
+   {
+    "text": "マッサージどころか、もはや充電器だね。",
+    "problem": "states charging as a fact",
+    "fix": "マッサージどころか、もはや充電器みたいだね。"
+   }
+  ],
+  "warnings": [
+   "joke check skipped: jokecheck: POST /v1/chat/completions: HTTP 502: structured output was incomplete (finish_reason=length); increase the output budget",
+   "1 dialogue subtitle(s) hidden under our voice",
+   "2 caption(s) left out: no free moment next to their time"
+  ]
+ },
+ "cues": {
+  "lang": "ja",
+  "cues": [
+   {
+    "start": 0.0,
+    "end": 2.46,
+    "text": "ごはん、ご機嫌になった？",
+    "source_text": "우리 밥이 기분 좋아 나도 된 거야?"
+   },
+   {
+    "start": 3.26,
+    "end": 4.26,
+    "text": "そうなの？",
+    "source_text": "된 거야?"
+   },
+   {
+    "start": 6.34,
+    "end": 8.46,
+    "text": "なんか可愛くなった？",
+    "source_text": "된 거 같아 몰라!"
+   },
+   {
+    "start": 9.02,
+    "end": 14.72,
+    "text": "ねえ、\nネズミみたいになっちゃった？",
+    "source_text": "아이 누가 없어 된 거냐 생쥐 같아 생쥐"
+   }
+  ],
+  "burned_in": [
+   {
+    "id": 0,
+    "start": 0.0,
+    "end": 6.7,
+    "kind": "subtitle",
+    "source_text": "이거 뭐 경락마사지야 뭐야",
+    "source_lang": "ko",
+    "text": "これ、マッサージか何か？",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0521,
+    "box": [
+     0.0852,
+     0.1479,
+     0.7463,
+     0.2
+    ]
+   },
+   {
+    "id": 1,
+    "start": 7.3,
+    "end": 8.7,
+    "kind": "subtitle",
+    "source_text": "0뭐야나 예뻐짐220",
+    "source_lang": "ko",
+    "text": "え、可愛くなった？",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0604,
+    "box": [
+     0.1722,
+     0.1167,
+     0.7278,
+     0.175
+    ]
+   },
+   {
+    "id": 2,
+    "start": 9.1,
+    "end": 20.7,
+    "kind": "subtitle",
+    "source_text": "n뭐야나 예뻐짐2",
+    "source_lang": "ko",
+    "text": "え、可愛くなった？",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0542,
+    "box": [
+     0.1667,
+     0.1187,
+     0.7222,
+     0.1729
+    ]
+   },
+   {
+    "id": 3,
+    "start": 21.1,
+    "end": 22.9,
+    "kind": "subtitle",
+    "source_text": "①뭐야나예뼈잠??",
+    "source_lang": "ko",
+    "text": "可愛くなったかな？",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0542,
+    "box": [
+     0.1667,
+     0.1187,
+     0.7278,
+     0.1729
+    ]
+   }
+  ]
+ }
+}

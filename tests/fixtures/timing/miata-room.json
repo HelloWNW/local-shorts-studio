@@ -1,0 +1,174 @@
+{
+ "source": "review build 4ec8934, miata-room (text and times only)",
+ "duration_sec": 13.7,
+ "voice": [
+  {
+   "i": 0,
+   "start": 0.0,
+   "end": 1.404,
+   "tempo": 1.0
+  },
+  {
+   "i": 1,
+   "start": 2.65,
+   "end": 7.052,
+   "tempo": 1.0
+  },
+  {
+   "i": 2,
+   "start": 11.84,
+   "end": 13.587,
+   "tempo": 1.0
+  }
+ ],
+ "script": {
+  "lang": "ja",
+  "clip_sec": 13.096,
+  "hook_title": [
+   "赤い車より大事なもの",
+   "どっちが走るための車？"
+  ],
+  "lines": [
+   {
+    "start": 0.0,
+    "end": 2.5,
+    "text": "赤い車に注目！",
+    "kind": "intro"
+   },
+   {
+    "start": 2.65,
+    "end": 7.56,
+    "text": "え、ミアータが本命？黒いボディにステッカー、これぞ走るための道具だね",
+    "kind": "comment"
+   },
+   {
+    "start": 11.84,
+    "end": 14.351,
+    "text": "フェラーリよりミアータが正解",
+    "kind": "critique"
+   }
+  ],
+  "captions": [
+   {
+    "start": 0.0,
+    "end": 1.404,
+    "text": "赤い車に注目！",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 2.65,
+    "end": 3.786,
+    "text": "え、ミアータが本命？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 3.786,
+    "end": 4.638,
+    "text": "黒いボディに",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 4.638,
+    "end": 5.348,
+    "text": "ステッカー",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 5.348,
+    "end": 6.484,
+    "text": "これぞ走るための",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 6.484,
+    "end": 7.052,
+    "text": "道具だね",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 11.84,
+    "end": 12.713,
+    "text": "フェラーリより",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 12.713,
+    "end": 13.587,
+    "text": "ミアータが正解",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   }
+  ],
+  "dialogue": [
+   {
+    "start": 1.404,
+    "end": 2.65,
+    "text": "やばい、あの車見て！ あのミアータ、最高じゃん！",
+    "speaker": "男性",
+    "key": false,
+    "source_text": "oh my god look at that car look at that miata right there baby oh that's what i'm"
+   },
+   {
+    "start": 7.76,
+    "end": 11.64,
+    "text": "これだよ！ステッカーも バッチリだし、レーサーじゃん！",
+    "speaker": "男性",
+    "key": true,
+    "source_text": "that's what i'm talking about he's got all the stickers on he's a race car driver right there"
+   }
+  ],
+  "end_hold_sec": 0.491,
+  "joke_check": null,
+  "fact_check": [
+   {
+    "text": "フェラーリは見るための車だけど、このミアータは走るための車だね。結局、ミアータが正解。",
+    "problem": "Absolute claim about car purpose",
+    "fix": "フェラーリは見るための車って言われるけど、このミアータは走るための車だね。結局、ミアータが正解。"
+   }
+  ],
+  "warnings": [
+   "joke check skipped: jokecheck: http://llm-a:8080: no reply matching the JSON schema after 3 tries: POST /v1/chat/completions: HTTP 502: model output failed the JSON Schema at /: 'setup' is a required property",
+   "1 dialogue subtitle(s) hidden under our voice",
+   "2 caption(s) left out: no free moment next to their time"
+  ]
+ },
+ "cues": {
+  "lang": "ja",
+  "cues": [
+   {
+    "start": 0.24,
+    "end": 5.986,
+    "text": "やばい、あの車見て！\nあのミアータ、最高じゃん！",
+    "source_text": "oh my god look at that car look at that miata right there baby oh that's what i'm"
+   },
+   {
+    "start": 5.986,
+    "end": 6.786,
+    "text": "これこれ！",
+    "source_text": "talking about"
+   },
+   {
+    "start": 7.76,
+    "end": 11.64,
+    "text": "これだよ！ステッカーも\nバッチリだし、レーサーじゃん！",
+    "source_text": "that's what i'm talking about he's got all the stickers on he's a race car driver right there"
+   }
+  ],
+  "burned_in": []
+ }
+}

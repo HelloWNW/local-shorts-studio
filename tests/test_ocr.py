@@ -72,6 +72,33 @@ def test_a_title_wiped_off_line_by_line_stays_one_block():
     assert b["text"] == "first time unboxing antimatter with my cat" and b["end"] == 4.5 and b["lines"] == 2
 
 
+def test_a_list_written_line_by_line_has_a_state_per_line():
+    """Twingo (review 2026-12-16): "Christmas List: BMW / Twingo / YOU" is written item by item. The translation
+    named the last item seconds before it was written, because the block had only its final text."""
+    head, bmw, twingo, you = (
+        ((0.2, 0.27, 0.78, 0.31), "Christmas List:"),
+        ((0.25, 0.32, 0.5, 0.36), "BMW"),
+        ((0.25, 0.37, 0.55, 0.41), "Twingo"),
+        ((0.25, 0.42, 0.45, 0.46), "YOU"),
+    )
+    shown = [(0.0, 2.0, [head, bmw]), (2.0, 3.0, [head, bmw, twingo]), (3.0, 3.2, [head, bmw])]  # a line missed
+    shown += [(3.2, 5.2, [head, bmw, twingo]), (5.2, 9.0, [head, bmw, twingo, you])]  # for a frame: no new state
+    (b,) = blocks(frames(*shown, until=9.0), STEP, 9.0)
+    assert b["text"] == "Christmas List: BMW Twingo YOU"
+    assert b["states"] == [
+        {"t": 0.0, "text": "Christmas List: BMW"},
+        {"t": 2.0, "text": "Christmas List: BMW Twingo"},
+        {"t": 5.2, "text": "Christmas List: BMW Twingo YOU"},
+    ]
+    # a caption shown word by word on one line, and a block wiped off, have one state only
+    words = [
+        (1.0 + 0.4 * i, 1.4 + 0.4 * i, [((0.2, 0.7, 0.3 + 0.2 * i, 0.74), w)]) for i, w in enumerate(["a", "a b c"])
+    ]
+    assert "states" not in blocks(frames(*words), STEP, 6.0)[0]
+    title = [(SUB, "first time unboxing"), (SUB2, "antimatter with my cat")]
+    assert "states" not in blocks(frames((0.0, 4.0, title), (4.0, 4.6, title[:1])), STEP, 6.0)[0]
+
+
 def test_misreadings_and_gaps():
     shown = [(0.0, 1.0, [(SUB, "making friends in Türkiye")]), (1.0, 1.6, [(SUB, "makingfriendsin Türkiye")]),
              (1.8, 3.0, [(SUB, "making friends in Türkiye")])]  # fmt: skip

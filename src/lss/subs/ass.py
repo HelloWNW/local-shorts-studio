@@ -18,6 +18,10 @@ POSITIONS = ("auto", "top", "bottom")
 TEXT_WIDTH = 980  # widest text line in px
 UI_BOTTOM = 1540  # the Shorts title and buttons cover the picture below this
 UI_TOP = 130
+# Our text stays out of the middle of the picture, where the subject is (owner 2026-12-16). As fractions of the video
+# area: a little under half of it, placed so that two lines fit above the Shorts buttons as well as at the top.
+CENTRE = (0.22, 0.68)
+OUR_STYLES = ("Dialogue", "Narration", "InnerVoice", "Emphasis", "Reaction")
 CREDIT_Y = 1600
 CREDIT = {"ja": "引用元: ", "en": "Source: "}
 
@@ -58,12 +62,13 @@ class Kind:
 
 
 KINDS = {  # in placement order: an earlier kind keeps its place, a later one moves
-    "dialogue": Kind("Dialogue", 1330),
-    "narration": Kind("Narration", 1330),
-    "inner_voice": Kind("InnerVoice", 1100),
-    "emphasis": Kind("Emphasis", 560),
-    "reaction": Kind("Reaction", 840),
+    "dialogue": Kind("Dialogue", 1430),
+    "narration": Kind("Narration", 1430),
+    "inner_voice": Kind("InnerVoice", 480),
+    "emphasis": Kind("Emphasis", 480),
+    "reaction": Kind("Reaction", 480),
 }
+EMPHASIS_TILT = 0.105  # sin 6 degrees: how much a tilted line of the Emphasis style adds to its height, per px wide
 POSITION_Y = {"top": 400, "bottom": 1430}
 POP = r"\fscx40\fscy40\t(0,120,\fscx112\fscy112)\t(120,200,\fscx100\fscy100)"
 SPEAKER_COLOURS = ("&HB478FF&", "&HFFC850&", "&H78E678&", "&H50B4FF&")  # BGR: pink, blue, green, orange
@@ -131,6 +136,17 @@ class Box:
         return sum(max(0.0, min(b, self.end) - max(a, self.start)) * _overlap(own, z) for a, b, z in zones)
 
 
+def centre_zone(layout: Layout) -> Zone:
+    """Canvas y range of the middle of the picture, which our text never covers."""
+    return (layout.top + CENTRE[0] * layout.video_height, layout.top + CENTRE[1] * layout.video_height)
+
+
+def edge_zones(layout: Layout) -> list[Zone]:
+    """Where our text may be: above and below the middle of the picture, inside what the Shorts UI leaves visible."""
+    top, bottom = centre_zone(layout)
+    return [(max(UI_TOP, layout.top + 15), top), (bottom, min(UI_BOTTOM, HEIGHT - layout.bottom))]
+
+
 def choose_y(
     want: float,
     boxes: Sequence[Box],
@@ -139,12 +155,15 @@ def choose_y(
     layout: Layout,
     subjects: Sequence[TimedZone] = (),
 ) -> int:
-    """One centre y for all `boxes`, closest to `want`, that covers neither our own texts, nor the main subject, nor
-    burned-in text while they are shown. When there is no free place, covering burned-in text is the lesser evil,
-    then covering the subject."""
+    """One centre y for all `boxes` in an edge zone (never the middle of the picture), closest to `want`, that covers
+    neither our own texts, nor the main subject, nor burned-in text while they are shown. When there is no free place,
+    covering burned-in text is the lesser evil, then covering the subject."""
     half = max(b.height for b in boxes) / 2
-    low = max(UI_TOP, layout.top + 15) + half
-    high = max(low, min(UI_BOTTOM, HEIGHT - layout.bottom) - half)
+    edges = edge_zones(layout)
+    spans = [(a + half, b - half) for a, b in edges if b - a >= 2 * half]
+    if not spans:  # taller than both (the caller shrinks it to fit): against the outer side of the larger one
+        a, b = max(edges, key=lambda z: z[1] - z[0])
+        spans = [(a + half, a + half) if a < HEIGHT / 2 else (b - half, b - half)]
 
     def cost(y: float) -> tuple[float, float, float]:
         mine = sum(b.overlap(y, taken) for b in boxes)
@@ -152,7 +171,9 @@ def choose_y(
             return mine, sum(b.overlap(y, burned) for b in boxes), abs(y - want)
         return mine, sum(b.overlap(y, subjects) for b in boxes), sum(b.overlap(y, burned) for b in boxes), abs(y - want)
 
-    steps = [low + k * 10 for k in range(int((high - low) // 10) + 1)] + [high, min(max(want, low), high)]
+    steps: list[float] = []
+    for low, high in spans:
+        steps += [low + k * 10 for k in range(int((high - low) // 10) + 1)] + [high, min(max(want, low), high)]
     return round(min(steps, key=cost))
 
 
@@ -297,9 +318,15 @@ def build_ass(
     order = list(KINDS)
     colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
     for c in texts:
-        c["label"] = clean_text(str(c.get("speaker") or ""))[:20]
-        size = sizes[KINDS[c["kind"]].style]
-        c["box"] = Box(c["start"], c["end"], (c["text"].count("\n") + 1 + bool(c["label"])) * size + 24)
+        c["label"] = "" if c.get("continued") else clean_text(str(c.get("speaker") or ""))[:20]
+        style_name = KINDS[c["kind"]].style
+        rows = c["text"].split("\n")
+        height = (len(rows) + bool(c["label"])) * sizes[style_name] + 24
+        if style_name == "Emphasis":
+            height += EMPHASIS_TILT * min(TEXT_WIDTH, max(text_width(x, sizes[style_name], font) for x in rows))
+        tallest = max(b - a for a, b in edge_zones(layout))
+        c["shrink"] = min(1.0, (tallest - 1) / height)  # a text too tall for an edge zone gets smaller
+        c["box"] = Box(c["start"], c["end"], height * c["shrink"])
     placed: list[TimedZone] = []
     home: dict[str, int] = {}
     narrated = 0
@@ -312,8 +339,16 @@ def build_ass(
         lines = c["text"].split("\n")
         grow = keywords if scale_kw and c["kind"] == "narration" else ()
         size, size_tag = fit(lines, kind.style, grow)
+        if size > sizes[kind.style] * c["shrink"]:
+            size = sizes[kind.style] * c["shrink"]
+            size_tag = f"\\fs{size:.0f}"
         label = c["label"]
-        y = choose_y(home[c["kind"]], [box], zones, placed, layout, subjects)
+        want = home[c["kind"]]
+        if c.get("source_y") is not None:  # a translation of text in the picture: the edge nearest to it
+            top, bottom = edge_zones(layout)
+            middle = sum(centre_zone(layout)) / 2
+            want = top[1] if layout.y(float(c["source_y"])) < middle else bottom[0]
+        y = choose_y(want, [box], zones, placed, layout, subjects)
         placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
         if not animated:
             tags = f"\\an5\\pos({WIDTH // 2},{y}){size_tag}{POP if c['kind'] == 'emphasis' else ''}"
@@ -361,6 +396,29 @@ def build_ass(
     ]
     fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     return "\n".join([header, "", "[Events]", fmt, *rows]) + "\n"
+
+
+def centred_texts(ass: str, layout: Layout) -> list[str]:
+    """The layout check: our texts (not the title or the credit) that reach into the middle of the picture, as
+    "<style> at <start>". Positions are read from the events' \\pos / \\move; heights from size and line count."""
+    top, bottom = centre_zone(layout)
+    sizes, out = {}, []
+    for row in ass.splitlines():
+        if row.startswith("Style: "):
+            fields = row[7:].split(",")
+            sizes[fields[0]] = float(fields[2])
+        if not row.startswith("Dialogue:"):
+            continue
+        _, start, _, style, *_, text = row.split(",", 9)
+        place = re.search(r"\\pos\(-?\d+,(-?\d+)|\\move\(-?\d+,-?\d+,-?\d+,(-?\d+)", text)
+        if style not in OUR_STYLES or not place:
+            continue
+        y = float(place[1] or place[2])
+        size = re.search(r"\\fs(\d+)", text)
+        half = (text.count("\\N") + 1) * float(size[1] if size else sizes[style]) / 2
+        if y + half > top + 1 and y - half < bottom - 1:
+            out.append(f"{style} at {start}")
+    return out
 
 
 def _third_layer(c: Mapping, texts: Sequence[Mapping], min_sec: float = 0.3) -> bool:

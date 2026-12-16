@@ -1,7 +1,9 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from lss.classes import SFX_TAGS, ClassError, ClassStore, Edit, SubtitleLook, job_edit, style_note
+from lss.classes import SFX_TAGS, ClassError, ClassStore, Edit, SubtitleLook, VideoClass, job_edit, style_note
 from lss.classes.model import SNAPSHOT
 from lss.config import TtsSettings, TtsVoice
 from lss.orchestrator.runner import write_json
@@ -180,3 +182,11 @@ def test_sound_of_cats_is_what_it_was():
     effect = type("E", (), {"time": 1.0})()
     assert "volume=0.5,adelay" in mix_graph(3, has_audio=True, effects=[effect])
     assert "volume=0.75,adelay" in mix_graph(3, has_audio=True, effects=[effect], sfx_volume=1.5)
+
+
+@pytest.mark.parametrize(("name", "layout"), [("observation", "full_bleed"), ("commentary", "bands")])
+def test_the_example_classes_in_the_docs_are_valid_drafts(name, layout):
+    path = Path(__file__).parent.parent / "docs" / "examples" / "classes" / f"{name}.json"
+    found = VideoClass.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (found.id, found.status, found.edit.frame.layout) == (name, "draft", layout)
+    assert found.edit.prompts.focus and found.edit.prompts.script

@@ -79,7 +79,11 @@ def render_options() -> dict:
             "subtitles": {"size_scale": _range(SubtitleLook, "size_scale"), "colour": ColourLimits},
             "sound": {k: _range(Sound, k) for k in ("sfx_max", "sfx_volume", "duck_db")},
             "music": {k: _range(Music, k) for k in ("volume", "duck_db", "fade_sec")},
-            "frame": {"corner_radius_pct": _range(Frame, "corner_radius_pct"), "background": ColourLimits},
+            "frame": {
+                "layout": _choices(Frame.model_fields["layout"].annotation),
+                "corner_radius_pct": _range(Frame, "corner_radius_pct"),
+                "background": ColourLimits,
+            },
             "voice": {"speed": _range(TtsVoice, "speed"), "preview_text": PREVIEW_TEXT},
             "prompts": {"max_chars": 2000},
             "uploads": {

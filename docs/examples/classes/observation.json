@@ -1,0 +1,48 @@
+{
+  "id": "observation",
+  "name": "Observation",
+  "status": "draft",
+  "fit": {
+    "description": "Quiet moments worth watching: animals, people or things doing something small that pays off on its own. Told as a deadpan documentary.",
+    "include": [
+      "a clear moment that plays out on screen",
+      "original sound that carries the moment"
+    ],
+    "exclude": [
+      "talking-head explanations",
+      "fast montages with many cuts"
+    ]
+  },
+  "edit": {
+    "subtitles": {
+      "font": "Noto Serif CJK JP",
+      "primary": "#F2EFE8",
+      "outline": "#101010",
+      "accent": "#C9B37E",
+      "size_scale": 1.05
+    },
+    "frame": {
+      "layout": "full_bleed",
+      "background": "#0B0B0B",
+      "corner_radius_pct": 0
+    },
+    "effects": {
+      "cut": "none",
+      "punch_in": {
+        "on": false
+      },
+      "text": "none",
+      "keywords": "colour",
+      "title": "static",
+      "shake": false
+    },
+    "prompts": {
+      "writer": "default",
+      "focus": "淡々としたドキュメンタリー調の観察チャンネル。画面いっぱいの映像で見出しは出さず、明朝体の字幕と少ない言葉で、起きたことを静かに見届ける。語りは乾いた一言と長めの間。元の音を主役に残し、結末は起きるまで語らない。見たことに根ざした独自の視点を一つ添える。",
+      "persona": "語り手は感情を表に出さない記録係。淡々と、少し乾いた目線で起きたことを見つめる。驚いても声を張らず、短い一言の間でおかしみを出す。決めつけず、見えたことだけを言う。",
+      "highlight": "全体で90秒前後に収まる区間を選ぶ。始まりは状況が分かる最小限の場面から、終わりは結末が見えた直後で切る。山場の前に静かな溜めがある流れを優先し、結末を冒頭に持ってこない。",
+      "script": "短い話し言葉の日本語で書く。一文は短く、書き言葉や説明調を避ける。映像で実際に起きたことに根拠を置いた、自分なりの見方を必ず一つ入れる。ただし映像や音声で確かめられないこと(名前、場所、理由、気持ちの断定)は言わない。オチや結末は起きる瞬間まで言わず、先に匂わせもしない。元の音声(声、物音、間)が効いている所では黙り、少なくとも数秒は聞かせる。意味のある台詞は言い換えずに忠実に訳す。大げさな形容や決まり文句の褒め言葉は使わない。",
+      "metadata": "タイトルは見出しを付けない作りに合わせ、静かで短い観察の一文にする。結末やオチは書かない。確認できない事実を足さない。"
+    }
+  }
+}

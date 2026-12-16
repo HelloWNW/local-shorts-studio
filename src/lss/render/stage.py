@@ -17,9 +17,10 @@ from lss.render.audio import Chooser, Music, duck_gain, pick_sfx, schedule_voice
 from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
-from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import on_screen, split_repeated, subject_zones, zones
-from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
+from lss.subs.ass import Layout, build_ass, centred_texts
+from lss.subs.burned import overlay_texts, split_repeated, subject_zones, zones
+from lss.subs.lines import clean_text, is_spoken
+from lss.subs.schedule import problems, schedule
 from lss.subs.stage import SubsError, read_json, write_atomic
 
 TITLE_BAND, BOTTOM_BAND = 250, 90  # px; the 9:16 clip loses 18% of its height to them
@@ -140,21 +141,20 @@ def _narration_wav(job_dir: Path, name: str) -> Path:
     return _inside(job_dir, name if "/" in name else f"narration/{name}")
 
 
-def split_texts(items: list[dict], lang: str, total: float) -> list[dict]:
-    """Script captions or dialogue laid out by the line rules. Long texts become several in a row."""
-    rules = rules_for(lang)
-    out = []
-    for c in items:
-        start, end = max(0.0, float(c["start"])), min(float(c["end"]), total)
-        pieces = split_text(str(c["text"]), rules)
-        if end <= start or not pieces:
-            continue
-        size, done = sum(map(len, pieces)), 0
-        for p in pieces:
-            a, b = (start + (end - start) * x / size for x in (done, done + len(p)))
-            out.append({"start": a, "end": b, "text": p, "kind": c.get("kind"), "speaker": c.get("speaker")})
-            done += len(p)
-    return out
+def in_step(script: dict, voices: list) -> tuple[list[dict], list[dict]]:
+    """(narration captions, the script's other captions). A narration caption moves with its voice line when the
+    voice schedule (lss.render.audio.schedule_voice) moved that line; one of a line that is not voiced is gone (a
+    job without any recorded voice keeps them as they are)."""
+    lines = script.get("lines") or []
+    moved = {v.i: v.start - float(lines[v.i]["start"]) for v in voices if 0 <= v.i < len(lines)}
+    narration, others = [], []
+    for c in script.get("captions") or []:
+        if c.get("kind") != "narration":
+            others.append(c)
+        elif not voices or c.get("line") is None or c["line"] in moved:
+            shift = moved.get(c.get("line"), 0.0)
+            narration.append({**c, "start": float(c["start"]) + shift, "end": float(c["end"]) + shift})
+    return narration, others
 
 
 def run_render(job_dir: str | Path, *, cfg: Config | None = None) -> dict:
@@ -194,7 +194,8 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     request = (read_json(job_dir / "job.json") or {}).get("request") or {}
     edit = job_edit(job_dir)
     options, sfx_options = request.get("captions") or {}, request.get("sfx") or {}
-    title = [t for t in map(clean_text, script.get("hook_title") or []) if t][:2]
+    full_bleed = edit.frame.layout == "full_bleed"  # the video over the whole canvas: no headline band
+    title = [] if full_bleed else [t for t in map(clean_text, script.get("hook_title") or []) if t][:2]
     layout = Layout(top=TITLE_BAND, bottom=BOTTOM_BAND) if title else Layout()
     uploader = clean_text(str((read_json(job_dir / "src" / "meta.json") or {}).get("uploader") or ""))
     lang = subs["lang"]
@@ -203,6 +204,13 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     lines = narration.get("lines") or []
     wavs = {str(x["wav"]): _narration_wav(job_dir, str(x["wav"])) for x in lines}
     voices, hold, warnings = schedule_voice(lines, media.duration, float(script.get("end_hold_sec") or 0.0))
+    # The script's own checks (joke, fact): a check that did not run or did not pass is never silent.
+    checks = script.get("checks") or {}
+    warnings += [
+        f"{name} check {status}: {'it could not run' if status == 'unverified' else 'problems left'}"
+        for name, status in checks.items()
+        if status in ("unverified", "failed")
+    ]
     total = media.duration + hold
     clips = job_clips(job_dir, edit)
     look = fx.Settings.of(edit.effects)
@@ -219,23 +227,32 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     if voices and voices[0].start > 0.3:
         warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     caption_lang = script.get("lang") or lang
-    # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one.
-    dialogue = script.get("dialogue") or []
+    # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one; all of it,
+    # as it was before the script's draft layering (the schedule below places it with the recorded voice).
+    unplaced = script.get("unplaced") or script
+    dialogue = unplaced.get("dialogue") or []
     # Overlay text found by OCR (subs stage): it stays in the picture, our texts keep clear of it, and our translation
     # of it is a dialogue caption for the same time. None: an older job.
     burned = subs.get("burned_in") if options.get("enabled", True) else []
     shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], burned)
-    speech = split_texts(shown, caption_lang, total) if dialogue else shown
-    speech = sorted([*speech, *on_screen(burned, caption_lang, total)], key=lambda c: c["start"])
+    # One schedule of every text, with the recorded voice times (lss.subs.schedule): narration, then speech and the
+    # translations of the text in the picture, then the script's own captions, one layer at a time.
+    narration_text, others = in_step({**script, "captions": script.get("captions") or []}, voices)
+    if "captions" in unplaced:
+        others = [c for c in unplaced["captions"] if c.get("kind") != "narration"]
+    heard = [*shown, *overlay_texts(burned, caption_lang, total)] if options.get("enabled", True) else []
+    speech, captions, timetable = schedule(narration_text, heard, others, caption_lang, total)
+    warnings += timetable["warnings"]
+    warnings += [f"readability: {x}" for x in problems([*speech, *captions], caption_lang, total)]
     ass = build_ass(
-        speech if options.get("enabled", True) else [],
+        speech,
         lang,
         total,
         style=options.get("style") or subs.get("style", "standard"),
         position=options.get("position") or subs.get("position", "auto"),
         layout=layout,
         zones=zones(burned, scene, layout),
-        captions=split_texts(script.get("captions") or [], caption_lang, total),
+        captions=captions,
         title=title,
         credit=uploader,
         characters=script.get("characters") or [],
@@ -247,6 +264,8 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         subjects=subject_zones(scene, layout),
     )
 
+    centred = centred_texts(ass, layout)
+    warnings += [f"text in the middle of the picture: {x}" for x in centred]
     out = job_dir / "out"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="lss-render-") as tmp:
@@ -349,10 +368,17 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         ],
         "sfx": [{"category": e.category, "clip": e.clip, "time_sec": round(e.time, 3)} for e in effects],
         "music": {"category": music.category, "clip": music.clip, "volume": music.volume} if music else None,
-        "frame": {"background": frame[0], "corner_radius_pct": frame[1]},
+        "frame": {
+            "layout": "full_bleed" if full_bleed else "bands",
+            "background": frame[0],
+            "corner_radius_pct": frame[1],
+        },
         "effects": plan.record(look),
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
+        "schedule": {k: timetable[k] for k in ("left_out", "fast", "narration_hidden")},
+        "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)
+        "checks": checks,
         "warnings": warnings,
         "timings": timings,
     }

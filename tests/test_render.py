@@ -10,7 +10,6 @@ import urllib.request
 import wave
 from fractions import Fraction
 from http.server import ThreadingHTTPServer
-from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -20,7 +19,7 @@ from lss.render import RenderError, encoder, run_render, stretch
 from lss.render import ffmpeg as ff
 from lss.render.audio import Effect, Music, Voice, duck_expression, fit_tempo, pick_sfx, schedule_voice
 from lss.render.service import RenderService, _ffmpeg_ok, make_handler
-from lss.render.stage import chooser, split_texts
+from lss.render.stage import chooser
 from lss.sounds.builtin import builtin_dir
 from lss.sounds.library import SoundLibrary
 from lss.subs.ass import Layout, build_ass
@@ -51,21 +50,6 @@ def test_stretch_in_place(tmp_path):
     tone(tmp_path / "a.wav", 2.0)
     assert stretch(tmp_path / "a.wav", 1.08) == pytest.approx(2 / 1.08, abs=0.05)
     assert [p.name for p in tmp_path.iterdir()] == ["a.wav"]
-
-
-def test_split_texts():
-    script = {
-        "captions": [
-            {"start": 1, "end": 2, "text": "*yes*", "kind": "inner_voice", "speaker": "cat"},
-            {"start": 0, "end": 4, "text": "word " * 25},
-            {"start": 9, "end": 12, "text": "late"},
-        ]
-    }
-    got = split_texts(script["captions"], "en", 8)
-    assert got[0] == {"start": 1, "end": 2, "text": "*yes*", "kind": "inner_voice", "speaker": "cat"}
-    long = got[1:]
-    assert len(long) > 1 and long[0]["start"] == 0 and long[-1]["end"] == 4
-    assert all(a["end"] == b["start"] for a, b in pairwise(long))
 
 
 def test_schedule_fits_as_is():
@@ -365,7 +349,11 @@ def test_real_render(tmp_path, monkeypatch):
     assert res["duration_sec"] == pytest.approx(3.6, abs=0.15)  # the voice line runs 0.5 s past the clip
     assert res["loudness"]["lufs"] == pytest.approx(-14, abs=1.5)
     assert res["sfx"] == [{"category": "pop", "clip": "pop", "time_sec": 0.5}]
-    assert res["music"] is None and res["frame"] == {"background": "#000000", "corner_radius_pct": 0.0}
+    assert res["music"] is None and res["frame"] == {
+        "layout": "bands",
+        "background": "#000000",
+        "corner_radius_pct": 0.0,
+    }
     assert (d / "out/thumb.jpg").stat().st_size > 0
     assert json.loads((d / "out/render.json").read_text(encoding="utf-8")) == res
     assert sorted(p.name for p in (d / "out").iterdir()) == ["final.mp4", "render.json", "thumb.jpg"]
@@ -391,7 +379,7 @@ def test_real_render_with_music_and_rounded_corners(tmp_path, monkeypatch):
     (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 0, 1.0)]}))
     res = run_render(d)
     assert res["music"] == {"category": "calm", "clip": "calm", "volume": 0.4}
-    assert res["frame"] == {"background": "#3366FF", "corner_radius_pct": 8.0}
+    assert res["frame"] == {"layout": "bands", "background": "#3366FF", "corner_radius_pct": 8.0}
     assert res["sfx"][0]["category"] == "funny" and res["sfx"][0]["clip"] in ("boing", "laugh-short")
     assert res["duration_sec"] == pytest.approx(3.0, abs=0.15)
     assert run_render(d)["sfx"] == res["sfx"]  # the same clip on every render
@@ -445,9 +433,11 @@ def test_render_hides_repeated_and_wordless_subtitles(tmp_path, monkeypatch):
     lines = [(0.2, 0.9, "Look at that cat"), (1, 1.8, "..."), (2, 2.8, "It sleeps all day")]
     dialogue = [{"start": a, "end": b, "text": t, "speaker": None} for a, b, t in lines]
     (d / "narration/script.json").write_text(json.dumps({"lang": "en", "dialogue": dialogue}))
-    block = {"text": "look at that cat", "y": 0.7, "region": "bottom", "top": 0.68, "bottom": 0.72, "seen_at": [0.5]}
-    scene = {"frames": [{"t": 0.5}], "burned_in_text": {"present": True, "region": "bottom", "blocks": [block]}}
-    (d / "scene/scene.json").write_text(json.dumps(scene))
+    # The video shows the first line as burned-in text (the ocr stage's track, in subs/cues.json).
+    burned = {"start": 0.0, "end": 1.0, "source_text": "look at that cat", "text": None, "action": "keep",
+              "box": [0.2, 0.68, 0.8, 0.72], "frames": []}  # fmt: skip
+    cues = {"lang": "en", "source_lang": "en", "cues": [], "burned_in": [burned]}
+    (d / "subs/cues.json").write_text(json.dumps(cues))
     assert run_render(d)["repeated_subtitles"] == ["Look at that cat"]
     assert seen["cues"] == ["It sleeps all day"]
 
@@ -501,3 +491,42 @@ def test_real_render_with_effects(tmp_path, monkeypatch, cut):
         assert (fx["cuts"], fx["punch_ins"], res["sfx"][0]["time_sec"]) == ([1.0], [], 1.0)
     assert res["duration_sec"] == pytest.approx(3.0, abs=0.15)
     assert run_render(d)["effects"] == fx  # the same on every render
+
+
+@needs_ffmpeg
+def test_real_render_full_bleed_with_one_text_layer(tmp_path, monkeypatch):
+    """frame.layout full_bleed: no headline band, and the texts go through the one schedule after TTS."""
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    seen = {}
+
+    def spy(cues, *args, **kw):
+        seen.update(cues=[dict(c) for c in cues], **kw)
+        return build_ass(cues, *args, **kw)
+
+    monkeypatch.setattr("lss.render.stage.build_ass", spy)
+    (tmp_path / "job-1").mkdir()
+    d = make_job(tmp_path / "job-1")
+    store = ClassStore(tmp_path / "classes", sounds=SoundLibrary(tmp_path / "sounds"))
+    edit = {"frame": {"layout": "full_bleed"}}
+    store.create({"id": "calm", "name": "Calm", "fit": {"description": "Calm."}, "edit": edit})
+    (d / "classify").mkdir()
+    (d / "classify/class_snapshot.json").write_text(json.dumps(store.snapshot(store.get("calm"))))
+    tone(d / "narration/line_0.wav", 1.0)
+    script = {
+        "lang": "en",
+        "hook_title": ["A test pattern", "with a twist"],
+        "lines": [{"start": 0.0, "end": 1.5, "text": "Look", "kind": "intro"}],
+        "captions": [{"start": 0.0, "end": 1.0, "text": "Look", "kind": "narration", "line": 0}],
+        "dialogue": [{"start": 0.4, "end": 1.8, "text": "Somebody speaks here", "speaker": None}],
+        "checks": {"joke": "unverified", "fact": "passed"},
+    }
+    (d / "narration/script.json").write_text(json.dumps(script))
+    (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 0, 1.0)]}))
+    res = run_render(d)
+    assert seen["title"] == [] and seen["layout"].top == 0 and seen["layout"].video_height == 1920
+    (said,) = seen["cues"]
+    assert said["start"] >= 1.0  # after our voice, not under it
+    assert res["frame"]["layout"] == "full_bleed" and res["checks"] == {"joke": "unverified", "fact": "passed"}
+    assert "joke check unverified: it could not run" in res["warnings"]
+    assert (d / "out/final.mp4").stat().st_size > 0

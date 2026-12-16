@@ -69,6 +69,10 @@
             <label>Font <select id="f-font"></select></label>
             <label>Text size <span id="o-size" class="sub num"></span>
               <input id="f-size" type="range" min="0.6" max="1.4" step="0.05"></label>
+            <label>Layout <select id="f-layout">
+              <option value="bands">Title band above the video</option>
+              <option value="full_bleed">Full screen, no title</option>
+            </select></label>
             <label class="colour">Text <input id="f-primary" type="color"></label>
             <label class="colour">Outline <input id="f-outline" type="color"></label>
             <label class="colour">Accent <input id="f-accent" type="color"></label>
@@ -150,6 +154,7 @@
           <summary>Prompts</summary>
           <p class="sub help">Added to our own prompts for this class. They set tone and taste, never the rules.</p>
           <div class="grid">
+            <label class="wide">Channel focus <textarea id="p-focus" rows="3" maxlength="2000"></textarea></label>
             <label class="wide">Persona <textarea id="p-persona" rows="3" maxlength="2000"></textarea></label>
             <label class="wide">Highlight <textarea id="p-highlight" rows="3" maxlength="2000"></textarea></label>
             <label class="wide">Script <textarea id="p-script" rows="3" maxlength="2000"></textarea></label>

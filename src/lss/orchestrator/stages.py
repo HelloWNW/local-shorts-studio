@@ -78,6 +78,7 @@ class Libraries:
     tts_settings: Callable[..., Any] | None = None
     narrate: Callable[..., dict] | None = None
     propose: Callable[..., dict] | None = None
+    recheck: Callable[..., list[str]] | None = None
 
     _SOURCES = {
         "open_slots": ("lss.brain", "open_slots"),
@@ -96,6 +97,7 @@ class Libraries:
         "tts_settings": ("lss.config", "TtsSettings"),
         "narrate": ("lss.tts", "narrate"),
         "propose": ("lss.brain", "propose_class"),
+        "recheck": ("lss.brain", "recheck_script"),
     }
 
     def use(self, name: str) -> Callable[..., Any]:
@@ -393,7 +395,8 @@ class PipelineStages:
         script_path = ctx.dir / "narration" / "script.json"
         retimed = retime_captions(read_json(script_path), fitted, self.libs.use("captions"), self.libs.use("layers"))
         write_json(script_path, retimed)
-        self._free_tts()  # for the next job's LLM stages
+        self._free_tts()  # for the next job's LLM stages, and the checks below
+        warnings += self.libs.use("recheck")(ctx.dir, self.slots, [x["i"] for x in fitted["lines"]])
         return {"warnings": warnings}
 
     def _free_tts(self) -> None:

@@ -121,6 +121,7 @@ third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit
   subs/                    translation (local_llm | deepl; translate.localize = situation.py brief + check pass, native.py checks),
                            per-language line rules, ASS layout and styles/ (root `styles` links here),
                            burned.py (burned-in text zones, subject zones, repeated subtitles), animate.py (text effects)
+                           schedule.py (all text placed together after TTS, readability limits; docs/classes.md)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), effects.py (cuts, punch-ins, shakes,
                            freezes: times + filters), stage.py, service.py (POST /render)
 services/render/           render image (ffmpeg, libass, Noto fonts); sounds/ = CC0 effects + music loops + LICENSES.csv

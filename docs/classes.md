@@ -71,9 +71,9 @@ When a job is held and its `expected_class` does not exist yet, the text model w
 | `edit.subtitles` | `font` (`Noto Sans CJK JP` or `Noto Serif CJK JP`; English uses the matching Latin font), `primary` (dialogue, narration, second title line), `outline` (outline, or the box behind a text), `accent` (first title line, reactions, key words), `size_scale` 0.6 to 1.4 (not the title) |
 | `edit.sound` | `sfx`: sound-effect categories and clips, `{"<category>": ["<clip>", ...] \| "all"}` ([sounds.md](sounds.md)); a category left out is not used, `"all"` also takes clips added later. `sfx_max` 0 to 5, `sfx_volume` 0 to 2, `duck_db` -40 to 0 (the original sound under our voice) |
 | `edit.music` | `bgm`: background-music categories, the same form; `{}` = no music (the default of `cats`). `volume` 0 to 1 (default 0.25), `duck_db` -40 to 0 under our voice (default -10), `fade_sec` 0 to 3 (default 1) |
-| `edit.frame` | `background` `#RRGGBB`: colour of the bands above and below the video (default `#000000`); `corner_radius_pct` 0 to 50: rounded corners of the video area, in % of its shorter side (default 0) |
+| `edit.frame` | `layout`: `bands` (default: the headline in a band above the video) or `full_bleed` (the video fills the whole 9:16 canvas, no headline; the title is still used for the upload); `background` `#RRGGBB`: colour of the bands above and below the video (default `#000000`); `corner_radius_pct` 0 to 50: rounded corners of the video area, in % of its shorter side (default 0) |
 | `edit.effects` | cuts and text animation, see [Effects](#effects). All optional; `cats` has the look from before effects |
-| `edit.prompts` | plain text, up to 2000 characters each: `persona` (who comments), `highlight` (what makes a good moment), `script` (how to write), `metadata` (title, description, hashtags) |
+| `edit.prompts` | plain text, up to 2000 characters each: `focus` (what the channel is about: its tone and point of view; goes first into the planning and writing prompts), `persona` (who comments), `highlight` (what makes a good moment), `script` (how to write), `metadata` (title, description, hashtags) |
 | `edit.prompts.writer` | [Writing mode](#writing-mode), either `default` or `room` |
 
 - Every `edit` field is optional. A missing one has the value of `cats`, including changes made to `cats`. A voice counts as one field.
@@ -178,6 +178,20 @@ Give every class **one running premise** in `persona`, so that its videos feel l
 - `script`: "Tell a small story (setup, twist, verdict). Give the cat a voice with inner_voice captions. End with a callback to the hook."
 
 Proposed classes get such a premise from the model. Don't put a premise into the built-in `cats` itself: a class without its own prompts takes those of `cats`.
+
+### Example classes
+
+[`examples/classes/observation.json`](examples/classes/observation.json) (deadpan documentary: serif, full screen, no headline) and [`examples/classes/commentary.json`](examples/classes/commentary.json) (play-by-play commentator who predicts and then revises: two-line headline, accent `#FF2E63`). Both are drafts. To install one, copy it to `$LSS_CLASSES_DIR/<id>.json` or send its content with `POST /classes`.
+
+## Captions in step with the picture
+
+- **One schedule after TTS** (`lss.subs.schedule`). The render places all text together, with the recorded voice times, one layer at a time: our narration, then speech and the translations of the text in the picture, then the script's own captions. A translation stays up as long as it takes to read (at least 1.5 s), never longer than its original. Speech or a translation that carries the video and finds no free time takes the time of a narration caption (never the opening line); our voice is still heard. `render.json` `schedule` lists what was left out or hidden, and `warnings` names it.
+- **Readability.** At most 16 characters per line in Japanese, about 8 characters per second (12 at most), at least 0.8 s on screen, nothing after the end of the video, no empty translation.
+- **Text that grows** (a list written line by line): the ocr stage records a state per line (`ocr.json` `states`), each translated on its own and shown from the moment it is fully visible.
+- **False reads.** OCR text with fewer than 2 letters, shorter than 0.6 s, or "translated" into the same letters or into none of the output language is left alone in the picture.
+- **Never in the middle of the picture.** Our captions, dialogue and translations are placed only above 22 % or below 68 % of the video area's height (and above the Shorts buttons), then clear of the subject and of burned-in text. A translation goes to the edge nearest its original, not next to it; a text too tall for an edge gets smaller. `render.json` `centred_text` is the layout check: it lists any of our texts that reach into the middle, and each is a warning.
+- **Nothing before its reveal.** The joke check reports lines that name something before the video shows it, and when it is shown; the line is rewritten, and if it is still early it starts later.
+- **Checks.** `script.json` and `render.json` carry `checks` (`joke`, `fact`): `passed`, `fixed`, `failed`, `unverified` (the check could not run) or `not_needed`. `failed` and `unverified` are warnings, never a pass. A fact "fix" that repeats the flagged text is rewritten once more or the line is dropped. The fact check also flags a name for a thing that the comments or the on-screen text call something else. After TTS fitting, lines that changed are judged again (nothing is rewritten then; the result goes into `checks`).
 
 ## Global rule: our voice opens every video
 
