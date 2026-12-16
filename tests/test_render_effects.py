@@ -364,7 +364,7 @@ def test_captions_keep_off_the_subject():
     y = choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout(), subjects)
     low, high = subjects[0][2]
     assert not low - 50 < y < high + 50  # its box would overlap the cat
-    assert choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout()) == 1330  # no subject: as before
+    assert choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout()) == 1356  # no subject: the lower edge zone
 
 
 def test_only_overlay_text_the_viewer_cannot_read_is_translated():
@@ -400,7 +400,14 @@ def test_the_translation_is_a_caption_for_the_same_time():
     entries = translated(plan(OCR, "ja"), ["外国語です"])
     # As long as it takes to read, not the six seconds the original is there.
     assert on_screen(entries, "ja", 8) == [
-        {"start": 0.0, "end": 1.5, "text": "外国語です", "source_text": "foreign words", "source": "overlay"}
+        {
+            "start": 0.0,
+            "end": 1.5,
+            "text": "外国語です",
+            "source_text": "foreign words",
+            "source": "overlay",
+            "source_y": 0.645,
+        }
     ]
     assert on_screen(entries, "ja", 1.2)[0]["end"] == 1.2 and on_screen(None, "ja", 8) == []
     assert on_screen(plan(OCR, "ja"), "ja", 8) == []  # not translated yet

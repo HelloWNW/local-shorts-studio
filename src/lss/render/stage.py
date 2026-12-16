@@ -17,7 +17,7 @@ from lss.render.audio import Chooser, Music, duck_gain, pick_sfx, schedule_voice
 from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
-from lss.subs.ass import Layout, build_ass
+from lss.subs.ass import Layout, build_ass, centred_texts
 from lss.subs.burned import overlay_texts, split_repeated, subject_zones, zones
 from lss.subs.lines import clean_text, is_spoken
 from lss.subs.schedule import problems, schedule
@@ -264,6 +264,8 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         subjects=subject_zones(scene, layout),
     )
 
+    centred = centred_texts(ass, layout)
+    warnings += [f"text in the middle of the picture: {x}" for x in centred]
     out = job_dir / "out"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="lss-render-") as tmp:
@@ -375,6 +377,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "schedule": {k: timetable[k] for k in ("left_out", "fast", "narration_hidden")},
+        "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)
         "checks": checks,
         "warnings": warnings,
         "timings": timings,

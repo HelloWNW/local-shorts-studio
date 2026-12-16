@@ -52,7 +52,7 @@ from lss.brain.writers import room_brief
 from lss.classes.model import SFX_TAGS, job_edit, style_note  # noqa: F401  SFX_TAGS: re-exported for old callers
 from lss.config import Narration
 from lss.slots.client import user_message
-from lss.slots.manager import SlotManager
+from lss.slots.manager import SlotError, SlotManager
 from lss.sounds.choice import job_categories
 from lss.subs.burned import versions
 from lss.subs.cues import Unit
@@ -796,7 +796,10 @@ the reason for an opinion it cannot prove ("the 16V badge proves it is the right
 exaggeration, and the playful imagined thoughts of an animal or a person are fine, as is anything the material shows
 or says. Flag an overstated claim: a guess about a cause stated as a fact, or made absolute ("the cat can't see
 colours", "it never wins", "it is colour-blind") when the material only shows it playing badly; the fix keeps it a
-guess or a question. Most texts are fine: flag few.
+guess or a question. Also flag a name given to a thing (a product, a device, a car or animal type) when the viewer
+comments or the text on the video call it something else: they know it better than the frames suggest. The fix uses
+their name, or a general word when they disagree with each other.
+Most texts are fine: flag few.
 Example of a wrong claim: "cats see everything in black and white" (cats do see some colours, mainly blue and yellow);
 "cats can't see colours" is wrong too.
 
@@ -1032,6 +1035,63 @@ to the lines above. No explanation outside the object.
     return {**verdict, "problems": joke_problems(verdict, texts, plan.get("joke") or plan["angle"], detail, times)}
 
 
+def recheck_script(job_dir: str | Path, slots: SlotManager, spoken: Sequence[int]) -> list[str]:
+    """Judge the final spoken lines and visible captions again after TTS fitting (review 2026-12-16): the script
+    stage judged its lines before they were made simpler, shortened or dropped. `spoken`: the indices of the lines
+    that are voiced. Only when they differ from what the joke check read. The voice is recorded, so nothing is
+    rewritten: the result goes into `checks` (and `rechecked`). Returns warnings."""
+    job_dir = Path(job_dir)
+    path = job_dir / "narration" / "script.json"
+    script = read_json(path, {}) or {}
+    lines = [x for i, x in enumerate(script.get("lines") or []) if i in set(spoken)]
+    texts = [x["text"] for x in lines]
+    if "story" not in script or texts == script.get("judged"):
+        return []
+    lang = script["lang"]
+    scene = read_json(job_dir / "scene" / "scene.json") or {}
+    t = load_transcript(job_dir)
+    start, end = segment_for(job_dir, t.duration or probe_duration(source_video(job_dir)))
+    comments = top_comments(job_dir, limit=SCRIPT_COMMENTS)
+    material = _material(
+        scene, _speech_lines(job_dir, t, start, end), context_text(load_meta(job_dir), comments), _on_screen(job_dir)
+    )
+    system = {"role": "system", "content": SYSTEM}
+    checks, calls, warnings = dict(script.get("checks") or {}), [], []
+    found: dict = {"joke_check": None, "fact_check": []}
+
+    def passed(name: str) -> str:
+        return "fixed" if checks.get(name) == "fixed" else "passed"
+
+    if len(texts) < 2:
+        checks["joke"] = "not_needed"
+    else:
+        plan = {**script["story"], **{k: script.get(k) or "" for k in ("joke", "angle", "key_detail")}}
+        seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir))) if x)
+        titles = [*(script.get("hook_title") or []), script.get("title") or ""]
+        try:
+            verdict = _joke_check(slots, system, plan, texts, lang, calls, seen=seen, titles=titles,
+                                  times=[x["start"] for x in lines])  # fmt: skip
+            found["joke_check"] = verdict
+            checks["joke"] = "failed" if verdict["problems"] else passed("joke")
+            warnings += [f"the final lines: {x}" for x in verdict["problems"][:2]]
+        except (BrainError, SlotError) as e:
+            checks["joke"] = "unverified"
+            warnings.append(f"joke check of the final lines skipped: {e}")
+    captions = (script.get("unplaced") or script).get("captions") or []
+    shown = [*(script.get("hook_title") or []), script.get("title") or "", script.get("description") or "", *texts]
+    shown += [c["text"] for c in captions if c.get("kind") != "narration"]
+    try:
+        flagged, _ = _fact_check(slots, system, material, [({"text": x}, "text") for x in shown if x], lang, calls)
+        found["fact_check"] = flagged
+        checks["fact"] = "failed" if flagged else passed("fact")
+        warnings += [f"unsure claim in the final text: {x['text']} ({x['problem']})" for x in flagged[:3]]
+    except (BrainError, SlotError) as e:
+        checks["fact"] = "unverified"
+        warnings.append(f"fact check of the final text skipped: {e}")
+    write_json(path, {**script, "checks": checks, "rechecked": found, "judged": texts})
+    return warnings
+
+
 # ---------- stage ----------
 
 
@@ -1263,6 +1323,7 @@ def write_script(
     seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir))) if x)
 
     reveals: dict[int, float] = {}  # id(line) -> not-before time of the lines the last check found too early
+    judged: list[str] = []  # the lines the last joke check read; `recheck_script` judges again if they change
 
     def judge(d: dict) -> dict:
         voiced = [x for x in sorted(d["lines"], key=lambda x: x["slot"]) if has_words(x["text"])]
@@ -1271,6 +1332,7 @@ def write_script(
         verdict = _joke_check(slots, system, plan, [plain(x["text"]) for x in voiced], lang, calls, seen=seen,
                               titles=heads, times=times)  # fmt: skip
         reveals.clear()
+        judged[:] = [plain(x["text"]) for x in voiced]
         early = early_lines(verdict, times)
         reveals.update({id(x): early[i] for i, x in enumerate(voiced, 1) if i in early})
         return verdict
@@ -1393,6 +1455,8 @@ def write_script(
         "joke_check": joke_check,
         "fact_check": fact_check,
         "checks": checks,
+        "story": {k: clean(plan[k]) for k in ("setup", "twist", "punchline")},
+        "judged": judged,
         "clip_sec": round(clip, 3),
         "hook_title": hook_title,
         "keywords": [k for k in dict.fromkeys(plain(clean(k)) for k in d["keywords"]) if k and k in shown],

@@ -1033,3 +1033,28 @@ def test_the_render_gets_everything_to_schedule(tmp_path):
     said = r["unplaced"]["dialogue"]
     assert [x["text"] for x in said] == ["どうも、相席いいですか"] and said[0]["start"] == 1.0
     assert {c["kind"] for c in r["unplaced"]["captions"]} <= {"inner_voice", "reaction", "emphasis"}
+
+
+def test_the_final_lines_are_judged_again_after_the_fit(tmp_path):
+    """Review 2026-12-16: the lines the fit shortened or dropped are what the viewer hears."""
+    from lss.brain import recheck_script
+
+    job = _speechless_job(tmp_path)
+    with fake_slots([PLAN, _written(FULL_JA), JOKE, NOFACT]) as (slots, _):
+        r = write_script(job, slots, "ja")
+    path = job / "narration" / "script.json"
+    with fake_slots([]) as (slots, fake):
+        assert recheck_script(job, slots, [0, 1, 2]) == [] and not fake.prompts()  # nothing changed
+
+    flagged = {"flagged": [{"id": 1, "problem": "overstated", "fix": "別の言い方"}]}
+    with fake_slots([joke(2, payoff=0), flagged]) as (slots, fake):
+        warnings = recheck_script(job, slots, [0, 2])  # the fit dropped the middle line
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["checks"] == {"joke": "failed", "fact": "failed"}
+    assert r["lines"][1]["text"] not in fake.prompts()[0].split("Lines:")[1].split("Titles:")[0]
+    assert any("no line is the payoff" in w for w in warnings) and any("unsure claim" in w for w in warnings)
+    assert saved["hook_title"] == r["hook_title"] and saved["lines"] == r["lines"]  # reported, not rewritten
+
+    with fake_slots(["{bad"] * 4) as (slots, _):
+        recheck_script(job, slots, [0, 1])
+    assert json.loads(path.read_text(encoding="utf-8"))["checks"] == {"joke": "unverified", "fact": "unverified"}

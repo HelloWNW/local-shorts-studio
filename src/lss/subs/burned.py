@@ -229,8 +229,10 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
             if not text or not usable(src, str(text), lang) or end - start < rules.min_sec - 1e-6:
                 continue
             shown = min(end, start + max(OVERLAY_MIN_SEC, reading_sec(str(text), rules) + READ_MARGIN_SEC))
+            box = e.get("box")
             out.append({"start": round(start, 3), "end": round(shown, 3), "limit": round(end, 3), "text": str(text),
-                        "source_text": src, "source": "overlay"})  # fmt: skip
+                        "source_text": src, "source": "overlay",
+                        **({"source_y": round((box[1] + box[3]) / 2, 4)} if box else {})})  # fmt: skip
     return out
 
 
