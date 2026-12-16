@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from lss import jobscope
 from lss.reframe.devices import Candidate
 from lss.reframe.engine import InputError
 from lss.reframe.vendor import vendor_env
@@ -37,17 +38,16 @@ def spawn_worker(request: dict, env: dict) -> dict:
     req_path, res_path = Path(request["work_dir"]) / "request.json", Path(request["work_dir"]) / "result.json"
     req_path.write_text(json.dumps(request), encoding="utf-8")
     try:
-        proc = subprocess.run(
+        proc = jobscope.run(
             [sys.executable, "-m", "lss.reframe.worker", str(req_path), str(res_path)],
             env=env,
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=WORKER_TIMEOUT_SEC,
         )
     except subprocess.TimeoutExpired as e:
-        raise WorkerError(f"worker timed out after {WORKER_TIMEOUT_SEC} s") from e
+        raise WorkerError(f"worker timed out after {e.timeout:.0f} s") from e
     last = ((proc.stderr or "").strip().splitlines() or ["no output"])[-1]
     if proc.returncode == EXIT_INPUT:
         raise InputError(last)

@@ -1,6 +1,7 @@
 """render service: a small HTTP API on lss-internal (README §7.10). Stdlib + ffmpeg, CPU only.
 
 POST /render  {"job_id": "..."}
+POST /render/<job_id>/cancel  200 {"job_id", "cancelled": bool}  (answers once ffmpeg is gone)
     200 {"job_id", "video": "out/final.mp4", "thumb", "duration_sec", "loudness", "warnings", "timings", ...}
     4xx/5xx {"error": {"code", "class", "message"}}
 GET  /health  200 {"status": "ok"|"degraded", "busy", "ffmpeg", "fonts", "sfx", "bgm"}  (categories with clips)
@@ -11,10 +12,12 @@ python -m lss.render.service [--port 8094] [--jobs-dir /data/jobs]
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -22,6 +25,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from lss import jobscope
 from lss.config import load_config
 from lss.render.encoder import settings_from
 from lss.render.stage import RenderError, run_render, user_sounds_dir
@@ -29,6 +33,7 @@ from lss.sounds.library import SoundLibrary
 from lss.subs.ass import FONTS
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+CANCEL_RE = re.compile(r"^/render/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/cancel$")
 MAX_BODY = 16 * 1024
 STATUS = {
     "input_not_found": (404, "non_retryable_input"),
@@ -70,6 +75,7 @@ class RenderService:
         self._slots = threading.BoundedSemaphore(concurrency)
         self._lock = threading.Lock()
         self._running: set[str] = set()
+        self._jobs = jobscope.Jobs()
         self._static: dict | None = None  # ffmpeg and fonts do not change while the container runs
 
     def health(self) -> dict:
@@ -84,7 +90,10 @@ class RenderService:
             **s,
         }
 
-    def render(self, body) -> tuple[int, dict]:
+    def cancel(self, job_id: str) -> tuple[int, dict]:
+        return 200, {"job_id": job_id, "cancelled": self._jobs.cancel(job_id)}
+
+    def render(self, body, caller: socket.socket | None = None) -> tuple[int, dict]:
         if not isinstance(body, dict) or set(body) != {"job_id"}:
             return 400, _error("bad_request", "non_retryable_input", 'body must be {"job_id": "..."}')
         job_id = body["job_id"]
@@ -97,17 +106,22 @@ class RenderService:
             if job_id in self._running or not self._slots.acquire(blocking=False):
                 return 503, _error("busy", "busy", f"{len(self._running)} render(s) running; retry later")
             self._running.add(job_id)
+
+        def free() -> None:
+            with self._lock:
+                self._running.discard(job_id)
+                self._slots.release()
+
         try:
-            return 200, {"job_id": job_id, **self._render(job_dir)}
+            with self._jobs.run(job_id, "render", caller, on_exit=free):
+                return 200, {"job_id": job_id, **self._render(job_dir)}
+        except jobscope.Cancelled:
+            return 409, _error("cancelled", "non_retryable_internal", f"render of {job_id} was cancelled")
         except RenderError as e:
             status, cls = STATUS[e.code]
             return status, _error(e.code, cls, str(e))
         except Exception as e:  # noqa: BLE001  one bad job must not kill the service
             return 500, _error("internal", "non_retryable_internal", f"{type(e).__name__}: {e}")
-        finally:
-            with self._lock:
-                self._running.discard(job_id)
-                self._slots.release()
 
 
 def make_handler(service: RenderService) -> type[BaseHTTPRequestHandler]:
@@ -120,7 +134,8 @@ def make_handler(service: RenderService) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            with contextlib.suppress(ConnectionError):  # a caller that hung up
+                self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health":
@@ -129,6 +144,9 @@ def make_handler(service: RenderService) -> type[BaseHTTPRequestHandler]:
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
 
         def do_POST(self) -> None:  # noqa: N802
+            if m := CANCEL_RE.match(self.path):
+                self._send(*service.cancel(m.group(1)))
+                return
             if self.path != "/render":
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
                 return
@@ -144,7 +162,7 @@ def make_handler(service: RenderService) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._send(400, _error("bad_json", "non_retryable_input", "body is not valid JSON"))
                 return
-            self._send(*service.render(body))
+            self._send(*service.render(body, self.connection))
 
         def log_message(self, fmt: str, *args) -> None:
             sys.stderr.write(f"render: {self.address_string()} {fmt % args}\n")

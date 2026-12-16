@@ -7,6 +7,7 @@
              "files": {"srt", "vtt", "transcript"}, "srt", "vtt", ...}
             outputs written to <jobs_dir>/<job_id>/asr/{source.srt, source.vtt, transcript.json}
         4xx/5xx {"error": {"code", "class", "message"}}
+    POST /transcribe/<job_id>/cancel  200 {"job_id", "cancelled": bool}  (answers once the worker is gone)
     POST /unload      200 {"unloaded": true|false}   free a kept model (the GPU broker calls this)
     GET  /health      200 {"status": "ok"|"degraded", "busy", "loaded", "devices", "models", "cuda_devices", ...}
 
@@ -22,15 +23,18 @@ Design: docs/decisions/subtitle-approach.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import socket
 import sys
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from lss import jobscope
 from lss.asr import runner
 from lss.asr.core import script_hint
 from lss.asr.devices import candidates_for
@@ -41,6 +45,7 @@ from lss.asr.subs import parse_subtitles, to_vtt
 from lss.config import Config, load_config
 
 SCHEMA_VERSION = 1
+CANCEL_RE = re.compile(r"^/transcribe/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/cancel$")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 LANG_RE = re.compile(r"^[a-z]{2,3}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
@@ -89,6 +94,7 @@ class AsrService:
         self.cpu_model = cpu_model or (cfg.models.asr_cpu if cfg else DEFAULT_CPU_MODEL)
         self._lock = threading.Lock()
         self._busy = False
+        self._jobs = jobscope.Jobs()
 
     # ---------- request -> job ----------
     def _job_dir(self, job_id: str) -> Path:
@@ -187,7 +193,10 @@ class AsrService:
         return meta, manual, auto, tracks, warnings
 
     # ---------- run ----------
-    def transcribe(self, body) -> tuple[int, dict]:
+    def cancel(self, job_id: str) -> tuple[int, dict]:
+        return 200, {"job_id": job_id, "cancelled": self._jobs.cancel(job_id)}
+
+    def transcribe(self, body, caller: socket.socket | None = None) -> tuple[int, dict]:
         try:
             req = self.parse(body)
         except BadRequest as e:
@@ -196,15 +205,22 @@ class AsrService:
             if self._busy:
                 return 503, _error("busy", "busy", "another transcription is running; retry later")
             self._busy = True
+
+        def free() -> None:
+            try:
+                if not req["keep_loaded"]:
+                    self.worker.stop()
+            finally:
+                with self._lock:
+                    self._busy = False
+
         try:
-            return self._transcribe(req)
+            with self._jobs.run(req["job_id"], "asr", caller, on_exit=free):
+                return self._transcribe(req)
+        except jobscope.Cancelled:
+            return 409, _error("cancelled", "non_retryable_internal", f"transcription of {req['job_id']} was cancelled")
         except Exception as e:  # noqa: BLE001  one bad job must not kill the service
             return 500, _error("internal", "non_retryable_internal", f"{type(e).__name__}: {e}")
-        finally:
-            if not req["keep_loaded"]:
-                self.worker.stop()
-            with self._lock:
-                self._busy = False
 
     def unload(self) -> dict:
         return {"unloaded": self.worker.stop()}
@@ -379,7 +395,8 @@ def make_handler(service: AsrService) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            with contextlib.suppress(ConnectionError):  # a caller that hung up
+                self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health":
@@ -390,6 +407,9 @@ def make_handler(service: AsrService) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             if self.path == "/unload":
                 self._send(200, service.unload())
+                return
+            if m := CANCEL_RE.match(self.path):
+                self._send(*service.cancel(m.group(1)))
                 return
             if self.path != "/transcribe":
                 self._send(404, _error("not_found", "non_retryable_input", "unknown path"))
@@ -406,7 +426,7 @@ def make_handler(service: AsrService) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._send(400, _error("bad_json", "non_retryable_input", "body is not valid JSON"))
                 return
-            self._send(*service.transcribe(body))
+            self._send(*service.transcribe(body, self.connection))
 
         def log_message(self, fmt: str, *args) -> None:
             sys.stderr.write(f"asr: {self.address_string()} {fmt % args}\n")

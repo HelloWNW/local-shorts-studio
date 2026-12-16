@@ -78,6 +78,7 @@ Replace `<...>` placeholders before running. Details, host layout, and metric de
 src/lss/
   gpus.py                  nvidia-smi parsing, per-GPU container isolation check
   config.py                config.yaml schema (gpus, per-task placement lists, models, translate) + defaults
+  jobscope.py              cancel + time limits: services kill a cancelled job's process groups; ffmpeg < HTTP < stage limit
   cli.py                   `lss doctor | init | config validate | slots plan|check | asr | reframe | tts | fetch | run`
   slots/client.py          stdlib client for llama-server in router mode (models load/unload, chat, json_schema, images)
   slots/manager.py         which slot serves text_llm / vlm; one resident model per slot (swap), combined mode, keep-alive
