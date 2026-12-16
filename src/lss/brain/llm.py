@@ -217,6 +217,35 @@ def _chat(slots, task, convo, schema, step, round_, calls, max_tokens, temperatu
     raise AssertionError("unreachable")
 
 
+def recording_chat(slots: SlotManager, task: str, step: str, calls: list[dict]) -> Callable[..., Any]:
+    """A plain chat call (the signature of `lss.slots.manager.Lease.chat`) for code outside the brain, such as the
+    shared translation (lss.subs.translate), that still lands in this stage's timings and trace. Calls with a check
+    schema (`flagged`) are recorded as `<step>check`."""
+
+    def chat(messages: list[dict], **kwargs: Any) -> Any:
+        schema = kwargs.get("json_schema") or {}
+        name = f"{step}check" if "flagged" in (schema.get("properties") or {}) else step
+        lease = slots.acquire(task)
+        t0 = time.monotonic()
+        result = lease.chat(messages, **kwargs)
+        t = result.timings
+        calls.append(
+            {
+                "step": name,
+                "round": "first",
+                "slot": lease.slot,
+                "sec": round(time.monotonic() - t0, 2),
+                "prompt_tokens": t.get("prompt_n"),
+                "tokens": t.get("predicted_n"),
+                "tokens_per_sec": round(t["predicted_per_second"], 1) if t.get("predicted_per_second") else None,
+            }
+        )
+        _record(name, "first", lease.model, messages, schema, result.content)
+        return result
+
+    return chat
+
+
 def timings(t0: float, calls: list[dict], **steps: float) -> dict:
     """`timings` block of a stage's JSON: total wall time, other steps, and every LLM request."""
     return {"total_sec": round(time.monotonic() - t0, 2), **{k: round(v, 2) for k, v in steps.items()}, "llm": calls}

@@ -422,7 +422,14 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
          str(job / "reframe" / "clip.mp4")],
         check=True,
     )  # fmt: skip
-    seen = {"setting": "a room", "people": "a cat", "action": "it falls", "objects": [], "overlay_text": []}
+    seen = {
+        "situation": "a cat at home",
+        "setting": "a room",
+        "people": "a cat",
+        "action": "it falls",
+        "objects": [],
+        "overlay_text": [],
+    }
     seen["frames"] = [f"frame {i}" for i in range(5)]
     plan = {"content_type": "situation", "joke": "j", "joke_comments": [], "key_detail": "", "angle": "a",
             "setup": "s", "twist": "t", "punchline": "p", "callback": "c", "characters": []}  # fmt: skip

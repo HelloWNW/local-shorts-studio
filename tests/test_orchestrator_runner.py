@@ -133,20 +133,21 @@ def test_cancel_while_waiting_to_retry(tmp_path):
     assert time.monotonic() - start < 5
 
 
-def test_scene_and_subs_overlap_when_allowed(tmp_path):
+def test_locate_and_subs_overlap_when_allowed(tmp_path):
+    # subs waits for scene (issue #50: the translation reads the situation), then runs next to locate.
     runner = make_runner(tmp_path, FakeStages(parallel=True))
     meet = threading.Barrier(2, timeout=5)  # breaks unless both run at the same time
-    for name in ("scene", "subs"):
+    for name in ("locate", "subs"):
         runner.stages.plan[name] = [lambda ctx: meet.wait() and None]
     job = run_job(runner)
-    assert job["status"] == st.SUCCEEDED and {"scene", "subs"} <= set(job["done"])
+    assert job["status"] == st.SUCCEEDED and {"locate", "subs"} <= set(job["done"])
 
 
 def test_parallel_failure_keeps_the_finished_half(tmp_path):
     runner = make_runner(tmp_path, FakeStages(parallel=True))
-    runner.stages.plan["scene"] = [StageError("bad", "non_retryable_internal", "no frames")]
+    runner.stages.plan["locate"] = [StageError("bad", "non_retryable_internal", "no frames")]
     job = run_job(runner)
-    assert job["status"] == st.FAILED and job["error"]["stage"] == "scene" and "subs" in job["done"]
+    assert job["status"] == st.FAILED and job["error"]["stage"] == "locate" and "subs" in job["done"]
 
 
 def test_restart_requeues_the_interrupted_job(tmp_path):

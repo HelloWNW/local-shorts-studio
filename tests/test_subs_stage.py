@@ -258,11 +258,11 @@ def test_stage_writes_clip_time(tmp_path):
 
 def test_make_subs_loads_the_model_only_when_needed(tmp_path):
     asked = []
-    reply = SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": "やあ"}]})
+    reply = SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": "やあ"}], "flagged": []})
     slots = SimpleNamespace(acquire=lambda t: asked.append(t) or SimpleNamespace(chat=lambda *a, **k: reply))
     d = job(tmp_path, SPEECH)
     assert make_subs(d, slots, lang="en")["backend"] == "none" and asked == []
-    assert make_subs(d, slots, lang="ja")["cues"][0]["text"] == "やあ" and asked == ["text_llm"]
+    assert make_subs(d, slots, lang="ja")["cues"][0]["text"] == "やあ" and asked == ["text_llm"] * 2  # + the check
 
 
 def test_same_language_needs_no_translator(tmp_path, monkeypatch):
@@ -296,3 +296,29 @@ def test_errors(tmp_path, monkeypatch, capsys):
     assert cli.main(["subs", str(job(tmp_path, SPEECH)), "--lang", "ja"]) == 1
     assert "LSS_LLM_TEXT_URL" in capsys.readouterr().err
     assert cli.main(["subs", str(tmp_path), "--lang", "en"]) == 0
+
+
+def test_translation_gets_the_situation_and_records_the_check(tmp_path):
+    """Issue #50: the scene stage's brief, the frames, the title and the most liked comments reach the translator;
+    what the check pass changed is kept in cues.json."""
+    scene = {
+        "situation": "A woman strokes her cat with both hands.",
+        "frames": [{"t": 3.0, "description": "two hands"}],
+    }
+    comments = [{"text": "the face lol", "likes": 50}, {"text": "cute", "likes": 2}]
+    d = job(tmp_path, SPEECH, **{"scene/scene": scene, "src/meta": {"title": "my cat"}, "src/comments": comments})
+    bodies = []
+
+    def chat(messages, *, json_schema, **kw):
+        body = json.loads(messages[1]["content"])
+        bodies.append(body)
+        if "flagged" in json_schema["properties"]:
+            return SimpleNamespace(json=lambda: {"flagged": [{"id": 0, "problem": "literal", "fix": "やあ、ねこたち"}]})
+        return SimpleNamespace(json=lambda: {"lines": [{"id": 0, "text": "ハイキャッツ"}]})
+
+    res = run_subs(d, "ja", chat=chat)
+    first = bodies[0]
+    assert first["situation"] == scene["situation"] and first["video_title"] == "my cat"
+    assert first["top_viewer_comments"][0] == "the face lol" and first["lines"][0]["seen"] == "two hands"
+    assert res["cues"][0]["text"] == "やあ、ねこたち"
+    assert res["checked"][0]["before"] == "ハイキャッツ" and res["checked"][0]["after"] == "やあ、ねこたち"

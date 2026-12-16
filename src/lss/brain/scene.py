@@ -113,6 +113,7 @@ def _schema(n: int, dense: bool = False) -> dict:
     return obj(
         frames=arr(STR, min_items=n, max_items=n),
         **between,
+        situation=STR,
         setting=STR,
         people=STR,
         action=STR,
@@ -137,6 +138,9 @@ Return:
 - frames: for each frame, one full sentence on what happens in it and what changed since the previous one: actions,
   expressions, and anything new or odd. A new shot may start at any frame: say so when the picture is a different one.
   Leave overlay text out here; it has its own field.{between}
+- situation: three or four sentences for a translator who cannot see the video: who the people and animals are
+  and what they are to each other (owner and pet, friends, parent and child, strangers), what they are doing and
+  how (like "she strokes the cat with both hands at once"), where, and what is funny or surprising.
 - setting: where it is.
 - people: who is visible (people AND animals), how they look and what their expression or posture says.
 - action: the story of the clip across the frames, including anything surprising or funny.
@@ -318,7 +322,7 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
         ],
         "sampling": "dense" if dense else "normal",
         "sampling_reason": sparse,
-        **{k: clean(d[k], 800) for k in ("setting", "people", "action")},
+        **{k: clean(d[k], 800) for k in ("situation", "setting", "people", "action")},
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
         "burned_in_text": burned_in(d["overlay_text"]),
         "cuts": [round(c, 3) for c in cuts if 0 < c < duration],  # clip times where a new shot starts
