@@ -26,11 +26,16 @@ INSIDE = 0.6  # share of a line's box inside a larger one that makes it a piece 
 LINE_HEIGHTS = 1.8  # a line more than this many times as tall as its neighbour is another block
 MAX_GAP_SEC = 0.5  # a block missing from frames for longer than this has ended
 SAME_TEXT = 0.6  # similarity of two readings of the same text (OCR misreads a letter or a space now and then)
-PIECES, MIN_PIECES = 0.8, 4  # share of the shorter reading found in the other one, in pieces; its least length
+PIECES, MIN_PIECES = 0.8, 8  # share of the shorter reading found in the other one, in pieces; its least length
+PIECE_LETTERS = 3  # a shorter run of letters is found in any long text
 MIN_FRAMES = 2  # a text seen in fewer sampled frames is noise or a flash
+FRAME_SEC = 0.2  # ocr.json lists a box that stays where it is this often
+REPEAT_SEC = 0.4  # a longer reading has to be on screen this long to beat a shorter one
 # Editor overlay text (subtitles, titles) stays where it is; scene text moves with the camera, or is small or far off
 # the middle (signs, labels, a watermark in a corner).
 MAX_DRIFT = 0.03  # of the frame height: how far the centre of overlay text moves
+# Text on a thing that is held or filmed moves both across and down; a caption that grows moves one way only.
+MOVE_X, MOVE_Y = 0.004, 0.004  # of the frame: spread of the box centre between its 10th and 90th percentile
 MIN_HEIGHT = 0.018  # of the frame height: one line of overlay text is at least this tall
 MAX_OFF_CENTRE = 0.3  # of the frame width: the centre of overlay text is at most this far from the middle
 EDGE = 0.02  # of the frame: text that touches the edge is cut off by the frame, so it is part of the picture
@@ -46,6 +51,8 @@ class Line:
     box: Box
     text: str
     score: float
+    still: bool = True  # its pixels held in place long enough (lss.ocr.stage.STABLE_SEC)
+    ink: Box | None = None  # the text itself inside the detector's `box`, which has a margin around it
 
     @property
     def height(self) -> float:
@@ -55,6 +62,8 @@ class Line:
 @dataclass
 class _Track:
     seen: list[tuple[float, Box, str, float, int]] = field(default_factory=list)  # t, box, text, score, lines
+    still: bool = False  # one of its lines held still
+    tight: list[Box] = field(default_factory=list)  # per item of `seen`: the box of the text itself
 
     @property
     def last(self) -> tuple[float, Box, str, float, int]:
@@ -120,6 +129,14 @@ def group_lines(lines: Sequence[Line], aspect: float = ASPECT) -> list[tuple[Box
     return out
 
 
+def _union(boxes: Sequence[Box]) -> Box:
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def _centre_in(a: Box, b: Box) -> bool:
+    return b[0] <= (a[0] + a[2]) / 2 <= b[2] and b[1] <= (a[1] + a[3]) / 2 <= b[3]
+
+
 def _inside(a: Box, b: Box) -> bool:
     """Most of `a` lies in the larger box `b` (the detector found a piece of a line twice)."""
     w = min(a[2], b[2]) - max(a[0], b[0])
@@ -151,14 +168,24 @@ def same_text(a: str, b: str) -> bool:
     x, y = letters(a), letters(b)
     if not x or not y:
         return False
-    if x in y or y in x:
+    short, long = sorted((x, y), key=len)
+    # A short part has to be where a caption grows or is cut off, at an end: "no" is inside many a sentence.
+    if long.startswith(short) or long.endswith(short) or (len(short) >= MIN_PIECES and short in long):
         return True
     match = SequenceMatcher(None, x, y, autojunk=False)
     if match.ratio() >= SAME_TEXT:
         return True
     # A block wiped on or off line by line: each line is cut, so the shorter reading is a set of pieces of the other.
     shorter = min(len(x), len(y))
-    return shorter >= MIN_PIECES and sum(m.size for m in match.get_matching_blocks()) >= PIECES * shorter
+    found = sum(m.size for m in match.get_matching_blocks() if m.size >= PIECE_LETTERS)
+    return shorter >= MIN_PIECES and found >= PIECES * shorter
+
+
+def _lost_first_words(before: str, now: str) -> bool:
+    """Whether a line is the end of the line before it without its first words: the next caption, since a caption
+    grows at its end."""
+    old, new = ([letters(w) for w in t.split() if letters(w)] for t in (before, now))
+    return 0 < len(new) < len(old) and old[-len(new) :] == new
 
 
 def track(frames: Sequence[tuple[float, Sequence[Line]]], aspect: float = ASPECT) -> list[_Track]:
@@ -171,32 +198,39 @@ def track(frames: Sequence[tuple[float, Sequence[Line]]], aspect: float = ASPECT
             (still if t - tr.last[0] <= MAX_GAP_SEC + 1e-6 else done).append(tr)
         active = still
         taken: set[int] = set()
+        steady = [x.box for x in lines if x.still]
         for box, text, score, n in group_lines(lines, aspect):
             best = None
             for k, tr in enumerate(active):
                 if k in taken or tr.last[0] >= t:
                     continue
-                _, last_box, last_text, _, _ = tr.last
+                _, last_box, last_text, _, last_n = tr.last
+                if n == last_n == 1 and _lost_first_words(last_text, text):
+                    continue
                 if same_place(box, last_box) and same_text(text, last_text):
                     overlap = _iou(box, last_box)
                     if best is None or overlap > best[0]:
                         best = (overlap, k)
             if best is None:
                 active.append(_Track([(t, box, text, score, n)]))
-                taken.add(len(active) - 1)
+                k = len(active) - 1
             else:
-                active[best[1]].seen.append((t, box, text, score, n))
-                taken.add(best[1])
+                k = best[1]
+                active[k].seen.append((t, box, text, score, n))
+            taken.add(k)
+            inks = [x.ink or x.box for x in lines if _centre_in(x.box, box)]
+            active[k].tight.append(_union(inks) if inks else box)
+            active[k].still = active[k].still or any(_iou(box, b) > 0 for b in steady)
     return sorted(done + active, key=lambda tr: (tr.seen[0][0], tr.seen[0][1][1]))
 
 
-def best_text(texts: Sequence[str]) -> str:
-    """The reading to keep: the longest one seen at least twice (a caption shown word by word ends with its whole
-    text), else the longest; of the spellings of that reading, the most common one with the most spaces."""
+def best_text(texts: Sequence[str], often: int = 2) -> str:
+    """The reading to keep: the longest one seen at least `often` times (a caption shown word by word ends with its
+    whole text), else the longest; of the spellings of that reading, the most common one with the most spaces."""
     by_key: dict[str, list[str]] = {}
     for x in texts:
         by_key.setdefault(letters(x), []).append(x)
-    repeated = [k for k, v in by_key.items() if len(v) >= 2 and k]
+    repeated = [k for k, v in by_key.items() if len(v) >= often and k]
     key = max(repeated or [k for k in by_key if k] or [""], key=len)
     spellings = by_key.get(key) or [""]
     return max(set(spellings), key=lambda s: (spellings.count(s), s.count(" "), s))
@@ -220,16 +254,41 @@ def kind_of(text: str, boxes: Sequence[Box], lines: int, start: float, end: floa
     middle = statistics.median((b[0] + b[2]) / 2 for b in boxes)
     if max(centres) - min(centres) > MAX_DRIFT * max(1, lines) or height < MIN_HEIGHT:
         return "scene"
+    if _spread([(b[0] + b[2]) / 2 for b in boxes]) > MOVE_X and _spread(centres) > MOVE_Y:
+        return "scene"
     if abs(middle - 0.5) > MAX_OFF_CENTRE:
         return "scene"
     shown = end - start
     return "title" if duration > 0 and shown >= TITLE_SEC and shown >= TITLE_SHARE * duration else "subtitle"
 
 
-def states(seen: Sequence[tuple[float, Box, str, float, int]], start: float, text: str) -> list[dict]:
+def _spread(values: Sequence[float]) -> float:
+    """Range between the 10th and the 90th percentile: a few odd boxes (a word popping in) do not count."""
+    v = sorted(values)
+    k = (len(v) - 1) // 10
+    return v[-1 - k] - v[k]
+
+
+def _keyframes(times: Sequence[float], boxes: Sequence[Box]) -> list[int]:
+    """The frames of a block worth writing: first, last, both sides of a change of the box, one per FRAME_SEC."""
+    out = [0]
+    for i in range(1, len(times)):
+        moved = boxes[i] != boxes[i - 1] or (i + 1 < len(times) and boxes[i + 1] != boxes[i])
+        if moved or i == len(times) - 1 or times[i] - times[out[-1]] >= FRAME_SEC - 1e-6:
+            out.append(i)
+    return out
+
+
+def states(
+    seen: Sequence[tuple[float, Box, str, float, int]],
+    start: float,
+    text: str,
+    min_frames: int = MIN_FRAMES,
+    often: int = 2,
+) -> list[dict]:
     """The versions of a block that grows line by line (a list written item by item, a caption that adds a line):
     [{t, text}], each from the first frame that shows all of its lines (the first from `start`). A version is a new
-    highest number of lines seen in at least MIN_FRAMES frames; the last one has the block's text. Empty when the
+    highest number of lines seen in at least `min_frames` frames; the last one has the block's text. Empty when the
     block never grows: a caption shown word by word on one line is one text."""
     found: list[dict] = []
     for t, _, reading, _, n in seen:
@@ -239,10 +298,10 @@ def states(seen: Sequence[tuple[float, Box, str, float, int]], start: float, tex
             found[-1]["texts"].append(reading)
         else:
             found.append({"t": t, "n": n, "texts": [reading]})
-    found = [s for s in found if len(s["texts"]) >= MIN_FRAMES]
+    found = [s for s in found if len(s["texts"]) >= min_frames]
     out: list[dict] = []
     for i, s in enumerate(found):
-        version = text if i == len(found) - 1 else best_text(s["texts"])
+        version = text if i == len(found) - 1 else best_text(s["texts"], often)
         if not letters(version):
             continue
         if out and letters(version) == letters(out[-1]["text"]):
@@ -252,26 +311,31 @@ def states(seen: Sequence[tuple[float, Box, str, float, int]], start: float, tex
 
 
 def blocks(
-    frames: Sequence[tuple[float, Sequence[Line]]], step: float, duration: float, aspect: float = ASPECT
+    frames: Sequence[tuple[float, Sequence[Line]]],
+    step: float,
+    duration: float,
+    aspect: float = ASPECT,
+    min_frames: int = MIN_FRAMES,
 ) -> list[dict]:
-    """ocr.json `blocks`: every text seen in at least MIN_FRAMES frames, with the time it is on screen (half a step
+    """ocr.json `blocks`: every text seen in at least `min_frames` frames, with the time it is on screen (half a step
     before the first frame that shows it to half a step after the last) and its box in every frame. A block that
     grows line by line also has its `states` (see `states`): what it says from when."""
     out = []
     for tr in track(frames, aspect):
-        if len(tr.seen) < MIN_FRAMES:
+        if len(tr.seen) < min_frames:
             continue
         times = [s[0] for s in tr.seen]
         boxes = [s[1] for s in tr.seen]
         start = max(0.0, times[0] - step / 2)
         end = min(duration, times[-1] + step / 2) if duration else times[-1] + step / 2
-        text = best_text([s[2] for s in tr.seen])
+        often = max(2, round(REPEAT_SEC / step))
+        text = best_text([s[2] for s in tr.seen], often)
         if not letters(text):
             continue
         lines = max(s[4] for s in tr.seen)
-        grown = states(tr.seen, round(start, 3), text)
+        grown = states(tr.seen, round(start, 3), text, min_frames, often)
         script, lang = lang_of(text)
-        median = [round(statistics.median(b[i] for b in boxes), 4) for i in range(4)]
+        median = [round(statistics.median(b[i] for b in tr.tight), 4) for i in range(4)]
         out.append(
             {
                 "id": len(out),
@@ -281,12 +345,13 @@ def blocks(
                 "script": script,
                 "lang": lang,
                 "confidence": round(sum(s[3] for s in tr.seen) / len(tr.seen), 3),
-                "kind": kind_of(text, boxes, lines, start, end, duration),
+                "kind": kind_of(text, boxes, lines, start, end, duration) if tr.still else "scene",
                 "lines": lines,
                 "line_height": round(statistics.median((s[1][3] - s[1][1]) / s[4] for s in tr.seen), 4),
                 "box": median,
                 "frames": [
-                    {"t": round(t, 3), "box": [round(x, 4) for x in b]} for t, b in zip(times, boxes, strict=True)
+                    {"t": round(times[k], 3), "box": [round(x, 4) for x in tr.tight[k]]}
+                    for k in _keyframes(times, tr.tight)
                 ],
                 **({"states": grown} if grown else {}),
             }

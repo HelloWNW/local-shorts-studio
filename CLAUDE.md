@@ -114,7 +114,7 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            one source share stages), leases.py (broker), runner.py (retries, cancel, resume), stages.py (the only
                            module that knows the other packages' APIs), fit.py (TTS fit loop), preview.py (POST /tts/preview), held.py (out_of_class jobs, rerun), propose.py (auto-proposed classes, sample.jpg), result.py, service.py, cli.py
   ocr/                     text in the picture (docs/ocr.md): engine.py (RapidOCR, PP-OCR models, Korean fallback),
-                           stage.py (5 fps sampling, read cache -> ocr/ocr.json), track.py (lines -> timed blocks, kind)
+                           change.py (pixel tests on every frame), stage.py (detect on change -> ocr/ocr.json), track.py (lines -> timed blocks, kind)
   reframe/                 cut + 9:16 (#7): core.py (trim / pad / track choice, trajectory summary), engine.py (worker
                            side: ffmpeg cut, OpenShorts TRACK), vendor.py (path + env of the vendored code),
                            devices.py (placement.reframe), runner.py (fallback), service.py (POST /reframe, GET /health)

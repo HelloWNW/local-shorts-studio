@@ -2,12 +2,14 @@
 
 import importlib.util
 import json
+import math
 import shutil
 import subprocess
 
 import pytest
 
 from lss.ocr import stage
+from lss.ocr.change import Template
 from lss.ocr.engine import Reading
 from lss.ocr.track import Line, best_text, blocks, group_lines, join_lines, kind_of, same_text
 
@@ -122,64 +124,165 @@ def test_what_is_overlay_text():
     assert kind_of("cut off sign", [(0.3, 0.95, 0.7, 0.999)] * 3, 1, 0.0, 2.0, 12.0) == "scene"  # at the edge
 
 
-class FakeReader:
-    """Boxes and texts per frame from a script; counts the readings."""
+FPS = 30
+WORDS = ("running", "finger", "does", "hello")
 
-    def __init__(self, boxes, texts):
-        self.boxes, self.texts, self.reads = boxes, texts, 0
-        self.i = -1
+
+def _glyphs(word):
+    """A pattern of black and white 4 px squares, its own for every word: what the pixel tests see as text."""
+    np = pytest.importorskip("numpy")
+    cells = np.random.default_rng(WORDS.index(word)).integers(0, 2, (6, 30)) * 255
+    return np.repeat(np.repeat(cells, 4, 0), 4, 1).astype(np.uint8)
+
+
+def _video(*shown, seconds, fps=FPS):
+    """(t, frame) over a background that changes in every frame: `shown` = (first frame, last + 1, word, x, y, dx) with
+    dx px of movement per frame."""
+    np = pytest.importorskip("numpy")
+    for i in range(round(seconds * fps)):
+        ramp = (np.arange(270) // 3 + 11 * i) % 80 + 90  # never black or white, no strong edges but its wrap
+        frame = np.repeat(np.repeat(ramp[None, :], 480, 0)[..., None], 3, 2).astype(np.uint8)
+        for a, b, word, x, y, dx in shown:
+            if a <= i < b:
+                left = x + dx * (i - a)
+                frame[y : y + 24, left : left + 120] = _glyphs(word)[..., None]
+        yield i / fps, frame
+
+
+class FakeReader:
+    """Finds the glyph patterns in a frame and reads which word one is; counts both."""
+
+    def __init__(self, score=0.9):
+        self.detections, self.reads, self.score = 0, 0, score
 
     def detect(self, frame):
-        self.i += 1
-        return self.boxes[self.i]
+        np = pytest.importorskip("numpy")
+        self.detections += 1
+        ink = (frame[..., 0] == 0) | (frame[..., 0] == 255)
+        rows = np.flatnonzero(ink.sum(1) > 40)
+        out = []
+        for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):
+            if len(run):
+                cols = np.flatnonzero(ink[run[0] : run[-1] + 1].any(0))
+                out.append((int(cols[0]), int(run[0]), int(cols[-1]) + 1, int(run[-1]) + 1))
+        return out
 
     def read(self, crop):
+        np = pytest.importorskip("numpy")
         self.reads += 1
-        return Reading(self.texts[self.i], 0.9)
+        inked = (crop[..., 0] == 0) | (crop[..., 0] == 255)
+        ys, xs = np.flatnonzero(inked.sum(1) > 40), np.flatnonzero(inked.sum(0) > 4)
+        got = crop[ys[0] : ys[0] + 24, xs[0] : xs[0] + 120, 0]
+        for word in WORDS:
+            want = _glyphs(word)
+            if got.shape == want.shape and (got == want).mean() > 0.95:
+                return Reading(word, self.score)
+        return Reading("", 0.0)
 
 
-def test_a_line_is_read_again_only_when_its_box_changes_or_after_a_while():
+def _blocks(*shown, seconds, fps=FPS, reader=None):
+    reader = reader or FakeReader()
+    seen, stats = stage.read_frames(_video(*shown, seconds=seconds, fps=fps), reader, fps)
+    return blocks(seen, 1 / fps, seconds, 480 / 270, math.ceil(stage.STABLE_SEC * fps - 1e-6)), stats
+
+
+def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
+    """ "running" stayed on screen after "*finger*" replaced it in the same place (the box did not move)."""
+    found, stats = _blocks((0, 40, "running", 75, 300, 0), (40, 90, "finger", 75, 300, 0), seconds=3.0)
+    assert [(b["text"], b["start"], b["end"], b["kind"]) for b in found] == [
+        ("running", 0.0, 1.317, "subtitle"),
+        ("finger", 1.317, 2.983, "subtitle"),
+    ]
+    # the moving background alone costs no readings: one per word and one safety reread
+    assert stats["recognised"] <= 4 and stats["detections"] <= 12
+
+
+def test_a_short_word_gets_its_own_frames_and_a_flash_is_dropped():
+    # 6 frames of 30 (0.2 s) between two runs of the detector: found, and followed back to where it appeared
+    found, _ = _blocks((14, 20, "does", 75, 300, 0), (40, 43, "hello", 75, 100, 0), seconds=2.0)
+    assert [(b["text"], b["start"], b["end"]) for b in found] == [("does", 0.45, 0.65)]
+
+
+@pytest.mark.parametrize(("fps", "frames"), [(30, 5), (60, 9)])
+def test_overlay_text_holds_still_for_at_least_a_sixth_of_a_second(fps, frames):
+    line = Line((0.3, 0.6, 0.7, 0.66), "hello there", 0.9)
+    shaky = Line(line.box, line.text, line.score, still=False)
+    short = [(i / fps, [line] if i < frames - 1 else []) for i in range(30)]
+    assert blocks(short, 1 / fps, 1.0, min_frames=frames) == []
+    held = [(i / fps, [line] if i < frames else []) for i in range(30)]
+    assert blocks(held, 1 / fps, 1.0, min_frames=frames)[0]["kind"] == "subtitle"
+    moved = [(i / fps, [shaky] if i < frames else []) for i in range(30)]
+    assert blocks(moved, 1 / fps, 1.0, min_frames=frames)[0]["kind"] == "scene"  # its pixels never held
+
+
+def test_text_that_moves_with_the_picture_is_part_of_the_scene():
+    found, _ = _blocks((0, 60, "hello", 30, 200, 2), seconds=2.0)
+    assert found and all(b["kind"] == "scene" for b in found), found
+    held = [(0.3 + 0.001 * i, 0.5 + 0.0015 * i, 0.55 + 0.001 * i, 0.54 + 0.0015 * i) for i in range(20)]
+    assert kind_of("DEATH NOTE", held, 1, 0.0, 2.0, 12.0) == "scene"  # drifts across and down
+    wider = [(0.3, 0.5, 0.45 + 0.01 * i, 0.54) for i in range(20)]
+    assert kind_of("a caption that grows", wider, 1, 0.0, 2.0, 12.0) == "subtitle"
+
+
+def test_the_stored_box_is_the_text_not_the_detectors_margin():
+    class Roomy(FakeReader):
+        def detect(self, frame):
+            return [(x0 - 12, y0 - 8, x1 + 12, y1 + 8) for x0, y0, x1, y1 in super().detect(frame)]
+
+    found, _ = _blocks((0, 60, "hello", 75, 300, 0), seconds=2.0, reader=Roomy())
+    (block,) = found
+    left, top, right, bottom = (v * k for v, k in zip(block["box"], (270, 480, 270, 480), strict=True))
+    # the glyphs are at 75..195 x 300..324; a few px around them, none cut off
+    assert 70 <= left <= 75 and 295 <= top <= 300 and 195 <= right <= 200 and 324 <= bottom <= 329, block["box"]
+
+
+def test_text_moved_a_few_px_is_not_read_again():
     np = pytest.importorskip("numpy")
-    picture = np.zeros((960, 540, 3), np.uint8)
-    box, other = (100, 600, 440, 650), (100, 600, 300, 650)
-    boxes = [[box]] * 8 + [[other]] * 2 + [[]]
-    texts = ["hello"] * 8 + ["bye", "bye", ""]
-    many = FakeReader([[box]] * 12, ["hello"] * 12)
-    stage.read_frames(((i * STEP, picture) for i in range(12)), many)
-    assert many.reads == 2  # read again after REREAD_SEC (2 s), even if the box stayed
-    reader = FakeReader(boxes, texts)
-    seen, stats = stage.read_frames(((i * STEP, picture) for i in range(11)), reader)
-    assert reader.reads == 2  # at 0 s, at 1.6 s (new box)
-    assert stats == {"frames": 11, "boxes": 10, "recognised": 2, "width": 540, "height": 960}
-    assert seen[0][1] == [Line((100 / 540, 600 / 960, 440 / 540, 650 / 960), "hello", 0.9)]
-    assert seen[-1][1] == []
+    frames = [f for _, f in _video((0, 1, "hello", 75, 300, 0), (1, 2, "hello", 79, 302, 0), seconds=2 / FPS)]
+    greys = [np.ascontiguousarray(f[..., 1]) for f in frames]
+    old, new = Template(greys[0], (71, 296, 199, 328)), Template(greys[1], (75, 298, 203, 330))
+    assert not old.holds(greys[1]) and old.moved(greys[1], new)
+    (other,) = [f for _, f in _video((0, 1, "finger", 75, 300, 0), seconds=1 / FPS)]
+    grey = np.ascontiguousarray(other[..., 1])
+    assert not old.moved(grey, Template(grey, (71, 296, 199, 328)))
+
+
+def test_a_caption_without_its_first_word_is_the_next_caption():
+    box = (0.35, 0.48, 0.63, 0.52)
+    shown = [(i / 30, [Line(box, "wait why" if i < 6 else "why-", 0.95)]) for i in range(30)]
+    found = blocks(shown, 1 / 30, 1.0, min_frames=5)
+    assert [b["text"] for b in found] == ["wait why", "why-"]
+
+
+def test_short_shared_letters_do_not_join_two_captions():
+    before = "Yo, I'm driving and a hawk, afucking hawk hits my car"
+    assert not same_text("Shits", before) and not same_text("Shits as it hits my car and", before)
+    assert same_text("*noises o ure adorat", "*noises of pure adoration*")
+    assert not same_text("No...", "Did you use the Eat Note on yourself?")
+    assert same_text("they'll", "they'll be talking") and same_text("yourself?", "on yourself?")
+    # a longer reading is the text only when it lasts
+    assert best_text(["AudiE"] * 3 + ["Audi"] * 20, often=12) == "Audi"
 
 
 def test_low_confidence_readings_are_dropped():
-    np = pytest.importorskip("numpy")
-
-    class Unsure(FakeReader):
-        def read(self, crop):
-            return Reading("~~", 0.3)
-
-    seen, _ = stage.read_frames([(0.0, np.zeros((960, 540, 3), np.uint8))], Unsure([[(1, 1, 100, 40)]], [""]))
-    assert seen == [(0.0, [])]
+    found, stats = _blocks((0, 30, "hello", 75, 300, 0), seconds=1.0, reader=FakeReader(score=0.3))
+    assert found == [] and stats["recognised"] >= 1
 
 
 def test_run_ocr_writes_ocr_json(tmp_path, monkeypatch):
-    np = pytest.importorskip("numpy")
+    pytest.importorskip("numpy")
     (tmp_path / "reframe").mkdir()
     (tmp_path / "reframe/clip.mp4").write_bytes(b"")
-    monkeypatch.setattr(stage, "probe", lambda video: (1080, 1920, 3.0))
-    picture = np.zeros((960, 540, 3), np.uint8)
-    reader = FakeReader([[(100, 600, 440, 650)]] * 15, ["hello"] * 15)
-    out = stage.run_ocr(tmp_path, reader=reader, frames=lambda video: ((i * STEP, picture) for i in range(15)))
+    monkeypatch.setattr(stage, "probe", lambda video: (1080, 1920, 3.0, 30.0))
+    out = stage.run_ocr(
+        tmp_path, reader=FakeReader(), frames=lambda video: _video((0, 90, "hello", 75, 300, 0), seconds=3.0)
+    )
     saved = json.loads((tmp_path / "ocr/ocr.json").read_text(encoding="utf-8"))
-    assert saved == out and saved["fps"] == 5.0 and saved["duration_sec"] == 3.0
+    assert saved == out and saved["fps"] == 30.0 and saved["duration_sec"] == 3.0
     (b,) = saved["blocks"]
-    assert (b["text"], b["start"], b["end"], b["kind"]) == ("hello", 0.0, 2.9, "subtitle")
+    assert (b["text"], b["start"], b["end"], b["kind"]) == ("hello", 0.0, 2.983, "subtitle")
     with pytest.raises(stage.OcrError, match="reframe"):
-        stage.run_ocr(tmp_path / "nothing", reader=reader)
+        stage.run_ocr(tmp_path / "nothing", reader=FakeReader())
 
 
 # --- the real models on a synthetic video ------------------------------------------------------------------------
