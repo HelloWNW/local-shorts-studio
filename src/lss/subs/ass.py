@@ -323,10 +323,8 @@ class _Speech:
         return tags + (f"\\4c&H{back[0]}&\\4a&H{back[1]}&" if self.boxed else "")
 
     def tags(self, fill: str) -> str:
-        """For a whole event; nothing for the style's own colour."""
-        if fill.upper() == self.default:
-            return ""
-        out = f"\\1c&H{_bgr(fill)}&"
+        """For a whole event. The style's own colour keeps its look, but it too needs a backing it can be read on."""
+        out = "" if fill.upper() == self.default else f"\\1c&H{_bgr(fill)}&"
         if backing := self.backing(fill):
             out += self._edge(_bgr(backing), "00", (_bgr(backing), "00"))
         return out
@@ -565,7 +563,8 @@ def build_ass(
                 highlight_colour = plain = f"&H{_bgr(fill)}&"
             if karaoke:
                 tags += animate.karaoke_head(highlight_colour, plain)
-                if fill and speakers.contrast(fill) >= 7:
+                # Not where two people share the line: the fainter words to come could be unreadable for one of them.
+                if fill and not tints and speakers.contrast(fill) >= 7:
                     tags += r"\2a&H50&"
             body = animate.styled(
                 c["text"],

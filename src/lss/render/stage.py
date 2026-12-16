@@ -153,7 +153,7 @@ def speaker_fills(script: dict, dialogue: list[dict], warnings: list[str]) -> di
     try:
         fills = {p["id"]: p["colour"] for p in people}
         ok = len(fills) == len(people) and all(re.fullmatch(r"#[0-9A-Fa-f]{6}", c) for c in fills.values())
-        ok = ok and all(c.get("person") in fills for c in dialogue if c.get("person"))
+        ok = ok and all(isinstance(i, str) and i for i in fills) and all(c.get("person") in fills for c in dialogue)
     except (KeyError, TypeError):
         ok = False
     if not ok:

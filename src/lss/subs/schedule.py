@@ -106,20 +106,21 @@ def _key(text: object) -> str:
 
 
 def _who(c: Mapping) -> tuple:
-    """Who says a spoken line: the checked person (lss.brain.speakers), else the voice and label of older scripts."""
+    """Who says a text, and its kind: the checked person (lss.brain.speakers), else the voice and label of older
+    scripts."""
     if c.get("runs"):
-        return ("runs", tuple((r.get("person"), r.get("text")) for r in c["runs"]))
+        return ("runs", tuple((r.get("person"), r.get("text")) for r in c["runs"]), c.get("source"))
     if c.get("person"):
         return ("person", c["person"], c.get("source"))
-    return ("voice", c.get("speaker") or "", c.get("voice"))
+    return ("voice", c.get("speaker") or "", c.get("voice"), c.get("source"))
 
 
 def _repeat(c: Mapping, said: Sequence[Mapping]) -> bool:
-    """The same text again right after, said or written the same way: nothing new to read. Lines whose source
-    differs are kept even if their translations came out alike."""
+    """The same text again right after, from the same speaker, said or written the same way: nothing new to read.
+    Lines whose source differs are kept even if their translations came out alike."""
     return any(
         x["text"] == c["text"]
-        and (_who(x) == _who(c) or _who(x)[0] == _who(c)[0] == "voice")
+        and _who(x) == _who(c)
         and float(c["start"]) - x["end"] < SAME_TEXT_SEC
         and _key(x.get("source_text")) == _key(c.get("source_text"))
         for x in said

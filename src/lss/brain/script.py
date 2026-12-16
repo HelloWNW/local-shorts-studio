@@ -1486,7 +1486,7 @@ def write_script(
             for v in voice_ids(cues)
         ]  # fmt: skip
         evidence = speaker_evidence(cues, t, start, end)
-        people, speaker_check = check_speakers(slots, cues, evidence, scene, comments, calls)
+        people, speaker_check = check_speakers(slots, cues, evidence, scene, calls)
         for p, colour in zip(
             people, dialogue_colours(len(people), _colour_style(job_dir), lang, edit.subtitles), strict=True
         ):
