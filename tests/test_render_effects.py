@@ -3,6 +3,8 @@ and captions that keep off the subject and off burned-in subtitles."""
 
 import math
 import re
+import shutil
+import subprocess
 from fractions import Fraction
 
 import pytest
@@ -167,16 +169,58 @@ def test_nothing_moves_without_effects():
 def test_video_filter_with_effects():
     picture = fx.picture_filters(fx.Plan(punches=(1.0,)), fx.Settings(punch=True), 1080, 1580)
     freeze = fx.freeze_graph([2.0, 5.0], Fraction(30), "fps", "frozen")
-    assert freeze[1] == "[fa0][fb0]freezeframes=first=60:last=74:replace=60[fz0]"
-    assert freeze[-1].endswith("freezeframes=first=150:last=164:replace=150[frozen]")
+    assert len(freeze) == 1 and "split" not in freeze[0] and "freezeframes" not in freeze[0]
+    assert freeze[0].startswith("[fps]loop=loop=14:size=1:start=61,") and freeze[0].endswith("[frozen]")
     g = ff.video_filter(Fraction(30), 1.0, "subs.ass", BANDS, picture=picture, freeze=freeze)
     parts = g.split(";")
-    assert parts[0] == "[0:v:0]fps=30/1[fps]" and parts[1] == "[fps]split[fa0][fb0]"
+    assert parts[0] == "[0:v:0]fps=30/1[fps]" and parts[1] == freeze[0]
     main = parts[-1]
     assert main.startswith("[frozen]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1580,scale=w=")
     assert main.index("eval=frame") < main.index("setsar=1") < main.index("pad=") < main.index("ass=subs.ass")
     rounded = ff.video_filter(Fraction(30), 0, "subs.ass", BANDS, "#000000", 10, picture=picture, freeze=freeze)
     assert "[frozen]scale=" in rounded and rounded.count("[base]") == 2
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("fps", [Fraction(30), Fraction(30000, 1001)])
+def test_freezes_preserve_frame_count_hashes_and_timestamps(fps):
+    def frames(graph):
+        cmd = [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=duration=22.9:size=96x144:rate={fps}",
+            "-filter_complex",
+            graph,
+            "-map",
+            "[out]",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "framemd5",
+            "-",
+        ]
+        output = subprocess.check_output(cmd, text=True, timeout=15)
+        rows = [line.split(",") for line in output.splitlines() if line and not line.startswith("#")]
+        return [(int(r[2]), r[-1]) for r in rows]
+
+    times = (1.5, 21.0)
+    expected = frames("[0:v]null[out]")
+    assert len(expected) == 687
+    for t in times:
+        first = round(t * fps)
+        for i in range(first, first + round(fx.FREEZE_SEC * fps)):
+            expected[i] = (expected[i][0], expected[first][1])
+    assert frames(";".join(fx.freeze_graph(times, fps, "0:v", "out"))) == expected
+
+
+def test_freezes_without_times_or_at_low_fps():
+    assert fx.freeze_graph([], Fraction(30), "fps", "frozen") == []
+    assert fx.freeze_graph([2.0], Fraction(2), "fps", "frozen") == ["[fps]null[frozen]"]
 
 
 def test_plans_are_the_same_every_time():

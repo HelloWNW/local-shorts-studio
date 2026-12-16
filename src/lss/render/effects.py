@@ -227,7 +227,7 @@ def offset_expressions(plan: Plan, s: Settings) -> tuple[str, str]:
 
 def picture_filters(plan: Plan, s: Settings, width: int, height: int) -> list[str]:
     """Filters for the video area (`width` x `height`, before the bands are added); empty when nothing moves.
-    Freezes are not here: they need a second input, see `freeze_graph`."""
+    Freezes are not here: they change the frame order, see `freeze_graph`."""
     out = []
     zoom = zoom_expression(plan, s)
     if zoom:
@@ -249,16 +249,19 @@ def picture_filters(plan: Plan, s: Settings, width: int, height: int) -> list[st
 
 
 def freeze_graph(freezes: Sequence[float], fps: Fraction, src: str, dst: str) -> list[str]:
-    """Graph parts from [src] to [dst] that hold one frame for FREEZE_SEC at each time (ffmpeg `freezeframes`:
-    the frames after it are replaced, so the timing and the sound stay as they are). Empty without freezes."""
+    """One graph part from [src] to [dst] that holds one frame for FREEZE_SEC at each time; the frames after it are
+    dropped, so the length, the timing and the sound stay as they are. Single stream (loop, select, setpts): the
+    split + freezeframes graph stalled on long clips. Empty without freezes; `null` when the fps is too low to hold."""
     if not freezes:
         return []
-    parts, cur = [], src
-    for n, t in enumerate(freezes):
-        first = round(t * fps)
-        last = first + max(1, round(FREEZE_SEC * fps)) - 1
-        nxt = dst if n == len(freezes) - 1 else f"fz{n}"
-        parts.append(f"[{cur}]split[fa{n}][fb{n}]")
-        parts.append(f"[fa{n}][fb{n}]freezeframes=first={first}:last={last}:replace={first}[{nxt}]")
-        cur = nxt
-    return parts
+    filters = []
+    for t in freezes:
+        first, count = round(t * fps), max(1, round(FREEZE_SEC * fps))
+        if count < 2:
+            continue
+        filters += [
+            f"loop=loop={count - 1}:size=1:start={first + 1}",  # ffmpeg counts `start` from 1: holds frame `first`
+            f"select='not(between(n,{first + count},{first + 2 * count - 2}))'",
+            "setpts=N",  # fps upstream sets the time base to one frame
+        ]
+    return [f"[{src}]" + (",".join(filters) or "null") + f"[{dst}]"]
