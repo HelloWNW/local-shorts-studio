@@ -1,5 +1,5 @@
 """Edit effects: when cuts, punch-ins, shakes and freezes happen, their ffmpeg filters, the text animation in the ASS,
-and captions that keep off the subject or cover burned-in subtitles."""
+and captions that keep off the subject and off burned-in subtitles."""
 
 import math
 import re
@@ -13,7 +13,7 @@ from lss.render import effects as fx
 from lss.render import ffmpeg as ff
 from lss.subs import animate
 from lss.subs.ass import Box, Layout, build_ass, choose_y
-from lss.subs.burned import Cover, covers, plan, replacements, subject_zones, translated, zones
+from lss.subs.burned import on_screen, plan, subject_zones, translated, zones
 
 BANDS = Layout(top=250, bottom=90)
 ALL = Effects.model_validate(
@@ -323,40 +323,46 @@ def test_captions_keep_off_the_subject():
     assert choose_y(1330, [Box(1.0, 2.0, 100)], [], [], Layout()) == 1330  # no subject: as before
 
 
-def test_only_overlay_text_the_viewer_cannot_read_is_replaced():
+def test_only_overlay_text_the_viewer_cannot_read_is_translated():
     entries = plan(OCR, "ja", "en")
     assert [(e["source_text"], e["action"], e["source_lang"]) for e in entries] == [
-        ("foreign words", "replace", "en"),
+        ("foreign words", "translate", "en"),
         ("猫です", "keep", "ja"),
     ]  # the sign is part of the picture: not listed
-    assert [e["action"] for e in plan(OCR, "en")] == ["keep", "replace"]
+    assert [e["action"] for e in plan(OCR, "en")] == ["keep", "translate"]
     done = translated(entries, ["外国語"])
     assert done[0]["text"] == "外国語" and done[1]["text"] is None
     assert translated(entries, ["Foreign Words"])[0]["action"] == "keep"  # nothing to translate: left as it is
 
 
-def test_the_blurred_box_follows_the_text():
-    first, second = covers(translated(plan(OCR, "ja"), ["外国語"]))
-    # moved at 3 s: the new place is covered from the last frame that showed the old one
-    assert (first.start, first.end, second.start, second.end) == (0.0, 2.9, 2.9, 6.0)
-    assert (first.left, first.top, first.right, first.bottom) == (0.18, 0.608, 0.82, 0.682)
-    assert (second.top, second.bottom) == (0.508, 0.582)
-    assert covers(plan(OCR, "ja")) == []  # not translated: nothing to put there, nothing hidden
-    growing = {"start": 1.0, "end": 2.0, "action": "replace", "text": "x", "box": [0.2, 0.6, 0.8, 0.65], "frames": [
-        {"t": 1.1, "box": [0.2, 0.6, 0.4, 0.65]}, {"t": 1.3, "box": [0.2, 0.6, 0.6, 0.65]},
-        {"t": 1.5, "box": [0.2, 0.6, 0.59, 0.65]}, {"t": 1.7, "box": [0.2, 0.6, 0.8, 0.65]}]}  # fmt: skip
-    pieces = covers([growing])  # word by word: each new word covered from the frame before it showed
-    assert [(c.start, c.end, c.right) for c in pieces] == [(1.0, 1.1, 0.42), (1.1, 1.5, 0.62), (1.5, 2.0, 0.82)]
-    assert covers(None) == []
-
-
-def test_kept_text_is_kept_clear_of():
+def test_burned_in_text_is_kept_clear_of_for_its_time_and_place():
     entries = translated(plan(OCR, "ja"), ["外国語"])
-    ((start, end, (a, b)),) = zones(entries, None, BANDS)
-    assert (start, end) == (2.0, 4.0) and a < BANDS.y(0.2) and b > BANDS.y(0.25)
+    first, second, kept = zones(entries, None, BANDS)  # both texts stay in the picture
+    # moved at 3 s: the new place is avoided from the last frame that showed the old one
+    assert (first[0], first[1], second[0], second[1]) == (0.0, 2.9, 2.9, 6.0)
+    assert first[2] == (BANDS.y(0.608), BANDS.y(0.682)) and second[2] == (BANDS.y(0.508), BANDS.y(0.582))
+    assert kept[:2] == (2.0, 4.0) and kept[2][0] < BANDS.y(0.2) and kept[2][1] > BANDS.y(0.25)
+    growing = {"start": 1.0, "end": 2.0, "action": "keep", "box": [0.2, 0.6, 0.8, 0.65], "frames": [
+        {"t": 1.1, "box": [0.2, 0.6, 0.4, 0.65]}, {"t": 1.3, "box": [0.2, 0.55, 0.6, 0.65]},
+        {"t": 1.5, "box": [0.2, 0.6, 0.59, 0.65]}, {"t": 1.7, "box": [0.2, 0.5, 0.8, 0.65]}]}  # fmt: skip
+    # a caption that grows (here upward): each new line avoided from the frame before it showed
+    assert [(a, b) for a, b, _ in zones([growing], None, BANDS)] == [(1.0, 1.1), (1.1, 1.5), (1.5, 2.0)]
     rough = {"burned_in_text": {"present": True, "region": "bottom", "blocks": [{"text": "x", "y": 0.8}]}}
     assert zones(None, rough, BANDS) == [(0.0, math.inf, (BANDS.y(0.745), BANDS.y(0.92)))]  # older jobs
     assert zones([], rough, BANDS) == []
+
+
+def test_the_translation_is_a_caption_for_the_same_time():
+    entries = translated(plan(OCR, "ja"), ["外国語です"])
+    assert on_screen(entries, "ja", 8) == [
+        {"start": 0.0, "end": 6.0, "text": "外国語です", "source_text": "foreign words"}
+    ]
+    assert on_screen(entries, "ja", 5)[0]["end"] == 5.0 and on_screen(None, "ja", 8) == []
+    assert on_screen(plan(OCR, "ja"), "ja", 8) == []  # not translated yet
+    long = on_screen(
+        translated(plan(OCR, "ja"), ["とても長い翻訳の文章がここに入っていて一行には収まりませんのでわけます"]), "ja", 8
+    )
+    assert len(long) >= 1 and long[0]["start"] == 0.0 and long[-1]["end"] == 6.0
 
 
 def sec(stamp):
@@ -364,49 +370,22 @@ def sec(stamp):
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def test_translation_is_drawn_where_the_text_was():
+def test_our_texts_keep_clear_of_the_burned_in_text():
     entries = translated(plan(OCR, "ja"), ["外国語です"])
-    hidden = [c.zone(BANDS) for c in covers(entries)]
-    ass = build_ass(
-        CUES, "ja", 8, layout=BANDS, captions=CAPS, covers=hidden, replaced=replacements(entries),
-        zones=zones(entries, None, BANDS),
-    )  # fmt: skip
-    (ours,) = [r for r in rows(ass, "Dialogue") if "外国語です" in r]
-    x, y = (int(v) for v in re.search(r"\\pos\((\d+),(\d+)\)", ours).groups())
-    assert x == 540 and y == round(BANDS.y(0.645))
-    assert "\\fs" in ours and "Dialogue: 0,0:00:00.00,0:00:06.00" in [r for r in ass.splitlines() if "外国語" in r][0]
+    found = zones(entries, None, BANDS)
+    shown = sorted([*CUES, *on_screen(entries, "ja", 8)], key=lambda c: c["start"])
+    ass = build_ass(shown, "ja", 8, layout=BANDS, captions=CAPS, zones=found)
+    assert any("外国語です" in r and "Dialogue: 0,0:00:00.00,0:00:06.00" in r for r in ass.splitlines())
+    assert "\\N" not in "".join(r for r in ass.splitlines() if "外国語です" in r)
     for row in ass.splitlines():
         fields = row.split(",", 9)
-        if not row.startswith("Dialogue:") or "外国語" in row or fields[3] not in ("Dialogue", "Narration", "Reaction"):
+        if not row.startswith("Dialogue:") or fields[3] not in ("Dialogue", "Narration", "Reaction"):
             continue
         ty = int(re.search(r"\\pos\(\d+,(\d+)\)", fields[9])[1])
         a, b = sec(fields[1]), sec(fields[2])
-        assert all(not z0 - 40 < ty < z1 + 40 for s, e, (z0, z1) in hidden if s < b and e > a), fields[3]
+        assert all(not z0 - 40 < ty < z1 + 40 for s, e, (z0, z1) in found if s < b and e > a), row
 
 
-def test_a_long_translation_is_wrapped_and_smaller():
-    (r,) = replacements(translated(plan(OCR, "ja"), ["とても長い翻訳の文章がここに入っていて一行には収まりません"]))
-    ass = build_ass([], "ja", 8, replaced=[r])
-    (row,) = rows(ass, "Dialogue")
-    assert "\\N" in row
-
-
-def test_cover_graph_blurs_the_boxes_through_one_mask():
-    boxes = [Cover(0.0, math.inf, 0.1, 0.6, 0.9, 0.7), Cover(2.0, 4.5, 0.2, 0.1, 0.8, 0.15)]
-    parts = ff.cover_graph(boxes, BANDS, "area", "covered")
-    assert parts[0] == "[area]split=3[cv][cb][cm]"
-    assert parts[-1].startswith("[cv][ca]overlay=") and parts[-1].endswith("[covered]")
-    assert "enable='gte(t,0.000)'" in parts[2] and "enable='between(t,2.000,4.500)'" in parts[2]
-    assert parts[2].count("drawbox") == 3  # the clear one and one per box
-    x, y = (int(v) for v in re.search(r"overlay=(\d+):(\d+)", parts[-1]).groups())
-    assert x == 104 and y <= (BANDS.y(0.1) - BANDS.top)  # the stretch that holds both boxes
-    w, h, left, top = (int(v) for v in re.search(r"crop=(\d+):(\d+):(\d+):(\d+)", parts[1]).groups())
-    assert (left, top) == (x, y) and left + w >= 0.9 * 1080 and top + h >= BANDS.y(0.7) - BANDS.top
-    assert "boxblur" in parts[1] and "eq=brightness=-0.12" in parts[1] and "alphamerge" in parts[3]
-    assert f"scale={w}:{h}:flags=bicubic" in parts[1]  # blurred small, scaled back
-    assert ff.cover_graph([Cover(0, 1, 0.5, 0.5, 0.501, 0.501)], BANDS, "area", "covered") == []  # too small
-    g = ff.video_filter(Fraction(30), 0, "subs.ass", BANDS, covers=boxes)
-    assert g.startswith("[0:v:0]fps=30/1,scale=") and "[covered]setsar=1" in g
-    assert ff.video_filter(Fraction(30), 0, "subs.ass", BANDS, covers=[]) == ff.video_filter(
-        Fraction(30), 0, "subs.ass", BANDS
-    )
+def test_no_blur_in_the_video_graph():
+    g = ff.video_filter(Fraction(30), 0, "subs.ass", BANDS)
+    assert g.startswith("[0:v:0]fps=30/1,scale=") and "boxblur" not in g and "alphamerge" not in g

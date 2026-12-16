@@ -18,8 +18,7 @@ from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import covers as cover_boxes
-from lss.subs.burned import replacements, split_repeated, subject_zones, zones
+from lss.subs.burned import on_screen, split_repeated, subject_zones, zones
 from lss.subs.lines import clean_text, is_spoken, rules_for, split_text
 from lss.subs.stage import SubsError, read_json, write_atomic
 
@@ -222,11 +221,12 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one.
     dialogue = script.get("dialogue") or []
-    # Overlay text found by OCR (subs stage): replaced by our translation in place, or kept. None: an older job.
+    # Overlay text found by OCR (subs stage): it stays in the picture, our texts keep clear of it, and our translation
+    # of it is a dialogue caption for the same time. None: an older job.
     burned = subs.get("burned_in") if options.get("enabled", True) else []
     shown, repeated = split_repeated([c for c in dialogue or subs.get("cues") or [] if is_spoken(c["text"])], burned)
     speech = split_texts(shown, caption_lang, total) if dialogue else shown
-    covers = cover_boxes(burned)
+    speech = sorted([*speech, *on_screen(burned, caption_lang, total)], key=lambda c: c["start"])
     ass = build_ass(
         speech if options.get("enabled", True) else [],
         lang,
@@ -245,8 +245,6 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         keyword_fx=look.keywords,
         title_fx=look.title,
         subjects=subject_zones(scene, layout),
-        covers=[c.zone(layout) for c in covers],
-        replaced=replacements(burned),
     )
 
     out = job_dir / "out"
@@ -285,7 +283,6 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         moves = {
             "picture": fx.picture_filters(plan, look, ff.WIDTH, layout.video_height),
             "freeze": fx.freeze_graph(plan.freezes, media.fps, "fps", "frozen"),
-            "covers": covers,
         }
 
         def encode(video: enc.Encoder) -> str:
@@ -355,15 +352,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "frame": {"background": frame[0], "corner_radius_pct": frame[1]},
         "effects": plan.record(look),
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
-        "replaced_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
-        "covers": [
-            {
-                "start": c.start,
-                "end": c.end if c.end < float("inf") else None,
-                "box": [c.left, c.top, c.right, c.bottom],
-            }
-            for c in covers
-        ],
+        "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "warnings": warnings,
         "timings": timings,
     }

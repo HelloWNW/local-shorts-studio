@@ -376,7 +376,7 @@ def test_ocr_stage_reports_what_it_found_and_never_fails_the_job(tmp_path):
 
     libs.ocr = broken
     out = stages.run("ocr", ctx)
-    assert "burned-in text stays" in out["warnings"][0] and not (tmp_path / "ocr" / "ocr.json").exists()
+    assert "not translated" in out["warnings"][0] and not (tmp_path / "ocr" / "ocr.json").exists()
 
 
 def test_admission_needs_a_vision_slot_unless_neither_class_nor_scene_do():

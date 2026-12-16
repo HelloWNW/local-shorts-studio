@@ -141,11 +141,11 @@ def test_repeated_subtitles_are_not_shown():
     assert split_repeated([room, where, ages, other], entries) == ([other], [room, where, ages])
     # Same words at another time are not in the picture then.
     assert split_repeated([cue(7, 8, room["text"])], entries)[1] == []
-    # A translation does not match the English text, but its source does; and so does our replacement.
+    # A translation does not match the English text, but its source does; and so does our caption of it.
     ja = [{**cue(0, 1.7, "ねぇ、あと一人入れる？"), "source_text": room["text"]}, cue(9.8, 11.2, "ずっと話題になるね")]
     assert split_repeated(ja, entries) == ([ja[1]], [ja[0]])
-    replaced = [{**e, "text": "ずっと話題になるね"} if e["source_text"].startswith("they") else e for e in entries]
-    assert split_repeated(ja, replaced) == ([], ja)
+    captioned = [{**e, "text": "ずっと話題になるね"} if e["source_text"].startswith("they") else e for e in entries]
+    assert split_repeated(ja, captioned) == ([], ja)
     assert split_repeated([room], None) == ([room], [])
     assert split_repeated([room], []) == ([room], [])
 
@@ -290,16 +290,20 @@ def test_burned_in_text_is_translated_and_said_once(tmp_path):
     d = job(tmp_path, speech, **{"ocr/ocr": REEL})
     fake = Fake()
     res = run_subs(d, "ja", translator=fake)
-    # The spoken line the captions show is not subtitled twice; the captions are translated (speech first, then them).
+    # The spoken line the captions show is not subtitled twice. Speech and text in the picture are translated in one
+    # call, in time order, so each line has its neighbours.
     assert [c["source_text"] for c in res["cues"]] == ["Something only said"]
     assert res["repeated"] == [{"start": 0.2, "end": 1.6, "text": "Hey guys, do you have room for one more?"}]
-    assert fake.seen == [b["text"] for b in REEL["blocks"] if b["kind"] != "scene"]
+    on_screen = [b for b in REEL["blocks"] if b["kind"] != "scene"]
+    assert sorted(fake.seen) == sorted([b["text"] for b in on_screen] + ["Something only said"])
+    assert fake.seen.index("Something only said") == sum(b["start"] < 7.0 for b in on_screen)
     burned = res["burned_in"]
-    assert [e["action"] for e in burned] == ["replace"] * 6 and burned[1]["text"] == "やあ、猫さん"
+    assert [e["action"] for e in burned] == ["translate"] * 6 and burned[1]["text"] == "やあ、猫さん"
     assert burned[1]["source_lang"] == "en" and burned[1]["frames"][0] == {"t": 0.2, "box": [0.2, 0.64, 0.8, 0.7]}
     ass = (d / "subs/subs.ass").read_text(encoding="utf-8")
-    # Six replacements; the subtitle says what they say (the fake translates everything alike), so it is not shown.
-    assert ass.count("やあ、猫さん") == 6
+    # Six captions of the text in the picture, no blur; the subtitle says what they say (the fake translates
+    # everything alike), so it is not shown.
+    assert ass.count("やあ、猫さん") == 6 and "blur" not in ass
 
 
 def test_burned_in_text_the_viewer_reads_needs_no_translator(tmp_path, monkeypatch):

@@ -11,7 +11,7 @@ from lss.asr.srt import to_srt
 from lss.classes.model import job_edit
 from lss.config import Config
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import covers, plan, replacements, split_repeated, translated, zones
+from lss.subs.burned import on_screen, plan, split_repeated, translated, zones
 from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for
 from lss.subs.situation import Situation, situation_from
@@ -131,7 +131,7 @@ def run_subs(
 
     `chat` is a text-LLM call with the signature of `lss.slots.manager.Lease.chat`; without it `LSS_LLM_TEXT_URL` is
     used. The LLM is only contacted when something has to be translated: speech, or overlay text in the picture
-    (ocr/ocr.json) that the viewer of `lang` cannot read, which the render replaces in place. subs.ass uses
+    (ocr/ocr.json) that the viewer of `lang` cannot read, shown as a caption while it is on screen. subs.ass uses
     scene/scene.json when it already exists; render places the subtitles again with the final scene.
     """
     t0 = time.monotonic()
@@ -142,22 +142,22 @@ def run_subs(
     units = units_in_clip(transcript, start, end)
     ocr = read_json(job_dir / "ocr" / "ocr.json")
     burned = plan(ocr, lang, transcript.get("language")) if ocr is not None else None
-    # Speech the video already shows as text is shown once: as that text, or as our replacement of it.
+    # Speech the video already shows as text is shown once: as that text, or as our caption of it.
     units, repeated = _drop_shown(units, burned or [])
     foreign = [i for i, u in enumerate(units) if u.lang != lang]
-    to_replace = [e for e in burned or [] if e["action"] == "replace"]
+    to_translate = [e for e in burned or [] if e["action"] == "translate"]
     texts, backend = [u.text for u in units], "none"
     translate_sec = 0.0
-    if foreign or to_replace:
+    if foreign or to_translate:
         situation = job_situation(job_dir)
         translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
         t1 = time.monotonic()
-        on_screen = [Unit(e["start"], e["end"], e["source_text"], e["source_lang"]) for e in to_replace]
-        said, shown = translate_lines(translator, [units[i] for i in foreign], on_screen, lang, rules)
+        seen = [Unit(e["start"], e["end"], e["source_text"], e["source_lang"]) for e in to_translate]
+        said, read = translate_lines(translator, [units[i] for i in foreign], seen, lang, rules)
         for i, text in zip(foreign, said, strict=True):
             texts[i] = text
-        if to_replace:
-            burned = translated(burned or [], shown)
+        if to_translate:
+            burned = translated(burned or [], read)
         translate_sec = time.monotonic() - t1
         backend = translator.name
     cues = build_cues(units, texts, rules, end - start)
@@ -168,6 +168,7 @@ def run_subs(
         look = job_edit(job_dir).subtitles
     except ValueError as e:
         raise SubsError(f"unusable class of the job: {e}") from e
+    shown = sorted([*shown, *on_screen(burned, lang, end - start)], key=lambda c: c["start"])
     ass = build_ass(
         shown,
         lang,
@@ -177,8 +178,6 @@ def run_subs(
         layout=layout,
         zones=zones(burned, scene, layout),
         look=look,
-        covers=[c.zone(layout) for c in covers(burned)],
-        replaced=replacements(burned),
     )
     result = {
         "lang": lang,
@@ -188,7 +187,7 @@ def run_subs(
         "repeated": repeated,  # speech left out because the picture shows it as text
         "backend": backend,
         # The localization check (lss.subs.translate): what it changed, so a reader can see literal translations go.
-        "checked": getattr(translator, "checked", []) if foreign else [],
+        "checked": getattr(translator, "checked", []) if foreign or to_translate else [],
         # True: `text` is the shared localization with the situation; the script reuses it for the dialogue as it is.
         "localized": isinstance(translator, LocalLlmTranslator) if foreign else True,
         "style": style,

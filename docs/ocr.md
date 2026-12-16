@@ -4,10 +4,13 @@ Burned-in subtitles and titles are found by OCR, not by the vision model. The vi
 had to guess when a text came and went, and its boxes were up to 0.2 of the frame height off. The ocr stage reads the
 clip at 5 frames per second and knows where every text is in each of them.
 
+Burned-in text is never hidden (the blurred box was removed, owner decision 2026-12-16): our texts keep clear of it,
+and its translation is one of our captions.
+
 ## Pipeline
 
 ```
-reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --render--> blurred box + our text
+reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --render--> zones + translated captions
 ```
 
 - **ocr** (orchestrator process, CPU, lane `ocr`; after reframe, next to scene). `lss.ocr.run_ocr` samples the clip
@@ -16,13 +19,15 @@ reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --re
   (a caption shown word by word, or wiped off, stays one block) and sorts it: `subtitle` / `title` (overlay text an
   editor put on the video: it stays where it is, near the middle, not cut off by the frame edge) or `scene` (signs,
   labels, a watermark in a corner). A failure is a warning: the video is made, with the burned-in text left as it is.
-- **subs** reads ocr.json. Overlay text in a script the viewer of the output language reads stays (`keep`); the rest
-  is translated with the subtitles' translator (local LLM or DeepL) and replaced (`replace`). Speech that the
-  overlay text already shows is subtitled once: the spoken line is dropped (`repeated` in cues.json).
-- **render** hides each replaced text under a blurred, darkened box that follows it (a new piece when the box grows
-  or moves) and draws the translation centred on the original, at about its size, in the dialogue style, for the
-  time it was on screen. All boxes share one blur and one mask, so their number does not change the cost per frame.
-  Our other texts keep clear of the boxes and of the text that stays.
+- **subs** reads ocr.json. Overlay text in a script the viewer of the output language reads needs nothing (`keep`);
+  the rest is translated (`translate`) in the same call as the speech, in time order, through the localized
+  translation of issue #50 (`translate_lines` -> LocalLlmTranslator with the situation, or DeepL when configured).
+  Speech that the overlay text already shows is subtitled once: the spoken line is dropped (`repeated` in
+  cues.json).
+- **subs and render** keep every overlay text visible. Each one is a zone our texts avoid for exactly its time,
+  following its box (a new piece when the box grows or moves: a caption shown word by word is avoided from the frame
+  before each new word). The translation is a normal dialogue caption for the same time, in a free place
+  (`lss.subs.burned.zones`, `on_screen`); render.json lists it in `translated_text`.
 
 The vision model only says roughly where the main subject is (`locate` stage, scene.json `subjects`).
 
@@ -71,6 +76,5 @@ Measured in the orchestrator image limited to 2 CPUs: 64.5 s clip in 30-31 s (ab
 ## Limits
 
 - Text that moves with the camera is taken for part of the scene and stays; so is a single letter.
-- Picture effects (punch-ins, shakes) move the video under the blurred box but not our text, which is drawn after
-  them; both stay on the original's place in the untransformed frame.
-- A translation longer than the original reaches past the blurred box (it keeps its own dark box).
+- Picture effects (punch-ins, shakes) move the burned-in text a little; the zones are those of the unmoved frame.
+- A title shown for the whole clip becomes a dialogue caption for the whole clip.

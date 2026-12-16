@@ -298,9 +298,9 @@ class PipelineStages:
         """Text in the picture (CPU, in this process): ocr/ocr.json."""
         try:
             out = self.libs.use("ocr")(ctx.dir)
-        except Exception as e:  # noqa: BLE001  without it nothing is covered: the video is still made
+        except Exception as e:  # noqa: BLE001  the video is still made, keeping clear of the vision model's rough text
             (ctx.dir / "ocr" / "ocr.json").unlink(missing_ok=True)
-            return {"warnings": [f"no text found in the picture, burned-in text stays as it is: {e}"]}
+            return {"warnings": [f"text in the picture not read, so not translated and only roughly avoided: {e}"]}
         found = [b for b in out.get("blocks") or [] if b.get("kind") != "scene"]
         return {"blocks": len(found), "timings": out.get("timings") or {}}
 

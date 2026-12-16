@@ -1,13 +1,13 @@
 """Text that is already in the picture: what to do with it, where it is, and which subtitles repeat it.
 
 The ocr stage (lss.ocr, ocr/ocr.json) finds every text with its box in each sampled frame and its exact time. Overlay
-text an editor put on the video (subtitles, titles) that the viewer of the output language cannot read is replaced:
-the render hides it under a blurred box that follows it, and draws our translation in the same place for the same
-time (`plan` -> `covers`, `replacements`). Text the viewer reads stays, and our texts keep clear of it (`zones`).
-Text that is part of the scene (signs, labels) is left alone.
+text an editor put on the video (subtitles, titles) stays visible: our texts keep clear of it for exactly the time it
+is there, following its box (`zones`). When the viewer of the output language cannot read it, our translation is shown
+as a dialogue caption for the same time, in a free place (`plan` -> `translated` -> `on_screen`). Text that is part
+of the scene (signs, labels) is left alone.
 
 Jobs from before the ocr stage only have the vision model's rough region (scene.json `burned_in_text`): their texts
-keep clear of that region and nothing is covered.
+keep clear of that region for the whole clip.
 """
 
 from __future__ import annotations
@@ -15,11 +15,11 @@ from __future__ import annotations
 import math
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from lss.asr.core import detect_script
 from lss.subs.ass import Layout, TimedZone, Zone
+from lss.subs.lines import rules_for, split_text
 
 REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
 # Without a box there is only an estimated centre (seen up to 0.12 too high), so the zone reaches further down.
@@ -33,9 +33,8 @@ OVERLAY = ("subtitle", "title")  # ocr.json kinds an editor put on the video
 READS = {"ja": {"Jpan", "Hani", "Hira", "Kana"}, "en": {"Latn"}}
 LATIN_LANGS = {"en", "es", "fr", "de", "it", "pt", "nl", "tr", "pl", "sv", "id", "vi", "da", "no", "fi", "cs", "ro"}
 
-MAX_COVER = 0.25  # of the frame height: a block taller than this is not covered (it would blur the subject)
-COVER_PAD_X, COVER_PAD_Y = 0.02, 0.012  # of the frame: room around the text box (outline, shadow)
-MOVE = 0.03  # of the frame: a box edge that moves further than this starts a new cover piece
+ZONE_PAD_Y = 0.012  # of the frame: room above and below a text box (outline, shadow)
+MOVE = 0.03  # of the frame: a box edge that moves further than this starts a new zone
 
 
 def _letters(text: str) -> str:
@@ -72,14 +71,15 @@ def readable(text: str, lang: str) -> bool:
 
 
 def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list[dict]:
-    """The overlay texts of ocr.json, each with `action`: "replace" (hidden and drawn again in `lang`; `text` is
-    filled in by the translation) or "keep" (the viewer reads it). Text that is part of the scene is not listed."""
+    """The overlay texts of ocr.json, each with `action`: "translate" (our translation into `lang` is shown as a
+    caption; `text` is filled in by `translated`) or "keep" (the viewer reads it). Both stay in the picture. Text that
+    is part of the scene is not listed."""
     out = []
     for b in (ocr or {}).get("blocks") or []:
         if b.get("kind") not in OVERLAY or not _letters(str(b.get("text") or "")):
             continue
         box = [float(x) for x in b["box"]]
-        keep = readable(b["text"], lang) or box[3] - box[1] > MAX_COVER
+        keep = readable(b["text"], lang)
         out.append(
             {
                 "id": b.get("id"),
@@ -89,7 +89,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
                 "source_text": b["text"],
                 "source_lang": source_lang(b, speech_lang),
                 "text": None,
-                "action": "keep" if keep else "replace",
+                "action": "keep" if keep else "translate",
                 "lines": int(b.get("lines") or 1),
                 "line_height": float(b.get("line_height") or (box[3] - box[1]) / int(b.get("lines") or 1)),
                 "box": box,
@@ -100,16 +100,16 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
 
 
 def needs_translation(ocr: Mapping | None, lang: str) -> bool:
-    return any(e["action"] == "replace" for e in plan(ocr, lang))
+    return any(e["action"] == "translate" for e in plan(ocr, lang))
 
 
 def translated(entries: Sequence[dict], texts: Sequence[str]) -> list[dict]:
-    """`entries` with the translations of those to replace, in order; one whose translation has the same letters
-    as the original is kept as it is."""
+    """`entries` with the translations of those to translate, in order; one whose translation has the same letters
+    as the original needs no caption and is kept as it is."""
     out, it = [], iter(texts)
     for e in entries:
         e = dict(e)
-        if e["action"] == "replace":
+        if e["action"] == "translate":
             text = next(it)
             if _letters(text) and _letters(text) != _letters(e["source_text"]):
                 e["text"] = text
@@ -120,23 +120,6 @@ def translated(entries: Sequence[dict], texts: Sequence[str]) -> list[dict]:
 
 
 # --- where -----------------------------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Cover:
-    """A blurred, darkened box over burned-in text that our text replaces. Times in clip seconds (`end` may be
-    inf: to the end), edges as fractions (0-1) of the clip frame."""
-
-    start: float
-    end: float
-    left: float
-    top: float
-    right: float
-    bottom: float
-
-    def zone(self, layout: Layout) -> TimedZone:
-        """Its canvas y range, for caption placement."""
-        return self.start, self.end, (layout.y(self.top), layout.y(self.bottom))
 
 
 def _union(boxes: Sequence[Sequence[float]]) -> list[float]:
@@ -153,7 +136,7 @@ def _pieces(entry: Mapping) -> list[tuple[float, float, list[float]]]:
     """(start, end, box) of the stretches in which the text's box stays put. A new piece starts where the box grows
     or moves by more than MOVE (a caption shown word by word, a moving title), from the frame before: the text may
     have changed at any moment since then. A box that shrinks for a frame (the detector cut off part of the text)
-    does not shrink the cover."""
+    does not shrink the piece."""
     frames = sorted(entry.get("frames") or [], key=lambda f: f["t"])
     if not frames:
         frames = [{"t": (entry["start"] + entry["end"]) / 2, "box": entry["box"]}]
@@ -171,36 +154,21 @@ def _pieces(entry: Mapping) -> list[tuple[float, float, list[float]]]:
     return out
 
 
-def covers(entries: Sequence[Mapping] | None) -> list[Cover]:
-    """The blurred boxes over the texts that are replaced, following each text's box."""
-    out = []
+def on_screen(entries: Sequence[Mapping] | None, lang: str, duration: float) -> list[dict]:
+    """Our translations of the overlay text as dialogue captions ({start, end, text, source_text}) for the time the
+    original is on screen, laid out by the line rules (a long text becomes several in a row)."""
+    rules, out = rules_for(lang), []
     for e in entries or []:
-        if e.get("action") != "replace" or not e.get("text"):
+        start, end = max(0.0, float(e["start"])), min(float(e["end"]), duration)
+        pieces = split_text(str(e.get("text") or ""), rules) if e.get("action") == "translate" else []
+        if end <= start or not pieces:
             continue
-        for start, end, (left, top, right, bottom) in _pieces(e):
-            edges = (
-                max(0.0, left - COVER_PAD_X),
-                max(0.0, top - COVER_PAD_Y),
-                min(1.0, right + COVER_PAD_X),
-                min(1.0, bottom + COVER_PAD_Y),
-            )
-            out.append(Cover(round(start, 3), round(end, 3), *(round(x, 4) for x in edges)))
+        size, done = sum(map(len, pieces)), 0
+        for p in pieces:
+            a, b = (start + (end - start) * x / size for x in (done, done + len(p)))
+            out.append({"start": round(a, 3), "end": round(b, 3), "text": p, "source_text": e["source_text"]})
+            done += len(p)
     return out
-
-
-def replacements(entries: Sequence[Mapping] | None) -> list[dict]:
-    """Our translations of the replaced texts: {start, end, text, box, line_height} for lss.subs.ass `replaced`."""
-    return [
-        {
-            "start": e["start"],
-            "end": e["end"],
-            "text": e["text"],
-            "box": list(e["box"]),
-            "line_height": e.get("line_height") or (e["box"][3] - e["box"][1]) / max(1, e.get("lines", 1)),
-        }
-        for e in entries or []
-        if e.get("action") == "replace" and e.get("text")
-    ]
 
 
 def _info(scene: Mapping | None) -> Mapping:
@@ -209,14 +177,15 @@ def _info(scene: Mapping | None) -> Mapping:
 
 
 def zones(entries: Sequence[Mapping] | None, scene: Mapping | None, layout: Layout) -> list[TimedZone]:
-    """Canvas y ranges with burned-in text that stays visible, and when. Without OCR (`entries` None): the vision
-    model's estimate from scene.json, for the whole clip."""
+    """Canvas y ranges with burned-in overlay text, and when: each text for exactly its time, following its box.
+    Without OCR (`entries` None): the vision model's estimate from scene.json, for the whole clip."""
     if entries is None:
         return burned_in_zones(scene, layout)
     return [
-        (e["start"], e["end"], (layout.y(e["box"][1] - COVER_PAD_Y), layout.y(e["box"][3] + COVER_PAD_Y)))
+        (round(start, 3), round(end, 3), (layout.y(max(0.0, top - pad)), layout.y(min(1.0, bottom + pad))))
         for e in entries
-        if e.get("action") != "replace" or not e.get("text")
+        for start, end, (_, top, _, bottom) in _pieces(e)
+        for pad in [ZONE_PAD_Y]
     ]
 
 
@@ -255,7 +224,7 @@ def subject_zones(scene: Mapping | None, layout: Layout) -> list[TimedZone]:
 
 def repeats(c: Mapping, entries: Sequence[Mapping]) -> bool:
     """Whether a subtitle says what an overlay text shown at that time says: in the source language, or as our
-    translation of it."""
+    translation of it (shown as its own caption)."""
     lo, hi = c["start"] - NEAR_SEC, c["end"] + NEAR_SEC
     said = [s for s in (str(c.get("text") or ""), str(c.get("source_text") or "")) if s]
     for e in entries:
@@ -267,7 +236,7 @@ def repeats(c: Mapping, entries: Sequence[Mapping]) -> bool:
 
 
 def split_repeated(cues: Sequence[Mapping], entries: Sequence[Mapping] | None) -> tuple[list[dict], list[dict]]:
-    """(subtitles to show, subtitles the picture already shows: as it is, or as our replacement of it)."""
+    """(subtitles to show, subtitles the picture already shows: as it is, or as our caption of it)."""
     show: list[dict] = []
     hide: list[dict] = []
     for c in cues:
