@@ -376,7 +376,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "effects": plan.record(look),
         "repeated_subtitles": [c["text"] for c in repeated],  # not shown: the video has them burned in
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
-        "schedule": {k: timetable[k] for k in ("left_out", "fast", "narration_hidden")},
+        "schedule": {k: timetable[k] for k in ("left_out", "merged", "shortened", "fast", "narration_hidden")},
         "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)
         "checks": checks,
         "warnings": warnings,

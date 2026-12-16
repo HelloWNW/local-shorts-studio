@@ -53,28 +53,21 @@ def test_the_review_videos_now_pass_the_readability_rules(name):
     assert len(VIDEOS) == 8
 
 
-def test_miata_fast_speech_is_left_out_with_a_note_and_key_dialogue_is_reported():
+def test_miata_fast_speech_is_never_dropped():
     fx = load("miata-default")
     speech, captions, report = replay(fx)
-    # 23 characters between two voice lines 0.93 s apart: unreadable, left out and listed.
+    # 23 characters in the 0.93 s between two voice lines: our caption after it gives way instead of the line.
     first = fx["script"]["dialogue"][0]["text"]
-    assert not any(c["text"] in first for c in speech)
-    assert any(x["kind"] == "dialogue" and x["start"] == 1.72 for x in report["left_out"])
-    # The key line 7.76-10.2 is shown (it may stay up to a second after it is said).
+    assert any("".join(c["text"].split()) in "".join(first.split()) for c in speech)
+    assert not [x for x in report["left_out"] if x["kind"] == "dialogue"]
     assert any(7.7 <= c["start"] < 10.2 for c in speech)
     # the inner-voice caption that ran 0.13 s past the end of the video is placed inside it or left out
     assert all(c["end"] <= fx["duration_sec"] for c in captions)
-    # Marked key, the same line takes the time of the next narration caption (our voice is still heard) ...
-    narration = [c for c in fx["script"]["captions"] if c["kind"] == "narration"]
-    key = {**fx["script"]["dialogue"][0], "key": True}
-    speech, captions, report = schedule(narration, [key], [], "ja", fx["duration_sec"])
-    assert speech and speech[0]["start"] == pytest.approx(1.724)
-    assert report["narration_hidden"] and report["narration_hidden"][0]["start"] >= 2.6
-    assert overlaps([*speech, *captions]) == []
-    # ... but never the opening line's: then it is left out with a warning.
+    # Even the opening line's caption gives way when there is no other room: our voice is still heard.
     opening = [{"start": 0.0, "end": 5.0, "text": "フック", "kind": "narration", "line": 0}]
-    _, _, report = schedule(opening, [{**key, "start": 1.0, "end": 2.0}], [], "ja", 9.0)
-    assert report["warnings"][0].startswith("key dialogue not shown at 1.0 s")
+    key = {**fx["script"]["dialogue"][0], "key": True, "start": 1.0, "end": 2.0}
+    speech, captions, report = schedule(opening, [key], [], "ja", 9.0)
+    assert speech and overlaps([*speech, *captions]) == []
 
 
 def test_twingo_translation_waits_for_the_line_it_names():

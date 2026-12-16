@@ -6,18 +6,22 @@ together, with the recorded voice times, one text layer at a time:
 
 1. the narration captions (they follow our voice; nothing moves them, they only end with the video),
 2. what is said and the translation of the text in the picture, in time order: each from when it is said (or fully
-   on screen), as long as it takes to read, in the free time next to the voice; a spoken line may stay up to LAG_SEC
-   after the speech, a translation never longer than its original is on screen,
+   on screen), as long as it takes to read, in the free time next to the voice; a spoken line starts at most LAG_SEC
+   after its speech and may stay up until the next one, a translation never longer than its original is on screen,
 3. the script's own captions (inner voice, emphasis, reaction) in what is still free, moved at most SHIFT_SEC.
 
-Text the viewer needs to follow the video (the creator's text in the picture, speech marked `key`) that finds no
-free time takes the time of a narration caption instead (not of the opening line): our voice is still heard, its
-text is hidden for that moment (report `narration_hidden`).
+What is said is never dropped for reading time (review of build f4f2fb5). A spoken line with no room is, in this
+order: merged with a neighbouring line of the same speaker, replaced by its shorter translation (`short`), shown
+fast, given the time of a narration caption (not the opening line, and at last that too), shown however fast it
+then is, and finally joined to the line before. The creator's text in the picture may take a narration caption's
+time too, but not the opening line's. Our voice is still heard, its caption is hidden for that moment (report
+`narration_hidden`); what was merged or shortened is reported (`merged`, `shortened`).
 
 Readability is a rule, not a hope: at most `max_chars` per line (the line rules split a text), the comfortable
 reading speed for speech and translations (FAST_CPS at most, and only when nothing else fits, with a note), at
 least `min_sec` on screen, nothing after the end of the video, no empty text and no speaker label twice in a row.
-What is left out is listed in the report; speech marked `key` (it carries the story) that is left out is a warning.
+What is left out is listed in the report. A line repeated with the same source text may be left out; one whose
+source differs (a build-up with a changed last word) never is.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ FAST_CPS = {"ja": 12.0, "en": 22.0}  # faster than this can't be read at all
 MIN_NARRATION_SEC = 0.25  # a narration chunk follows the voice; shorter than this at the end of the video: gone
 SAME_TEXT_SEC = 2.0  # the same text again within this time is a duplicate
 LABEL_GAP_SEC = 0.3  # a piece of the same speaker this soon after the last one needs no new label
+MERGE_GAP_SEC = 1.5  # lines of one speaker this close together may become one cue
 
 
 def _span(c: Mapping) -> Span:
@@ -77,12 +82,13 @@ def need_sec(text: str, rules: LineRules) -> float:
 
 
 def _place(
-    text: str, want: Span, limit: float, busy: Sequence[Span], rules: LineRules, fast: float
+    text: str, want: Span, limit: float, busy: Sequence[Span], rules: LineRules, fast: float, latest: float = 1e9
 ) -> tuple[float, float, bool] | None:
     """(start, end, hurried) for a text wanted at `want` that may stay up until `limit`: the first free stretch long
-    enough to read it, as close to its start as possible; else the longest one in which it can still be read fast."""
+    enough to read it, as close to its start as possible; else the longest one in which it can still be read fast
+    (`fast` 0: never). It starts no later than `latest`."""
     need = need_sec(text, rules)
-    windows = [(a, b) for a, b in _free(busy, want[0], limit) if b - a >= rules.min_sec - 1e-6]
+    windows = [(a, b) for a, b in _free(busy, want[0], limit) if b - a >= rules.min_sec - 1e-6 and a <= latest + 1e-6]
     for a, b in windows:
         if b - a >= need - 1e-6:
             return a, min(b, max(want[1], a + need)), False
@@ -91,6 +97,169 @@ def _place(
         a, b = max(usable, key=lambda w: w[1] - w[0])
         return a, b, True
     return None
+
+
+def _key(text: object) -> str:
+    """Text without case, spaces and punctuation: what makes two lines the same."""
+    return "".join(c for c in clean_text(str(text or "")).casefold() if c.isalnum())
+
+
+def _repeat(c: Mapping, said: Sequence[Mapping]) -> bool:
+    """The same text again right after, said or written the same way: nothing new to read. Lines whose source
+    differs are kept even if their translations came out alike."""
+    return any(
+        x["text"] == c["text"]
+        and float(c["start"]) - x["end"] < SAME_TEXT_SEC
+        and _key(x.get("source_text")) == _key(c.get("source_text"))
+        for x in said
+    )
+
+
+def _join(a: Mapping, b: Mapping, rules: LineRules) -> dict:
+    """Two spoken lines as one cue, from the first's start to the second's end (`speech_end`: the second's)."""
+
+    def both(field: str) -> str:
+        return rules.joiner.join(clean_text(str(x.get(field) or x["text"])) for x in (a, b))
+
+    out = {**a, "text": both("text"), "end": float(b["end"]), "key": bool(a.get("key") or b.get("key")),
+           "speech_end": b.get("speech_end", float(b["end"]))}  # fmt: skip
+    out["source_text"] = rules.joiner.join(str(x.get("source_text") or "") for x in (a, b)).strip()
+    if a.get("short") or b.get("short"):
+        out["short"] = both("short")
+    out["parts"] = [*(a.get("parts") or [a["text"]]), *(b.get("parts") or [b["text"]])]
+    return out
+
+
+def _neighbours(a: Mapping, b: Mapping) -> bool:
+    return (a.get("speaker") or "") == (b.get("speaker") or "") and float(b["start"]) - float(
+        a.get("speech_end", a["end"])
+    ) <= MERGE_GAP_SEC
+
+
+def _place_speech(speech, voice, kept, rules, fast, end, report, leave) -> tuple[list[dict], list[dict]]:
+    """(spoken lines and translations placed in time order, the narration captions still shown)."""
+    todo = []
+    for c in sorted(speech, key=lambda c: (float(c["start"]), float(c["end"]))):
+        if text := clean_text(str(c.get("text") or "")):
+            todo.append({**c, "text": text, "speech_end": float(c["end"])})
+    said: list[dict] = []
+    voice = list(voice)
+
+    def next_speech(after: int) -> float:
+        return next((float(x["start"]) for x in todo[after:] if x.get("source") != "overlay"), end)
+
+    def fit(c, others, busy_voice, speed, upto) -> tuple[float, float, bool] | None:
+        # A line that takes a narration caption's time stays only as long as it takes to read it, not for all of
+        # its speech: as few of our captions as possible give way.
+        a = float(c["start"])
+        b = float(c["end"]) if len(busy_voice) == len(voice) else a
+        limit = min(end, max(c["speech_end"] + LAG_SEC, upto))
+        busy = [*map(_span, busy_voice), *map(_span, others)]
+        return _place(c["text"], (a, b), limit, busy, rules, speed, c["speech_end"] + LAG_SEC)
+
+    def put(c, got, others) -> None:
+        nonlocal voice
+        s, e, hurried = got
+        hidden = [x for x in voice if min(x["end"], e) - max(x["start"], s) > 0.05]
+        voice = [x for x in voice if not any(x is h for h in hidden)]
+        report["narration_hidden"] += [{"start": round(x["start"], 2), "text": x["text"]} for x in hidden]
+        if hurried:
+            kind = "overlay" if c.get("source") == "overlay" else "dialogue"
+            report["fast"].append({"kind": kind, "start": round(s, 2), "cps": round(text_size(c["text"]) / (e - s), 1)})
+        said[:] = [*others, {**c, "start": round(s, 3), "end": round(e, 3)}]
+
+    def ladder(c, i: int, used: int) -> int | None:
+        """Place a spoken line that already holds `used` following lines; how many it holds then, None if it can't."""
+        upto = next_speech(i + used + 1)
+        short = clean_text(str(c.get("short") or ""))
+        short = {**c, "text": short, "full": c["text"]} if short and text_size(short) < text_size(c["text"]) else None
+        prev = said[-1] if said and said[-1].get("source") != "overlay" else None
+        nxt = todo[i + used + 1] if i + used + 1 < len(todo) else None
+        nxt = nxt if nxt and nxt.get("source") != "overlay" else None
+        # 1. as it is, or with its neighbour, or shorter: at a comfortable speed, next to our captions.
+        if got := fit(c, said, voice, 0.0, upto):
+            put(c, got, said)
+            return used
+        if prev and _neighbours(prev, c):
+            both = _join(prev, c, rules)
+            if got := fit(both, said[:-1], voice, 0.0, upto):
+                put(both, got, said[:-1])
+                return used
+        if nxt and _neighbours(c, nxt):
+            both = _join(c, nxt, rules)
+            if got := fit(both, said, voice, 0.0, next_speech(i + used + 2)):
+                put(both, got, said)
+                return used + 1
+        if short and (got := fit(short, said, voice, 0.0, upto)):
+            put(short, got, said)
+            return used
+        # 2. shown fast; 3. our captions give way, the opening line last.
+        texts = [x for x in (c, short) if x]
+        for busy_voice, speed in ((voice, fast), ([x for x in voice if x in kept], fast), ([], fast)):
+            for x in texts:
+                if got := fit(x, said, busy_voice, speed, upto):
+                    put(x, got, said)
+                    return used
+        # 4. earlier texts stay only as long as it takes to read them, and this one is shown however fast it is.
+        squeezed = [{**x, "end": round(min(x["end"], x["start"] + need_sec(x["text"], rules)), 3)} for x in said]
+        last = short or c
+        if got := fit(last, squeezed, [], 1e9, upto):
+            put(last, got, squeezed)
+            return used
+        return None
+
+    def spoken(c, i: int) -> int:
+        """Place a spoken line; returns how many of the following lines went into it."""
+        used = 0
+        while True:
+            if (done := ladder(c, i, used)) is not None:
+                return done
+            nxt = todo[i + used + 1] if i + used + 1 < len(todo) else None
+            if not nxt or nxt.get("source") == "overlay":
+                break
+            c, used = _join(c, nxt, rules), used + 1  # no free moment at all: it goes with the next line
+        before = next((k for k in reversed(range(len(said))) if said[k].get("source") != "overlay"), None)
+        if before is not None:  # ... or, at the end of the video, with the line before
+            prev = said[before]
+            both = _join(prev, c, rules)
+            both["end"] = max(prev["end"], min(end, float(c["end"])))
+            hurried = text_size(both["text"]) / (both["end"] - prev["start"]) > fast
+            put(both, (prev["start"], both["end"], hurried), [x for x in said if x is not prev])
+            return used
+        leave(c, "dialogue", "no time to read it")
+        if c.get("key"):
+            report["warnings"].append(f"key dialogue not shown at {c['start']:.1f} s (no time to read it): {c['text']}")
+        return used
+
+    i = 0
+    while i < len(todo):
+        c = todo[i]
+        kind = "overlay" if c.get("source") == "overlay" else "dialogue"
+        a = float(c["start"])
+        if _repeat(c, said):
+            leave(c, kind, "duplicate")
+        elif a >= end:
+            leave(c, kind, "after the end of the video")
+        elif kind == "dialogue":
+            i += spoken(c, i)
+        else:
+            limit = min(end, float(c.get("limit") or c["end"]))
+            busy = [*map(_span, voice), *map(_span, said)]
+            got = _place(c["text"], _span(c), limit, busy, rules, fast)
+            # The creator's text takes the time of a narration caption, not of the opening line.
+            got = got or _place(c["text"], _span(c), limit, [*map(_span, kept), *map(_span, said)], rules, fast)
+            if got:
+                put(c, got, said)
+            else:
+                leave(c, kind, "no time to read it")
+        i += 1
+
+    for c in said:
+        if c.get("parts"):
+            report["merged"].append({"start": round(c["start"], 2), "text": c["text"], "parts": c["parts"]})
+        if c.get("full"):
+            report["shortened"].append({"start": round(c["start"], 2), "from": c["full"], "to": c["text"]})
+    return said, voice
 
 
 def schedule(
@@ -105,11 +274,14 @@ def schedule(
 
     `narration`: the narration captions, in step with the recorded voice. `speech`: what is said (script dialogue or
     subtitles: {start, end, text, speaker?, key?}) and the translations of the text in the picture (whole texts with
-    `source: "overlay"` and `limit`: until when the original is there, lss.subs.burned.overlay_texts).
+    `source: "overlay"` and `limit`: until when the original is there, lss.subs.burned.overlay_texts). A spoken
+    line may bring `short`, a shorter translation for when the full one has no room, and `source_text`.
     `captions`: the script's other captions. `end`: the end of the video, hold included."""
     rules = rules_for(lang)
     fast = _fast(lang, rules)
-    report: dict = {"left_out": [], "fast": [], "warnings": []}
+    report: dict = {
+        "left_out": [], "fast": [], "merged": [], "shortened": [], "narration_hidden": [], "warnings": []
+    }  # fmt: skip
 
     def leave(c: Mapping, kind: str, why: str) -> None:
         report["left_out"].append(
@@ -124,39 +296,8 @@ def schedule(
     # The opening line (the hook) and narration without a line number always keep their text on screen.
     opening = min((c["line"] for c in voice if c.get("line") is not None), default=None)
     kept = [c for c in voice if c.get("line") is None or c["line"] == opening]
-    report["narration_hidden"] = []
 
-    said: list[dict] = []
-    for c in sorted(speech, key=lambda c: (float(c["start"]), float(c["end"]))):
-        text = clean_text(str(c.get("text") or ""))
-        kind = "overlay" if c.get("source") == "overlay" else "dialogue"
-        if not text:
-            continue
-        if any(x["text"] == text and float(c["start"]) - x["end"] < SAME_TEXT_SEC for x in said):
-            leave(c, kind, "duplicate")
-            continue
-        a, b = _span(c)
-        limit = min(end, float(c.get("limit") or b) if kind == "overlay" else b + LAG_SEC)
-        taken = [_span(x) for x in said]
-        got = _place(text, (a, b), limit, [*map(_span, voice), *taken], rules, fast) if a < end else None
-        if got is None and a < end and (kind == "overlay" or c.get("key")):
-            # Text the viewer needs to follow the video (the creator's text, speech that carries the story) takes
-            # the time of a narration caption, not of the opening line; our voice is still heard.
-            got = _place(text, (a, b), limit, [*map(_span, kept), *taken], rules, fast)
-            if got is not None:
-                s0, e0 = got[0], got[1]
-                hidden = [x for x in voice if min(x["end"], e0) - max(x["start"], s0) > 0.05]
-                voice = [x for x in voice if not any(x is h for h in hidden)]
-                report["narration_hidden"] += [{"start": round(x["start"], 2), "text": x["text"]} for x in hidden]
-        if got is None:
-            leave(c, kind, "no time to read it" if a < end else "after the end of the video")
-            if c.get("key"):
-                report["warnings"].append(f"key dialogue not shown at {a:.1f} s (no time to read it): {text}")
-            continue
-        s, e, hurried = got
-        if hurried:
-            report["fast"].append({"kind": kind, "start": round(s, 2), "cps": round(text_size(text) / (e - s), 1)})
-        said.append({**c, "text": text, "start": round(s, 3), "end": round(e, 3)})
+    said, voice = _place_speech(speech, voice, kept, rules, fast, end, report, leave)
     busy = _merge([*map(_span, voice), *map(_span, said)])
 
     placed: list[dict] = []
@@ -181,7 +322,7 @@ def schedule(
         placed.append({**c, "text": text, "start": round(at, 3), "end": round(at + shown, 3)})
         busy = _merge([*busy, (at, at + shown)])
 
-    n_dialogue = sum(x["kind"] == "dialogue" for x in report["left_out"])
+    n_dialogue = sum(x["kind"] == "dialogue" and x["why"] != "duplicate" for x in report["left_out"])
     if n_dialogue:
         report["warnings"].append(f"{n_dialogue} dialogue subtitle(s) not shown: no free time to read them")
     if report["fast"]:
@@ -203,7 +344,7 @@ def split(items: Sequence[Mapping], rules: LineRules) -> list[dict]:
         for p in pieces:
             a, b = (start + (end - start) * k / size for k in (done, done + len(p)))
             done += len(p)
-            piece = {k: v for k, v in c.items() if k not in ("limit", "key")}
+            piece = {k: v for k, v in c.items() if k not in ("limit", "key", "short", "full", "parts", "speech_end")}
             piece.update(start=round(a, 3), end=round(b, 3), text=p)
             if speaker and last[0] == speaker and a - last[1] <= LABEL_GAP_SEC:
                 piece["continued"] = True

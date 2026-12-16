@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -56,9 +56,9 @@ from lss.slots.manager import SlotError, SlotManager
 from lss.sounds.choice import job_categories
 from lss.subs.burned import versions
 from lss.subs.cues import Unit
-from lss.subs.lines import has_words
+from lss.subs.lines import has_words, text_size
 from lss.subs.situation import Situation, situation_from
-from lss.subs.translate import TranslateError, localize
+from lss.subs.translate import TranslateError, localize, shorten_lines
 
 Level = Literal["none", "minimal", "full"]
 Span = tuple[float, float]
@@ -771,17 +771,19 @@ def _nativize(
         raise BrainError(f"left after a rewrite: {', '.join(left[:8])}")
 
 
-def _fact_check(
-    slots, system: dict, material: str, holders: list[tuple[dict, str]], lang: str, calls: list[dict]
-) -> tuple[list[dict], list[tuple[dict, str]]]:
-    """A second, short pass that only looks for wrong or unsure claims about the real world (owner 2026-12-15: "cats
-    see everything in black and white" is wrong). A flagged text is rewritten in place; one without a fix is returned
-    to be dropped. Returns (what was flagged, what to drop)."""
-    if not holders:
-        return [], []
+FACT_ROUNDS = 3  # rewrites of what the fact check flags, each checked again, before it counts as failed
+
+
+def _fact_flags(
+    slots, system: dict, material: str, texts: Sequence[str], lang: str, calls: list[dict]
+) -> list[tuple[int, str, str]]:
+    """A short pass that only looks for wrong or unsure claims about the real world (owner 2026-12-15: "cats see
+    everything in black and white" is wrong). Returns (index into `texts`, problem, the model's fix) per flag."""
+    if not texts:
+        return []
     name = language(lang).name
-    ids = list(range(1, len(holders) + 1))
-    rows = "\n".join(f"{i}. {o[k]}" for i, (o, k) in enumerate(holders, 1))
+    ids = list(range(1, len(texts) + 1))
+    rows = "\n".join(f"{i}. {x}" for i, x in enumerate(texts, 1))
     prompt = f"""Check the facts in these texts of a short video. They are in {name}.
 
 {material}
@@ -820,37 +822,47 @@ Return flagged: for each flagged text, its id, the problem in a few English word
         temperature=0.1,
     )  # fmt: skip
     calls += reply.calls
-    flagged, drop, same = [], [], []
-    for x in sorted(reply.data["flagged"], key=lambda x: x["id"]):
-        o, k = holders[x["id"] - 1]
-        fix = plain(clean(x["fix"]))
-        flagged.append({"text": o[k], "problem": clean(x["problem"], 200), "fix": fix or None})
-        if not has_words(fix):
-            drop.append((o, k))
-        elif _same_claim(fix, o[k]):  # a "fix" that changes nothing fixes nothing
-            same.append((o, k, flagged[-1]))
-        else:
-            o[k] = fix
-    if same:
-        drop += _rewrite_claims(slots, system, material, same, lang, calls)
-    return flagged, drop
+    return [
+        (x["id"] - 1, clean(x["problem"], 200), plain(clean(x["fix"])))
+        for x in sorted(reply.data["flagged"], key=lambda x: x["id"])
+    ]
 
 
 def _same_claim(a: str, b: str) -> bool:
     return "".join(plain(a).split()) == "".join(plain(b).split())
 
 
+Limit = Callable[[dict, str, str], str | None]  # (holder, key, new text) -> what is too long about it
+
+
+def _line_rules(fix: str, o: dict, k: str, lang: str, limit: Limit | None) -> list[str]:
+    """A fact fix is a text like any other the writer makes: what it breaks of the writer's rules."""
+    out = []
+    if found := generic_words(fix, lang):
+        out.append(f"generic praise ({', '.join(found)}): name the specific detail instead")
+    if found := proof_words(fix, lang):
+        out.append(f"sells a detail as proof ({', '.join(found)})")
+    if limit and (long := limit(o, k, fix)):
+        out.append(long)
+    return out
+
+
 def _rewrite_claims(
-    slots, system: dict, material: str, same: list[tuple[dict, str, dict]], lang: str, calls: list[dict]
-) -> list[tuple[dict, str]]:
-    """The fact check flagged these texts but "fixed" them with themselves: one more rewrite. What still says the same
-    (or an empty rewrite) is returned to be dropped; its record says `unresolved` when the model changed nothing."""
+    slots, system: dict, material: str, bad: list[tuple[dict, str, dict, list[str]]], lang: str, calls: list[dict],
+    limit: Limit | None,
+) -> list[tuple[dict, str]]:  # fmt: skip
+    """One more rewrite for the flagged texts whose fix said the same or broke the writer's rules. What still does (or
+    an empty rewrite) is returned to be dropped; its record says `unresolved`."""
     name = language(lang).name
-    ids = list(range(1, len(same) + 1))
-    rows = "\n".join(f"{i}. {o[k]}  (problem: {record['problem']})" for i, (o, k, record) in enumerate(same, 1))
+    ids = list(range(1, len(bad) + 1))
+    rows = "\n".join(
+        f"{i}. {o[k]}  (problem: {'; '.join([record['problem'], *why])})"
+        for i, (o, k, record, why) in enumerate(bad, 1)
+    )
     prompt = f"""These texts of a short video in {name} state something wrong or unsure. Rewrite each one so it no
 longer makes that claim (ask it as a question, call it a guess, or say something else that is plainly seen). The new
-text must be different from the old one, about the same length and tone. Use an empty string if nothing can be said.
+text must be different from the old one, about the same length and tone, with no generic praise and no "proof". Use an
+empty string if nothing can be said.
 
 {material}
 
@@ -867,14 +879,58 @@ Texts:
     except BrainError:
         new = {}
     drop = []
-    for i, (o, k, record) in enumerate(same, 1):
+    for i, (o, k, record, _) in enumerate(bad, 1):
         text = new.get(i, "")
-        if has_words(text) and not _same_claim(text, o[k]) and not wrong_language([text], lang):
+        usable = has_words(text) and not _same_claim(text, o[k]) and not wrong_language([text], lang)
+        if usable and not _line_rules(text, o, k, lang, limit):
             record["fix"], o[k] = text, text
         else:
             record["fix"], record["unresolved"] = None, True
             drop.append((o, k))
     return drop
+
+
+def _fact_rounds(
+    slots, system: dict, material: str, holders: list[tuple[dict, str]], lang: str, calls: list[dict],
+    budget_: list[int], limit: Limit | None = None,
+) -> tuple[list[dict], list[tuple[dict, str]], bool]:  # fmt: skip
+    """Fact check, rewrite what it flags, check the new texts again; `budget_[0]` rewrite rounds are left (shared
+    between calls). Returns (what was flagged, what to drop, whether something was still flagged after the last
+    round; that is dropped too)."""
+    records: list[dict] = []
+    drop: list[tuple[dict, str]] = []
+    pending = list(holders)
+    while pending:
+        flags = _fact_flags(slots, system, material, [o[k] for o, k in pending], lang, calls)
+        if not flags:
+            break
+        if budget_[0] <= 0:
+            for n, problem, _ in flags:
+                o, k = pending[n]
+                records.append({"text": o[k], "problem": problem, "fix": None, "unresolved": True})
+                drop.append((o, k))
+            return records, drop, True
+        budget_[0] -= 1
+        changed, bad = [], []
+        for n, problem, fix in flags:
+            o, k = pending[n]
+            record = {"text": o[k], "problem": problem, "fix": fix or None}
+            records.append(record)
+            if not has_words(fix):
+                drop.append((o, k))
+                continue
+            why = _line_rules(fix, o, k, lang, limit)
+            if _same_claim(fix, o[k]) or why:  # a "fix" that changes nothing fixes nothing
+                bad.append((o, k, record, why))
+            else:
+                o[k] = fix
+                changed.append((o, k))
+        if bad:
+            gone = _rewrite_claims(slots, system, material, bad, lang, calls, limit)
+            drop += gone
+            changed += [(o, k) for o, k, _, _ in bad if not any(o is x and k == y for x, y in gone)]
+        pending = changed
+    return records, drop, False
 
 
 def early_lines(verdict: dict, times: Sequence[float]) -> dict[int, float]:
@@ -957,6 +1013,42 @@ def joke_problems(
     if verdict.get("title_frames_joke") is False:
         problems.append(f"the titles miss the real joke: frame it ({joke})")
     return problems
+
+
+JOKE_ROUNDS = 3  # rewrites of the lines the joke check flags before it counts as failed
+TITLE_KEYS = ("hook_title_1", "hook_title_2", "title", "description")
+
+
+def _flagged_lines(verdict: dict, n: int) -> set[int] | None:
+    """The numbers of the voice lines (from 1) the joke check wants changed; None when the trouble is the story as a
+    whole (a part missing or out of order, no take of our own), so any line may change."""
+    setup, twist, payoff = (int(verdict.get(k) or 0) for k in ("setup", "misdirection", "payoff"))
+    whole = not all(1 <= v <= n for v in (setup, twist, payoff)) or not setup <= twist < payoff
+    if whole or ("angle_line" in verdict and not 1 <= int(verdict.get("angle_line") or 0) <= n):
+        return None
+    out = {int(x) for x in verdict.get("against") or []}
+    out |= {int(x) for x in verdict.get("restates") or []} - {setup}
+    out |= {int(x["line"]) for x in verdict.get("too_early") or []}
+    if not verdict.get("payoff_tells_joke") or verdict.get("payoff_keeps_detail") is False:
+        out.add(payoff)
+    return {i for i in out if 1 <= i <= n}
+
+
+def _rewritten(old: dict, new: dict, verdict: dict) -> dict:
+    """`old` with what the joke check flagged taken from the rewrite `new`; a rewrite may not spoil the rest."""
+    out = dict(old)
+    if verdict.get("title_spoils") or verdict.get("title_frames_joke") is False:
+        out.update({k: new[k] for k in TITLE_KEYS})
+    lines = sorted((x for x in old["lines"] if has_words(x["text"])), key=lambda x: x["slot"])
+    free = _flagged_lines(verdict, len(lines))
+    if free is None:
+        out["lines"] = new["lines"]
+        return out
+    keep = [x for i, x in enumerate(lines, 1) if i not in free]
+    used, said = {x["slot"] for x in keep}, {plain(x["text"]) for x in keep}
+    fresh = [x for x in new["lines"] if x["slot"] not in used and plain(x["text"]) not in said]
+    out["lines"] = sorted([*keep, *fresh], key=lambda x: x["slot"])
+    return out
 
 
 JOKE_TOKENS = 1200  # 400 ran out in all eight review runs (HTTP 502, finish_reason=length); 1200 worked in the pilot
@@ -1080,10 +1172,17 @@ def recheck_script(job_dir: str | Path, slots: SlotManager, spoken: Sequence[int
     captions = (script.get("unplaced") or script).get("captions") or []
     shown = [*(script.get("hook_title") or []), script.get("title") or "", script.get("description") or "", *texts]
     shown += [c["text"] for c in captions if c.get("kind") != "narration"]
+    # Texts the script's fact check already passed are not judged again: nothing can be rewritten now, and a second
+    # opinion on the same words only turns a passed check into a failed one.
+    new = [x for x in shown if x and x not in set(script.get("cleared") or [])]
     try:
-        flagged, _ = _fact_check(slots, system, material, [({"text": x}, "text") for x in shown if x], lang, calls)
+        flagged = [{"text": new[n], "problem": p, "fix": f or None}
+                   for n, p, f in _fact_flags(slots, system, material, new, lang, calls)]  # fmt: skip
         found["fact_check"] = flagged
-        checks["fact"] = "failed" if flagged else passed("fact")
+        if flagged:
+            checks["fact"] = "failed"
+        elif checks.get("fact") != "failed":
+            checks["fact"] = passed("fact")
         warnings += [f"unsure claim in the final text: {x['text']} ({x['problem']})" for x in flagged[:3]]
     except (BrainError, SlotError) as e:
         checks["fact"] = "unverified"
@@ -1167,6 +1266,28 @@ def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], 
         for i, c in enumerate(cues, 1)
     ]
     return out, reply.calls
+
+
+SHORTEN_ABOVE = 8  # characters; a shorter line has nothing to cut
+
+
+def _shorter_versions(
+    slots, dialogue: list[dict], lang: str, situation: Situation, calls: list[dict], warnings: list[str]
+) -> None:
+    """Give each longer spoken line a shorter translation (`short`): the schedule uses it when the full one has no
+    room, instead of leaving the line out."""
+    long = [d for d in dialogue if text_size(d["text"]) > SHORTEN_ABOVE]
+    if not long:
+        return
+    rows = [(d.get("source_text") or d["text"], d["text"], max(6, round(text_size(d["text"]) * 0.6))) for d in long]
+    try:
+        got = shorten_lines(recording_chat(slots, "text_llm", "subshorten", calls), rows, lang, situation=situation)
+    except (TranslateError, BrainError, SlotError) as e:
+        warnings.append(f"no shorter dialogue versions: {e}")
+        return
+    for d, short in zip(long, got, strict=True):
+        if short:
+            d["short"] = plain(clean(short))
 
 
 def _speech_lines(job_dir: Path, t: Transcript, start: float, end: float) -> list[str]:
@@ -1337,62 +1458,131 @@ def write_script(
         reveals.update({id(x): early[i] for i, x in enumerate(voiced, 1) if i in early})
         return verdict
 
-    if sum(has_words(x["text"]) for x in d["lines"]) >= 2:
+    def voiced(d: dict) -> list[str]:
+        return [plain(x["text"]) for x in sorted(d["lines"], key=lambda x: x["slot"]) if has_words(x["text"])]
+
+    joke_rounds, joke_error = 0, ""
+
+    def settle_joke(d: dict) -> dict:
+        """Judge the voice lines and rewrite what the check flags, up to JOKE_ROUNDS times over the whole stage; the
+        version with the fewest problems is kept. Sets `checks["joke"]`."""
+        nonlocal joke_check, joke_rounds, joke_error, calls
+        if len(voiced(d)) < 2:
+            checks["joke"] = "not_needed"  # one line or none: there is no story to check
+            return d
         try:
-            joke_check = judge(d)
-            checks["joke"] = "failed" if joke_check["problems"] else "passed"
+            verdict = judge(d)
         except BrainError as e:
+            checks["joke"] = "unverified"
             warnings.append(f"joke check skipped: {e}")
-    else:
-        checks["joke"] = "not_needed"  # one line or none: there is no story to check
-    if joke_check and joke_check["problems"]:
-        fix = (
-            "The joke got lost in your lines (lines counted from 1, in slot order):\n- "
-            + "\n- ".join(joke_check["problems"])
-            + f"\nThe joke: {plan.get('joke') or plan['angle']}\nRewrite the lines (and the titles, if they are named "
-            "above) so that setup, misdirection and payoff come in this order and the payoff says the joke. Keep every "
-            "other rule. Send the whole JSON again."
-        )
-        convo = [writer, user_message(prompt), {"role": "assistant", "content": json.dumps(d, ensure_ascii=False)},
-                 user_message(fix)]  # fmt: skip
-        try:
-            fixed = ask(
-                slots, "text_llm", convo, schema, step="jokefix", check=check, max_tokens=write_tokens(clip) + 400,
-                temperature=0.4,
-            )  # fmt: skip
-            calls = calls + fixed.calls
-            d, joke_check["fixed"] = fixed.data, True
-        except BrainError as e:
-            warnings.append(f"the joke may be lost: {'; '.join(joke_check['problems'][:2])} ({e})")
-        else:  # the rewrite is judged again: only a rewrite that passes counts as fixed
+            return d
+        if joke_check is None:
+            joke_check = verdict
+        best = (d, verdict, dict(reveals), list(judged))
+        while verdict["problems"] and joke_rounds < JOKE_ROUNDS:
+            flagged = _flagged_lines(verdict, len(voiced(d)))
+            only = f" Change only line(s) {', '.join(map(str, sorted(flagged)))}." if flagged else ""
+            fix = (
+                "The joke got lost in your lines (lines counted from 1, in slot order):\n- "
+                + "\n- ".join(verdict["problems"])
+                + f"\nThe joke: {plan.get('joke') or plan['angle']}\nRewrite the lines (and the titles, if they are "
+                "named above) so that setup, misdirection and payoff come in this order and the payoff says the joke."
+                f"{only} Keep every other rule. Send the whole JSON again."
+            )
+            answer = {"role": "assistant", "content": json.dumps(d, ensure_ascii=False)}
+            convo = [writer, user_message(prompt), answer, user_message(fix)]
+            joke_rounds += 1
             try:
-                again = judge(d)
-                joke_check["after_fix"] = again
-                checks["joke"] = "failed" if again["problems"] else "fixed"
-                if again["problems"]:
-                    warnings.append(f"the joke may be lost: {'; '.join(again['problems'][:2])}")
+                fixed = ask(
+                    slots, "text_llm", convo, schema, step="jokefix", check=check,
+                    max_tokens=write_tokens(clip) + 400, temperature=0.3 + 0.1 * joke_rounds,
+                )  # fmt: skip
+            except BrainError as e:
+                joke_error = f" ({e})"
+                break
+            calls = calls + fixed.calls
+            d = _rewritten(d, fixed.data, verdict)
+            joke_check["fixed"], joke_check["rounds"] = True, joke_rounds
+            try:  # the rewrite is judged again: only a rewrite that passes counts as fixed
+                verdict = judge(d)
             except BrainError as e:
                 checks["joke"] = "unverified"
                 warnings.append(f"joke check of the rewrite skipped: {e}")
-    if empty := sorted({slot for _, slot in voice_gaps(d, places, clear, clip, lang, per_sec) if slot}):
-        try:
-            d["lines"] = [*d["lines"], *_fill_gaps(slots, writer, material, plan, d, places, empty, lang, per_sec,
-                                                   calls)]  # fmt: skip
-        except BrainError as e:
-            warnings.append(f"silent stretches left unfilled: {e}")
+                return d
+            if len(verdict["problems"]) <= len(best[1]["problems"]):
+                best = (d, verdict, dict(reveals), list(judged))
+        d, verdict, early, read = best
+        reveals.clear()
+        reveals.update(early)
+        judged[:] = read
+        if joke_check.get("fixed"):
+            joke_check["after_fix"] = {k: v for k, v in verdict.items() if k not in ("after_fix", "fixed", "rounds")}
+        fixed_it = "fixed" if joke_check.get("fixed") else "passed"
+        checks["joke"] = "failed" if verdict["problems"] else fixed_it
+        return d
+
+    def fill(d: dict) -> None:
+        if empty := sorted({slot for _, slot in voice_gaps(d, places, clear, clip, lang, per_sec) if slot}):
+            try:
+                d["lines"] = [*d["lines"], *_fill_gaps(slots, writer, material, plan, d, places, empty, lang, per_sec,
+                                                       calls)]  # fmt: skip
+            except BrainError as e:
+                warnings.append(f"silent stretches left unfilled: {e}")
+
+    def too_long(o: dict, k: str, new: str) -> str | None:
+        """The length rules of the writer, for a text the fact check rewrote."""
+        if k in ("hook_title_1", "hook_title_2"):
+            if len(new) > (limit := max(info.title_line, len(o[k]))):
+                return f"longer than {limit} characters"
+        elif "slot" in o:
+            s, e = places[o["slot"] - 1]
+            if units(new, lang) > (limit := max(slot_limit(o["slot"], e - s, lang, per_sec), units(o[k], lang))):
+                return f"longer than {limit} {info.unit}"
+        elif "start" in o and len(new) > (limit := max(info.caption, len(o[k]))):
+            return f"longer than {limit} characters"
+        return None
+
     fact_check: list[dict] = []
-    try:
-        checked = [(d, k) for k in ("hook_title_1", "hook_title_2", "title", "description")]
+    fact_budget, fact_left, cleared = [FACT_ROUNDS], False, set()
+
+    def settle_facts(d: dict) -> None:
+        """Fact check what has not passed yet, rewriting what is flagged. Sets `checks["fact"]`."""
+        nonlocal fact_left
+        checked = [(d, k) for k in TITLE_KEYS]
         checked += [(x, "text") for x in d["lines"] + d["captions"] if has_words(x["text"])]
-        fact_check, drop = _fact_check(slots, system, material, checked, lang, calls)
-        checks["fact"] = "fixed" if fact_check else "passed"
+        checked = [(o, k) for o, k in checked if plain(clean(o[k])) not in cleared]  # as shown
+        try:
+            records, drop, left = _fact_rounds(slots, system, material, checked, lang, calls, fact_budget, too_long)
+        except BrainError as e:
+            checks["fact"] = "unverified"
+            warnings.append(f"fact check skipped: {e}")
+            return
+        fact_check.extend(records)
+        fact_left = fact_left or left
+        cleared.update(plain(clean(o[k])) for o, k in checked if not any(o is x and k == y for x, y in drop))
         d["lines"] = [x for x in d["lines"] if not any(x is o for o, _ in drop)]
         d["captions"] = [x for x in d["captions"] if not any(x is o for o, _ in drop)]
         if kept := [o[k] for o, k in drop if o is d]:  # a title without a fix stays: it can't be left empty
-            checks["fact"] = "failed"
+            fact_left = True
             warnings.append(f"unsure claims kept in the titles: {'; '.join(kept)}")
-    except BrainError as e:
-        warnings.append(f"fact check skipped: {e}")
+        checks["fact"] = "failed" if fact_left else "fixed" if fact_check else "passed"
+
+    fill(d)
+    before = voiced(d)
+    d = settle_joke(d)
+    if voiced(d) != before:  # a rewrite may leave a new silence
+        fill(d)
+    settle_facts(d)
+    # The fact check (or the gap filling) changed lines the joke check never read: judge those too.
+    if checks["joke"] not in ("unverified", "not_needed") and voiced(d) != judged:
+        before = voiced(d)
+        d = settle_joke(d)
+        if voiced(d) != before:
+            fill(d)
+            settle_facts(d)
+    if checks["joke"] == "failed":
+        last = joke_check.get("after_fix") or joke_check
+        warnings.append(f"the joke may be lost: {'; '.join(last['problems'][:2])}{joke_error}")
     holders = [(d, k) for k in ("hook_title_1", "hook_title_2", "title", "description")]
     holders += [(x, "text") for x in d["lines"] + d["captions"]]
     own = len(holders)  # our own texts are also made simpler; the dialogue keeps the words of its localization
@@ -1402,6 +1592,8 @@ def write_script(
         _nativize(slots, system, holders, lang, calls, simple=own)
     except BrainError as e:
         warnings.append(f"some text is not natural {info.name}: {e}")
+    _shorter_versions(slots, dialogue, lang, situation_from(scene, load_meta(job_dir), [c["text"] for c in comments],
+                      plan.get("joke") or ""), calls, warnings)  # fmt: skip
 
     lines, not_before = [], []
     for x in sorted(d["lines"], key=lambda x: x["slot"]):
@@ -1457,6 +1649,7 @@ def write_script(
         "checks": checks,
         "story": {k: clean(plan[k]) for k in ("setup", "twist", "punchline")},
         "judged": judged,
+        "cleared": sorted(cleared),
         "clip_sec": round(clip, 3),
         "hook_title": hook_title,
         "keywords": [k for k in dict.fromkeys(plain(clean(k)) for k in d["keywords"]) if k and k in shown],

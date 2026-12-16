@@ -15,6 +15,8 @@ from lss.subs.translate import (
     left_over,
     load_glossary,
     localize,
+    lost_variants,
+    shorten_lines,
 )
 
 JA = RULES["ja"]
@@ -254,3 +256,33 @@ def test_localize_is_the_shared_entry_point():
     chat = FakeChat()
     assert localize(chat, units(2), "en", situation=situation_from(SCENE)) == ["T0", "T1"]
     assert chat.calls[0][0]["situation"].startswith("A woman") and "English" in chat.calls[0][3]
+
+
+def test_a_changed_last_repeat_gets_its_own_translation():
+    """Review of build f4f2fb5: "Forking..." five times and "Forking him!" all became 「フォークで…」."""
+    lines = [Unit(0, 1, "Forking...", "en"), Unit(1, 2, "Forking...", "en"), Unit(2, 3, "Forking him!", "en")]
+    first = ["フォークで…", "フォークで…", "フォークで…"]
+    chat = CheckChat(first, [[], [{"id": 2, "problem": "same", "fix": "刺しちゃえ！"}]])
+    assert LocalLlmTranslator(chat).translate(lines, "ja", JA) == ["フォークで…", "フォークで…", "刺しちゃえ！"]
+    body, system, _ = chat.checks[0]
+    assert "build-up" in system and "same translation as line 0" in body["lines"][2]["check"][0]
+    assert [x["id"] for x in chat.checks[1][0]["lines"]] == [2]  # asked again, only the line that lost its change
+
+
+def test_only_related_lines_count_as_a_lost_change():
+    assert lost_variants(["Yeah!", "Yes!"], ["やった！", "やった！"]) == {}
+    assert lost_variants(["Forking...", "forking"], ["フォークで…", "フォークで…"]) == {}
+    assert lost_variants(["Forking...", "Forking him!"], ["フォークで…", "フォークで！"]) == {1: 0}
+
+
+def test_shorter_versions_of_subtitles():
+    asked = {}
+
+    def chat(messages, **kw):
+        asked.update(json.loads(messages[1]["content"]), system=messages[0]["content"])
+        data = {"lines": [{"id": 0, "text": "あの車最高！"}, {"id": 1, "text": "もっともっと長いせりふになった"}]}
+        return SimpleNamespace(json=lambda: data)
+
+    rows = [("look at that car", "やばい、あの車見て！最高じゃん！", 9), ("hi", "どうもこんにちは", 6)]
+    assert shorten_lines(chat, rows, "ja") == ["あの車最高！", None]  # a longer "short" version is not taken
+    assert asked["lines"][0]["max_chars"] == 9 and "shorten" in asked["system"]

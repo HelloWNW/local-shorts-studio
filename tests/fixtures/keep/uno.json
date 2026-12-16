@@ -1,0 +1,184 @@
+{
+ "duration_sec": 13.867,
+ "narration": [
+  {
+   "start": 0.0,
+   "end": 0.799,
+   "text": "人間、勝てるか",
+   "kind": "narration",
+   "speaker": null,
+   "line": 0
+  },
+  {
+   "start": 2.65,
+   "end": 3.246,
+   "text": "でも、手札が",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 3.246,
+   "end": 3.961,
+   "text": "全部黒いのは",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 3.961,
+   "end": 4.795,
+   "text": "もしかして作戦？",
+   "kind": "narration",
+   "speaker": null,
+   "line": 1
+  },
+  {
+   "start": 6.395,
+   "end": 7.486,
+   "text": "色が見えにくいことを",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 7.486,
+   "end": 7.922,
+   "text": "利用して",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 7.922,
+   "end": 8.468,
+   "text": "完全に場を",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 8.468,
+   "end": 9.122,
+   "text": "支配してるね",
+   "kind": "narration",
+   "speaker": null,
+   "line": 2
+  },
+  {
+   "start": 12.32,
+   "end": 13.024,
+   "text": "黒カードしか",
+   "kind": "narration",
+   "speaker": null,
+   "line": 3
+  },
+  {
+   "start": 13.024,
+   "end": 13.493,
+   "text": "見えぬか",
+   "kind": "narration",
+   "speaker": null,
+   "line": 3
+  }
+ ],
+ "captions": [
+  {
+   "start": 5.5,
+   "end": 6.5,
+   "text": "計算通りだニャ",
+   "kind": "inner_voice",
+   "speaker": "猫"
+  },
+  {
+   "start": 10.5,
+   "end": 11.5,
+   "text": "最強の戦術",
+   "kind": "emphasis",
+   "speaker": null
+  },
+  {
+   "start": 13.0,
+   "end": 14.0,
+   "text": "カードがふえることがきまったよ",
+   "kind": "reaction",
+   "speaker": null
+  }
+ ],
+ "dialogue": [
+  {
+   "start": 0.0,
+   "end": 2.44,
+   "text": "よし、4をだすよ！",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "All right, I'll put down a four."
+  },
+  {
+   "start": 2.96,
+   "end": 3.76,
+   "text": "ハッピー、きみのばんだよ",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "Happy, it's your turn."
+  },
+  {
+   "start": 3.76,
+   "end": 4.56,
+   "text": "カードをだしてね",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "You gotta put down a card."
+  },
+  {
+   "start": 4.96,
+   "end": 6.62,
+   "text": "ハッピー、カードをえらんでね",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "Happy, you gotta pick a card."
+  },
+  {
+   "start": 7.86,
+   "end": 8.68,
+   "text": "これかな？",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "Oh, that one?"
+  },
+  {
+   "start": 9.4,
+   "end": 10.2,
+   "text": "よし",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "Okay."
+  },
+  {
+   "start": 10.34,
+   "end": 12.12,
+   "text": "これはきいろだから、だせないよ",
+   "speaker": "人間",
+   "key": true,
+   "source_text": "You can't put this because it's a yellow."
+  },
+  {
+   "start": 13.2,
+   "end": 14.0,
+   "text": "ハッピー！",
+   "speaker": "人間",
+   "key": false,
+   "source_text": "Happy!"
+  }
+ ],
+ "overlays": [
+  {
+   "start": 0.799,
+   "end": 2.79,
+   "limit": 5.0,
+   "text": "ねこは、いろがみえないんだよね",
+   "source_text": "POV:youforget cats are colourblind",
+   "source": "overlay"
+  }
+ ]
+}
