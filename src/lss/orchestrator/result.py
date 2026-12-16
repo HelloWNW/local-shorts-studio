@@ -74,6 +74,7 @@ def build_result(job_dir: Path, job: dict) -> dict:
         "subtitles_lang": cues.get("lang") or req["target_lang"],
         "narration_script": "\n".join(x["text"] for x in spoken.get("lines") or []),
         "voiceover": script.get("voiceover"),
+        "voiceover_at": script.get("voiceover_at"),
         "hook_title": script.get("hook_title") or [],
         "commentary": [
             {k: c.get(k) for k in ("start", "end", "text", "kind", "speaker")}

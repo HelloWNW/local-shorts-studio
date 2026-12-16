@@ -166,11 +166,13 @@ def test_from_env_modes():
 # ---------- tools ----------
 def test_submit_job_sends_the_request(client, signer, fake):
     args = {"url": "https://video.example/1", "rights_confirmed": True, "target_lang": "en", "sfx": {"max": 2}}
+    args["voiceover"] = "once"
     out = call_tool(client, signer, "submit_job", args)
     assert out["structuredContent"] == {"job_id": JOB_ID, "status": "queued"}
     method, path, body = fake.calls[-1]
     assert (method, path) == ("POST", "/jobs")
     assert body["rights_confirmed"] is True and body["target_lang"] == "en" and body["sfx"] == {"max": 2}
+    assert body["voiceover"] == "once"
     assert "captions" not in body and "focus" not in body
 
 

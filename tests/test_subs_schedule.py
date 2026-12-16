@@ -33,7 +33,8 @@ def replay(fx, burned=None):
 
 def overlaps(pieces, at_least=0.05):
     found = []
-    ordered = sorted(pieces, key=lambda c: c["start"])
+    # In-place OCR replacements stay inside the source rectangle on their own track.
+    ordered = sorted((c for c in pieces if not c.get("boxes")), key=lambda c: c["start"])
     for i, a in enumerate(ordered):
         for b in ordered[i + 1 :]:
             if min(a["end"], b["end"]) - max(a["start"], b["start"]) >= at_least:

@@ -120,6 +120,7 @@ function baseOf(snap) {
   const fxDefault = options.effects?.default ?? FX_DEFAULT;
   e.effects = { ...clone(fxDefault), ...fx, punch_in: { ...fxDefault.punch_in, ...defined(fx.punch_in) } };
   e.voice ??= {};
+  e.voiceover ??= "full";
   e.prompts = { focus: "", persona: "", highlight: "", script: "", metadata: "", ...(e.prompts ?? {}) };
   for (const k of Object.keys(e.prompts)) e.prompts[k] ??= "";
   return {
@@ -220,6 +221,7 @@ async function newClass() {
 
 // ---------- drawing the form ----------
 const BIND = {
+  "#f-voiceover": "edit.voiceover",
   "#f-id": "id", "#f-name": "name", "#f-desc": "fit.description",
   "#f-font": "edit.subtitles.font", "#f-primary": "edit.subtitles.primary", "#f-outline": "edit.subtitles.outline",
   "#f-accent": "edit.subtitles.accent", "#f-background": "edit.frame.background", "#f-layout": "edit.frame.layout",
@@ -560,7 +562,7 @@ function update() {
   fitVideo();
   const patch = changes();
   for (const el of document.querySelectorAll("details")) el.classList.remove("dirty");
-  const sections = { fit: 0, name: 0, status: 0, subtitles: 1, frame: 1, effects: 2, sound: 3, music: 4, voice: 5, prompts: 6 };
+  const sections = { fit: 0, name: 0, status: 0, subtitles: 1, frame: 1, effects: 2, sound: 3, music: 4, voice: 5, voiceover: 5, prompts: 6 };
   const all = document.querySelectorAll(".fields > details");
   for (const p of leaves(patch ?? {})) {
     const key = p.startsWith("edit.") ? p.split(".")[1] : p.split(".")[0];

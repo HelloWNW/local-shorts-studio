@@ -419,7 +419,7 @@ def test_render_prefers_the_script_dialogue(tmp_path, monkeypatch):
 
 
 @needs_ffmpeg
-def test_render_hides_repeated_and_wordless_subtitles(tmp_path, monkeypatch):
+def test_render_keeps_speech_and_hides_wordless_subtitles(tmp_path, monkeypatch):
     monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
     monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
     seen = {}
@@ -438,8 +438,9 @@ def test_render_hides_repeated_and_wordless_subtitles(tmp_path, monkeypatch):
               "box": [0.2, 0.68, 0.8, 0.72], "frames": []}  # fmt: skip
     cues = {"lang": "en", "source_lang": "en", "cues": [], "burned_in": [burned]}
     (d / "subs/cues.json").write_text(json.dumps(cues))
-    assert run_render(d)["repeated_subtitles"] == ["Look at that cat"]
-    assert seen["cues"] == ["It sleeps all day"]
+    result = run_render(d)
+    assert result["matched_blocks"][0]["source_text"] == "look at that cat"
+    assert seen["cues"] == ["Look at that cat", "It sleeps all day"]
 
 
 def test_render_without_a_gpu_is_retryable(tmp_path, monkeypatch):

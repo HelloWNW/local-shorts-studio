@@ -67,6 +67,7 @@ When a job is held and its `expected_class` does not exist yet, the text model w
 | `created_by`, `proposed_from` | `builtin`, `mcp` or `auto` (proposed by the model); the held jobs a proposal was written for. Set by the service |
 | `version` | goes up with every change; set by the service |
 | `fit` | what the vision model reads. `description` up to 500 characters, `include` and `exclude` up to 10 items of 120 |
+| `edit.voiceover` | `full` (default) or `once`: [one spoken comment](#one-spoken-comment). A job request or a rerun can set it too (`voiceover`), which wins over the class |
 | `edit.voice.<ja\|en>` | a voice as in `tts.voices` of `config.yaml`: `voice_caption`, `style_caption`, `tag`, `reference` (`cute`, `bubbly`), `seed`, `speed`. The script length follows `speed` |
 | `edit.subtitles` | `font` (`Noto Sans CJK JP` or `Noto Serif CJK JP`; English uses the matching Latin font), `primary` (dialogue, narration, second title line), `outline` (outline, or the box behind a text), `accent` (first title line, reactions, key words), `size_scale` 0.6 to 1.4 (not the title) |
 | `edit.sound` | `sfx`: sound-effect categories and clips, `{"<category>": ["<clip>", ...] \| "all"}` ([sounds.md](sounds.md)); a category left out is not used, `"all"` also takes clips added later. `sfx_max` 0 to 5, `sfx_volume` 0 to 2, `duck_db` -40 to 0 (the original sound under our voice) |
@@ -159,7 +160,7 @@ classes the pipeline proposed. It uses the routes below through the monitor.
 | `POST /classes` `{"id", "name", "fit", "status"?, "edit"?}` | 201 with the class and `rechecking` (held jobs that run again); 409 if the id exists |
 | `PATCH /classes/<id>` with any of `name`, `status`, `fit`, `edit` | JSON merge patch: parts you leave out stay, `null` removes a value. A selection (`sound.sfx`, `music.bgm`) is merged per category: send `{"funny": null}` to drop one |
 | `GET /held` | `{"held": [{"job_id", "url", "title", "uploader", "target_lang", "reason", "expected_class", "confidence", "candidates", "created_at", "held_since"}]}` |
-| `POST /jobs/<id>/rerun` `{"class_id"?}` | 202; runs a finished job again from `classify` on. `class_id` forces a class, `null` lets the model decide again. 409 while it runs, after a cancel and after an approval |
+| `POST /jobs/<id>/rerun` `{"class_id"?, "voiceover"?}` | 202; runs a finished job again from `classify` on. `class_id` forces a class, `null` lets the model decide again. 409 while it runs, after a cancel and after an approval |
 
 ## Adding a class
 
@@ -183,17 +184,28 @@ Proposed classes get such a premise from the model. Don't put a premise into the
 
 [`examples/classes/observation.json`](examples/classes/observation.json) (deadpan documentary: serif, full screen, no headline) and [`examples/classes/commentary.json`](examples/classes/commentary.json) (play-by-play commentator who predicts and then revises: two-line headline, accent `#FF2E63`). Both are drafts. To install one, copy it to `$LSS_CLASSES_DIR/<id>.json` or send its content with `POST /classes`.
 
+## Where each text goes
+
+- **Our commentary** (narration captions, headline) is in the top zone; **what speakers say** is in the bottom zone. A job's `captions.position` does not swap them.
+- **Burned-in text that is not speech** (signs, labels, on-screen jokes) is translated on top of the original: an opaque box at the OCR box, the text fitted into it, following the box. No blur.
+- **Burned-in subtitles of the speech** (same words at the same time in the source language, small OCR errors allowed) get no overlay and no second translation: only the speaker subtitle. `render.json` `matched_blocks` lists them.
+- A speaker subtitle whose bottom zone is full of source text moves further down, into the margin the Shorts buttons cover, rather than to the top.
+
+## One spoken comment
+
+With `voiceover: once` the script writes exactly one commentary line, shown at the top: a hook at the start or a payoff at the end (`script.json` and `render.json` `voiceover_at`: `start` or `end`). There are no other narration lines and no extra captions. A payoff ends with the video, or holds the last frame up to 3 s. The joke and fact checks apply to that line, up to 3 rounds each; a line that still fails stays and the check is `failed`. `narration.voiceover: "none"` still turns the voice off.
+
 ## Captions in step with the picture
 
-- **One schedule after TTS** (`lss.subs.schedule`). The render places all text together, with the recorded voice times, one layer at a time: our narration, then speech and the translations of the text in the picture, then the script's own captions. A translation stays up as long as it takes to read (at least 1.5 s), never longer than its original. Speech or a translation that carries the video and finds no free time takes the time of a narration caption (never the opening line); our voice is still heard. `render.json` `schedule` lists what was left out or hidden, and `warnings` names it.
+- **One schedule after TTS** (`lss.subs.schedule`). The render places all text together, with the recorded voice times, one layer at a time: our narration, then speech, then the script's own captions; a translation drawn over its original stays on that box. A translation drawn over its original stays as long as the original does. Speech or a translation that carries the video and finds no free time takes the time of a narration caption (never the opening line); our voice is still heard. `render.json` `schedule` lists what was left out or hidden, and `warnings` names it.
 - **Readability.** At most 16 characters per line in Japanese, about 8 characters per second (12 at most), at least 0.8 s on screen, nothing after the end of the video, no empty translation.
 - **Text that grows** (a list written line by line): the ocr stage records a state per line (`ocr.json` `states`), each translated on its own and shown from the moment it is fully visible.
 - **False reads.** OCR text with fewer than 2 letters, shorter than 0.6 s, or "translated" into the same letters or into none of the output language is left alone in the picture.
-- **Never in the middle of the picture.** Our captions, dialogue and translations are placed only above 22 % or below 68 % of the video area's height (and above the Shorts buttons), then clear of the subject and of burned-in text. A translation goes to the edge nearest its original, not next to it; a text too tall for an edge gets smaller. `render.json` `centred_text` is the layout check: it lists any of our texts that reach into the middle, and each is a warning.
+- **Never in the middle of the picture.** Our captions, dialogue and free translations are placed only above 22 % or below 68 % of the video area's height (and above the Shorts buttons), then clear of the subject and of burned-in text. A translation drawn over its original stays where the original is; a text too tall for an edge gets smaller. `render.json` `centred_text` is the layout check: it lists any of our texts that reach into the middle, and each is a warning.
 - **Nothing before its reveal.** The joke check reports lines that name something before the video shows it, and when it is shown; the line is rewritten, and if it is still early it starts later.
 - **Checks.** `script.json` and `render.json` carry `checks` (`joke`, `fact`): `passed`, `fixed`, `failed`, `unverified` (the check could not run) or `not_needed`. `failed` and `unverified` are warnings, never a pass. What a check flags is rewritten and checked again, up to 3 rounds each, before it ends as `failed`; the joke rewrite changes only the flagged lines. A fact fix must keep the writer's own rules (no generic praise, nothing sold as proof, length limits); one that repeats the flagged text or breaks them is rewritten once more or the line is dropped. The fact check also flags a name for a thing that the comments or the on-screen text call something else. After TTS fitting, lines that changed are judged again (the fact check only reads texts it has not passed yet) (nothing is rewritten then; the result goes into `checks`).
 - **What is said stays.** A spoken line is never left out for reading time: it is merged with the next or previous line of the same speaker, stays up until the next speech, or is replaced by a shorter translation the script stage asks for (`short`); if that is not enough, our narration caption gives way (the voice is still heard). `render.json` `schedule` lists `merged`, `shortened` and `narration_hidden`. A repeated line is left out only when its source text repeats too, and a changed last repeat (a pun or payoff) gets its own translation.
 
 ## Global rule: our voice opens every video
 
-Whatever the class, the narration starts at 0 s with the hook (the first line has `kind: intro`). When the video starts with a pause, the intro fills it; when somebody talks right away, the intro lasts about 2.5 s and the original sound is ducked under it. The script prompt asks for it, and the code enforces it: an intro written for a later slot moves to 0 s, and a script without one is spoken from the hook title. Only `narration.voiceover: "none"` in a job request turns the voice off.
+Whatever the class, the narration starts at 0 s with the hook (the first line has `kind: intro`). When the video starts with a pause, the intro fills it; when somebody talks right away, the intro lasts about 2.5 s and the original sound is ducked under it. The script prompt asks for it, and the code enforces it: an intro written for a later slot moves to 0 s, and a script without one is spoken from the hook title. Only `narration.voiceover: "none"` in a job request turns the voice off. The exception is `voiceover: once`, which may speak at the end only.

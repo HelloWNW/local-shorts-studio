@@ -367,6 +367,7 @@ class PipelineStages:
             voiceover=None if level == "auto" else level,  # None: whatever config.yaml says
             focus=r.focus or "",
             max_sfx=r.sfx.max if r.sfx.enabled else 0,  # None: what the class says
+            voiceover_mode=r.voiceover,  # None: what the class says
         )
         if not r.captions.enabled and out.get("dialogue"):
             # The script holds a second, speaker-labelled version of the subtitles, which render would show.
@@ -426,7 +427,13 @@ class PipelineStages:
             self._free_tts()
             return self.libs.use("shorten")(self.slots, text, max_sec, lang, measured_sec=measured, **persona)
 
-        fitted, warnings = fit_lines(ctx.dir, record, shorten=shorten, synthesize=synthesize)
+        fitted, warnings = fit_lines(
+            ctx.dir,
+            record,
+            shorten=shorten,
+            synthesize=synthesize,
+            script=read_json(ctx.dir / "narration" / "script.json"),
+        )
         write_json(path, fitted)
         script_path = ctx.dir / "narration" / "script.json"
         retimed = retime_captions(read_json(script_path), fitted, self.libs.use("captions"), self.libs.use("layers"))

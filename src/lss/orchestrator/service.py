@@ -6,7 +6,7 @@
     GET  /jobs/<id>/timings {"job_id", "status", "timings": finished stages, "live": stages that wait or run now}
     GET  /jobs/<id>/result  result.json; 409 while the job is not finished
     POST /jobs/<id>/cancel  {"job_id", "status"}
-    POST /jobs/<id>/rerun   {"class_id"?}   run a finished job again from the choice of the class on
+    POST /jobs/<id>/rerun   {"class_id"?, "voiceover"?}   run a finished job again from the choice of the class on
     GET  /held              jobs that wait because no class fits their video
     GET  /classes           all classes; POST adds one (docs/classes.md)
     GET  /classes/<id>      one class with `samples` (job ids); PATCH changes it (JSON merge patch)
@@ -233,13 +233,16 @@ class Orchestrator:
         return queued
 
     def rerun(self, job_id: str, body: object) -> tuple[int, dict]:
-        if not isinstance(body, dict) or set(body) - {"class_id"}:
-            return 400, error("bad_request", BAD_INPUT, "the body may only have class_id")
+        if not isinstance(body, dict) or set(body) - {"class_id", "voiceover"}:
+            return 400, error("bad_request", BAD_INPUT, "the body may only have class_id and voiceover")
+        voiceover = body.get("voiceover", UNCHANGED)
+        if voiceover not in (UNCHANGED, "full", "once"):
+            return 400, error("bad_request", BAD_INPUT, "voiceover must be full or once")
         class_id = body.get("class_id", UNCHANGED)
         if class_id not in (None, UNCHANGED) and (problem := self._unusable(class_id)):
             return 400, error("unknown_class", BAD_INPUT, problem)
         try:
-            job = rerun(self.store, self.runner.jobs_dir, job_id, class_id)
+            job = rerun(self.store, self.runner.jobs_dir, job_id, class_id, voiceover=voiceover)
         except KeyError:
             return 404, error("job_not_found", BAD_INPUT, f"no job {job_id}")
         except NotPossible as e:

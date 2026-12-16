@@ -151,7 +151,11 @@ class Prompts(_Strict):
     metadata: Prompt | None = None
 
 
+Voiceover = Literal["full", "once"]
+
+
 class Edit(_Strict):
+    voiceover: Voiceover | None = None
     voice: Voices = Voices()
     subtitles: SubtitleLook = SubtitleLook()
     sound: Sound = Sound()
@@ -165,8 +169,9 @@ class Edit(_Strict):
         merged = {
             part: getattr(base, part).model_dump(exclude_none=True) | getattr(self, part).model_dump(exclude_none=True)
             for part in Edit.model_fields
+            if part != "voiceover"
         }
-        return Edit.model_validate(merged)
+        return Edit(voiceover=self.voiceover or base.voiceover, **merged)
 
 
 class VideoClass(_Strict):

@@ -26,7 +26,9 @@ def decision(job_dir: Path) -> dict:
     return read_json(job_dir / RECORD)
 
 
-def rerun(store: JobStore, jobs_dir: Path, job_id: str, class_id: object = UNCHANGED) -> dict:
+def rerun(
+    store: JobStore, jobs_dir: Path, job_id: str, class_id: object = UNCHANGED, *, voiceover: object = UNCHANGED
+) -> dict:
     """Queue a finished job again, starting with the class. `class_id` forces a class; None lets the model decide."""
     with store._lock:  # nobody may approve or cancel it in between
         job = store.require(job_id)
@@ -50,6 +52,8 @@ def rerun(store: JobStore, jobs_dir: Path, job_id: str, class_id: object = UNCHA
             shutil.rmtree(job_dir / name, ignore_errors=True)
         (job_dir / "result.json").unlink(missing_ok=True)
         request = job["request"] if class_id is UNCHANGED else {**job["request"], "class_id": class_id}
+        if voiceover is not UNCHANGED:
+            request = {**request, "voiceover": voiceover}
         return store.update(
             job_id,
             status=st.QUEUED,

@@ -1122,3 +1122,58 @@ def test_long_dialogue_gets_a_shorter_version_for_the_schedule(tmp_path):
     assert r["unplaced"]["dialogue"][0]["short"] == "相席いい？"
     assert r["unplaced"]["dialogue"][0]["text"] == "どうも、相席いいですか"
     assert '"max_chars": 7' in fake.prompts()[-1]
+
+
+@pytest.mark.parametrize(("slot", "at", "kind"), [(1, "start", "intro"), (2, "end", "outro")])
+def test_once_writer_chooses_one_edge_and_checks_its_line(tmp_path, slot, at, kind):
+    job = _speechless_job(tmp_path, classify__class_snapshot={"effective": {"voiceover": "once"}})
+    line = "これ、飼い主の試験？"
+    reply = _written([_line(slot, line, kind)], captions=[])
+    with fake_slots([PLAN, reply, joke(1), NOFACT]) as (slots, fake):
+        result = write_script(job, slots, "ja")
+        prompt = fake.prompts()[1]
+    assert "exactly one" in prompt.lower() and "every 4 s" not in prompt
+    assert result["voiceover_at"] == at and result["voiceover"] == "once"
+    assert result["checks"] == {"joke": "passed", "fact": "passed"}
+    assert result["judged"] == [line] and not result["warnings"]
+    (only,) = result["lines"]
+    assert only["kind"] == kind and only["text"] == line
+    assert only["start"] == 0 if slot == 1 else only["end"] == 12 and only["start"] >= 9
+    assert {c["kind"] for c in result["captions"]} == {"narration"}
+    assert result["unplaced"]["captions"] == []
+
+
+def test_once_rewrites_even_a_setup_that_just_describes_the_picture(tmp_path):
+    job = _speechless_job(tmp_path)
+    bad = _written([_line(1, "猫がいる", "intro")], captions=[])
+    good = _written([_line(2, "飼い主が落第！", "outro")], captions=[])
+    with fake_slots([PLAN, bad, joke(1, restates=[1]), good, joke(1), NOFACT]) as (slots, _):
+        result = write_script(job, slots, "ja", voiceover="once")
+    assert result["voiceover_at"] == "end" and result["checks"]["joke"] == "fixed"
+    assert result["lines"][0]["text"] == "飼い主が落第！"
+
+
+def test_once_keeps_the_only_line_when_no_fact_fix_works(tmp_path):
+    job = _speechless_job(tmp_path)
+    line = "この家、猫の方が賢い"
+    reply = _written([_line(2, line, "outro")], captions=[])
+    flag = {"flagged": [{"id": 5, "problem": "not shown", "fix": ""}]}  # four titles come first
+    again = {"lines": [{"id": 1, "text": line}]}  # the second try repeats it
+    with fake_slots([PLAN, reply, joke(1), flag, again]) as (slots, fake):
+        result = write_script(job, slots, "ja", voiceover="once")
+        prompts = fake.prompts()
+    assert "[voice, end, max 16 chars] " + line in prompts[3] and "entire commentary" in prompts[3]
+    assert "previous fix failed" in prompts[4].lower()
+    assert [x["text"] for x in result["lines"]] == [line] and result["checks"]["fact"] == "failed"
+    assert any("only commentary line" in w for w in result["warnings"])
+
+
+def test_once_title_rewrite_leaves_the_line(tmp_path):
+    job = _speechless_job(tmp_path)
+    first = _written([_line(2, "飼い主が落第！", "outro")], captions=[])
+    second = {**_written([_line(1, "別の一言", "intro")], captions=[]), "title": "賢いのはどっち？"}
+    with fake_slots([PLAN, first, joke(1, title_spoils=True), second, joke(1), NOFACT]) as (slots, fake):
+        result = write_script(job, slots, "ja", voiceover="once")
+        assert "Revise the previous JSON" in fake.prompts()[3]
+    assert [x["text"] for x in result["lines"]] == ["飼い主が落第！"] and result["voiceover_at"] == "end"
+    assert result["title"] == "賢いのはどっち？" and result["checks"]["joke"] == "fixed"

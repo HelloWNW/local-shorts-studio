@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from lss.classes.model import ID_PATTERN
+from lss.classes.model import ID_PATTERN, Voiceover
 
 TARGET_LANGS = ("ja", "en")  # prototype; every language-specific rule is keyed by target_lang
 TargetLang = Literal["ja", "en"]
@@ -61,6 +61,9 @@ class JobRequest(_Strict):
         default=None, pattern=ID_PATTERN, description="use this class; null: find the one that fits"
     )
     captions: Captions = Captions()
+    voiceover: Voiceover | None = Field(
+        default=None, description="override the class: regular script or one hook/payoff"
+    )
     narration: Narration = Narration()
     sfx: Sfx = Sfx()
     priority: Literal["fast", "batch"] = "fast"

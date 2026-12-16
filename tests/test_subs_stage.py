@@ -20,7 +20,8 @@ from lss.subs.ass import (
     color_words,
     highlight,
 )
-from lss.subs.burned import burned_in_zones, plan, same_text, split_repeated, zones
+from lss.subs.burned import burned_in_zones, match_speech, plan, same_text, zones
+from lss.subs.cues import Unit
 
 CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
 
@@ -87,7 +88,15 @@ REEL = {  # a title all the time, captions of the speech, two notes (as found in
 
 def test_zones_have_the_time_a_block_is_on_screen():
     found = zones(plan(REEL, "en"), None, Layout())
-    assert [(a, b) for a, b, _ in found] == [(0.0, 17.5), (0.1, 1.7), (3.3, 4.5), (4.9, 5.7), (9.9, 11.3), (14.7, 17.5)]
+    assert [(a, b) for a, b, _ in found] == [
+        (0.0, 17.5),
+        (0.1, 1.7),
+        (3.3, 4.5),
+        (4.9, 5.7),
+        (9.9, 11.3),
+        (14.7, 17.5),
+        (0, 17.5),
+    ]
     top, bottom = found[1][2]
     assert top < 0.64 * 1920 and bottom > 0.70 * 1920
 
@@ -140,26 +149,16 @@ def test_same_text():
     assert not same_text("...", "...")
 
 
-def cue(start, end, text):
-    return {"start": start, "end": end, "text": text}
-
-
-def test_repeated_subtitles_are_not_shown():
-    room = cue(0, 1.7, "Hey guys, do you have room for one more?")
-    where = cue(4.8, 5.8, "So where are you guys from?")
-    ages = cue(9.8, 11.2, "They'll be talking about this for ages.")
-    other = cue(13, 14, "Something the captions leave out")
+def test_ocr_matches_only_source_words_at_the_same_time():
+    room = Unit(0, 1.7, "Hey guys, do you have room for one more?")
+    where = Unit(4.8, 5.8, "So where are you guys from?")
+    ages = Unit(9.8, 11.2, "They'll be talking about this for ages.")
     entries = plan(REEL, "en")
-    assert split_repeated([room, where, ages, other], entries) == ([other], [room, where, ages])
-    # Same words at another time are not in the picture then.
-    assert split_repeated([cue(7, 8, room["text"])], entries)[1] == []
-    # A translation does not match the English text, but its source does; and so does our caption of it.
-    ja = [{**cue(0, 1.7, "ねぇ、あと一人入れる？"), "source_text": room["text"]}, cue(9.8, 11.2, "ずっと話題になるね")]
-    assert split_repeated(ja, entries) == ([ja[1]], [ja[0]])
-    captioned = [{**e, "text": "ずっと話題になるね"} if e["source_text"].startswith("they") else e for e in entries]
-    assert split_repeated(ja, captioned) == ([], ja)
-    assert split_repeated([room], None) == ([room], [])
-    assert split_repeated([room], []) == ([room], [])
+    matches = match_speech(entries, [room, where, ages])
+    assert [e["start"] for e in matches if e.get("reason") == "speech"] == [0.1, 4.9, 9.9]
+    assert match_speech(entries, [Unit(7, 8, room.text)]) == entries
+    captioned = [{**e, "text": "同じ訳"} for e in entries]
+    assert match_speech(captioned, [Unit(0, 1.7, "同じ訳")]) == captioned
 
 
 @pytest.mark.parametrize("region", [None, "top", "middle", "bottom"])
@@ -187,9 +186,9 @@ def test_ass(style):
     assert style_row(build_ass([], "en", 5, style=style), "Dialogue")["Fontname"] == "Noto Sans"
 
 
-def test_position_option():
+def test_legacy_position_cannot_move_speakers_to_the_top():
     top, bottom = (events(build_ass(CUES, "ja", 5, position=p), "Dialogue")[0][0] for p in ("top", "bottom"))
-    assert top < 700 < 1200 < bottom
+    assert top == bottom > 1200
 
 
 def test_speaker_colours_are_stable():
@@ -306,18 +305,18 @@ def test_burned_in_text_is_translated_and_said_once(tmp_path):
     res = run_subs(d, "ja", translator=fake)
     # The spoken line the captions show is not subtitled twice. Speech and text in the picture are translated in one
     # call, in time order, so each line has its neighbours.
-    assert [c["source_text"] for c in res["cues"]] == ["Something only said"]
-    assert res["repeated"] == [{"start": 0.2, "end": 1.6, "text": "Hey guys, do you have room for one more?"}]
-    on_screen = [b for b in REEL["blocks"] if b["kind"] != "scene"]
-    assert sorted(fake.seen) == sorted([b["text"] for b in on_screen] + ["Something only said"])
-    assert fake.seen.index("Something only said") == sum(b["start"] < 7.0 for b in on_screen)
+    assert [c["source_text"] for c in res["cues"]] == [x["text"] for x in speech["cues"]]
+    assert res["matched_blocks"][0]["source_text"] == REEL["blocks"][1]["text"]
+    on_screen = [b for i, b in enumerate(REEL["blocks"]) if i != 1]
+    assert sorted(fake.seen) == sorted([b["text"] for b in on_screen] + [x["text"] for x in speech["cues"]])
+    assert fake.seen.index("Something only said") == 1 + sum(b["start"] < 7.0 for b in on_screen)
     burned = res["burned_in"]
-    assert [e["action"] for e in burned] == ["translate"] * 6 and burned[1]["text"] == "やあ、猫さん"
+    assert burned[1]["action"] == "keep" and burned[1]["reason"] == "speech" and burned[1]["text"] is None
     assert burned[1]["source_lang"] == "en" and burned[1]["frames"][0] == {"t": 0.2, "box": [0.2, 0.64, 0.8, 0.7]}
     ass = (d / "subs/subs.ass").read_text(encoding="utf-8")
-    # Six captions of the text in the picture, no blur; the subtitle says what they say (the fake translates
-    # everything alike), so it is not shown.
-    assert ass.count("やあ、猫さん") == 6 and "blur" not in ass
+    # The fake returns the same target every time. That is never evidence of duplicate speech.
+    assert ass.count("やあ、猫さん") == 8 and "blur" not in ass
+    assert len(events(ass, "Dialogue")) == 2
 
 
 def test_burned_in_text_the_viewer_reads_needs_no_translator(tmp_path, monkeypatch):

@@ -2,7 +2,8 @@
 
 The script stage places its captions before the voice is recorded, the subs stage places the translation of the text
 in the picture without knowing the voice, and the render used to lay them on top of each other. Here they are placed
-together, with the recorded voice times, one text layer at a time:
+together, with the recorded voice times. Boxed replacements stay on their own source track. In once mode the single
+top caption follows the voice even while a subtitle is at the bottom. Otherwise, one free caption at a time:
 
 1. the narration captions (they follow our voice; nothing moves them, they only end with the video),
 2. what is said and the translation of the text in the picture, in time order: each from when it is said (or fully
@@ -226,9 +227,9 @@ def _place_speech(speech, voice, kept, rules, fast, end, report, leave) -> tuple
             hurried = text_size(both["text"]) / (both["end"] - prev["start"]) > fast
             put(both, (prev["start"], both["end"], hurried), [x for x in said if x is not prev])
             return used
-        leave(c, "dialogue", "no time to read it")
-        if c.get("key"):
-            report["warnings"].append(f"key dialogue not shown at {c['start']:.1f} s (no time to read it): {c['text']}")
+        # A lone line in the last fraction of a second still belongs on screen. Report the speed rather
+        # than silently losing the punchline or revealing it before it was said.
+        put(c, (float(c["start"]), end, True), said)
         return used
 
     i = 0
@@ -268,6 +269,8 @@ def schedule(
     captions: Sequence[Mapping],
     lang: str,
     end: float,
+    *,
+    once: bool = False,
 ) -> tuple[list[dict], list[dict], dict]:
     """(dialogue pieces, caption pieces with the narration, report); every piece has at most two lines of
     `max_chars`.
@@ -297,7 +300,27 @@ def schedule(
     opening = min((c["line"] for c in voice if c.get("line") is not None), default=None)
     kept = [c for c in voice if c.get("line") is None or c["line"] == opening]
 
-    said, voice = _place_speech(speech, voice, kept, rules, fast, end, report, leave)
+    # A replacement belongs to a physical box. Waiting for the narrator would miss the source or reveal
+    # the next state too soon. It competes only with another replacement at the same place and time.
+    dialogue, replacements = [], []
+    for c in speech:
+        if not c.get("boxes"):
+            dialogue.append(c)
+            continue
+        limit = min(end, float(c["limit"]))
+        got = _place(c["text"], _span(c), limit, [], rules, fast)
+        if not got:
+            leave(c, "overlay", "no time to read it")
+            continue
+        a, b, hurried = got
+        if hurried:
+            report["fast"].append({"kind": "overlay", "start": a, "cps": round(text_size(c["text"]) / (b - a), 1)})
+        replacements.append({**c, "start": a, "end": b})
+    said, remaining = _place_speech(dialogue, [] if once else voice, kept, rules, fast, end, report, leave)
+    if once:
+        captions = ()
+    else:
+        voice = remaining
     busy = _merge([*map(_span, voice), *map(_span, said)])
 
     placed: list[dict] = []
@@ -327,7 +350,11 @@ def schedule(
         report["warnings"].append(f"{n_dialogue} dialogue subtitle(s) not shown: no free time to read them")
     if report["fast"]:
         report["warnings"].append(f"{len(report['fast'])} subtitle(s) shown faster than a comfortable reading speed")
-    return split(said, rules), sorted([*voice, *split(placed, rules)], key=lambda c: c["start"]), report
+    return (
+        split([*said, *replacements], rules),
+        sorted([*voice, *split(placed, rules)], key=lambda c: c["start"]),
+        report,
+    )
 
 
 def split(items: Sequence[Mapping], rules: LineRules) -> list[dict]:

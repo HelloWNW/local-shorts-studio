@@ -249,3 +249,14 @@ def test_the_class_sets_the_voice_and_the_pace(pipe, jobs_dir):
     assert pipe._pace(ctx).units_per_sec["en"] == pytest.approx(rate("en") / 2)  # 0.7 instead of 1.4
     ctx.request.narration.voice = "asked for"
     assert pipe._voice(ctx)[1].voices["en"].voice_caption == "asked for"
+
+
+def test_voiceover_option_on_submit_and_rerun(orch, jobs_dir):
+    url = "https://example.com/v"
+    assert orch.route("POST", "/jobs", {"url": url, "voiceover": "many"})[0] == 400
+    run_job(orch.runner, class_id="cats")
+    assert orch.route("POST", "/jobs/j1/rerun", {"voiceover": "many"})[0] == 400
+    assert orch.route("POST", "/jobs/j1/rerun", {"voiceover": "once"})[0] == 202
+    assert orch.store.require("j1")["request"]["voiceover"] == "once"
+    code, res = orch.route("POST", "/jobs", {"url": url, "voiceover": "full"})
+    assert code == 202 and orch.store.require(res["job_id"])["request"]["voiceover"] == "full"

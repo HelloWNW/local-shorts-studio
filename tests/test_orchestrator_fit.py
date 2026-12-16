@@ -109,3 +109,26 @@ def test_longer_recorded_voice_moves_a_caption_off_it():
     out = retime_captions(script, spoken, narration_captions, one_layer)
     assert out["dialogue"] == []  # under the voice, too short to read after it
     assert [(c["text"], c["start"]) for c in out["captions"] if c["kind"] == "emphasis"] == [("wow", 3.6)]
+
+
+def test_once_payoff_ends_with_the_clip_or_a_short_hold(tmp_path):
+    from lss.brain import narration_captions, one_layer
+
+    voice = Voice(shorter=lambda text: text)
+    for duration, expected in [(1, (9, 10)), (3, (8, 11))]:
+        rec = record(tmp_path, (8, 10, "a" * int(duration * 10)))
+        script = {
+            "voiceover_at": "end",
+            "clip_sec": 10,
+            "lines": rec["lines"],
+            "dialogue": [{"start": 9, "end": 10, "text": "hello"}],
+        }
+        fitted, warnings = fit_lines(tmp_path, rec, shorten=voice.shorten, synthesize=voice.synthesize, script=script)
+        assert not warnings
+        revised = retime_captions(script, fitted, narration_captions, one_layer)
+        for data in (fitted, revised):
+            (line,) = data["lines"]
+            assert (line["start"], line["end"]) == expected
+        assert revised["captions"][-1]["end"] == expected[1]
+        assert revised["end_hold_sec"] == expected[1] - 10
+        assert revised["dialogue"] == script["dialogue"]

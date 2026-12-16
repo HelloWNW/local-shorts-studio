@@ -245,6 +245,14 @@ def test_job_options_reach_the_libraries(tmp_path):
         and libs.seen.script["voiceover"] == "full"
     )
     assert {v.voice_caption for v in FakeTts.voices} == {"an excited young woman"}
+    assert libs.seen.script["voiceover_mode"] is None  # the class decides
+
+
+def test_voiceover_once_reaches_the_script_stage(tmp_path):
+    libs = FakeLibs()
+    with FakeServices(tmp_path) as services:
+        run_job(pipeline(tmp_path, services, libs), voiceover="once")
+    assert libs.seen.script["voiceover_mode"] == "once"
 
 
 def test_subtitles_in_the_result_are_the_ones_on_screen(tmp_path):
