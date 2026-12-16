@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -143,6 +144,34 @@ def _narration_wav(job_dir: Path, name: str) -> Path:
     return _inside(job_dir, name if "/" in name else f"narration/{name}")
 
 
+def speaker_fills(script: dict, dialogue: list[dict], warnings: list[str]) -> dict[str, str] | None:
+    """{person: #RRGGBB} of the script's speakers (lss.brain.speakers); None, one colour for all, when there are
+    none or the script's record of them is broken."""
+    people = script.get("people")
+    if not people:
+        return None
+    try:
+        fills = {p["id"]: p["colour"] for p in people}
+        ok = len(fills) == len(people) and all(re.fullmatch(r"#[0-9A-Fa-f]{6}", c) for c in fills.values())
+        ok = ok and all(c.get("person") in fills for c in dialogue if c.get("person"))
+    except (KeyError, TypeError):
+        ok = False
+    if not ok:
+        warnings.append("the speaker colours in the script are broken: all speech in one colour")
+        return None
+    return fills
+
+
+def _colour_record(c: dict, fills: dict[str, str] | None) -> dict:
+    """The speaker and fill of a piece of speech, for render.json."""
+    if not fills or c.get("source") == "overlay" or (c.get("kind") or "dialogue") != "dialogue":
+        return {}
+    if c.get("runs"):
+        return {"runs": [{**r, "colour": fills.get(r.get("person"))} for r in c["runs"]]}
+    person = c.get("person")
+    return {"person": person, "colour": fills[person]} if person in fills else {}
+
+
 def in_step(script: dict, voices: list) -> tuple[list[dict], list[dict]]:
     """(narration captions, the script's other captions). A narration caption moves with its voice line when the
     voice schedule (lss.render.audio.schedule_voice) moved that line; one of a line that is not voiced is gone (a
@@ -251,6 +280,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     )
     warnings += timetable["warnings"]
     warnings += [f"readability: {x}" for x in problems([*speech, *captions], caption_lang, total)]
+    fills = speaker_fills(script, dialogue, warnings)
     ass = build_ass(
         speech,
         lang,
@@ -264,6 +294,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         credit=uploader,
         characters=script.get("characters") or [],
         keywords=[w for w in map(clean_text, script.get("keywords") or []) if w],
+        people=fills,
         look=edit.subtitles,
         text_fx=look.text,
         keyword_fx=look.keywords,
@@ -388,6 +419,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "shown": [
             {k: c.get(k) for k in ("start", "end", "text", "line", "source_text")}
             | {"kind": "overlay" if c.get("source") == "overlay" else c.get("kind") or "dialogue"}
+            | _colour_record(c, fills)
             for c in [*speech, *captions]
         ],
         "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)

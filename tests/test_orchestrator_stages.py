@@ -227,7 +227,8 @@ def test_captions_and_voice_can_be_switched_off(tmp_path):
     assert libs.seen.script["voiceover"] == "none" and not FakeTts.voices
     clip = read(tmp_path / "j1" / "result.json")["clips"][0]
     assert clip["title"] == "Hook" and clip["narration_script"] == "" and clip["subtitles"] == ""
-    assert read(tmp_path / "j1" / "narration" / "script.json")["dialogue"] == []
+    script = read(tmp_path / "j1" / "narration" / "script.json")
+    assert script["dialogue"] == [] and script["people"] == []
     assert not any("Irodori" in c for c in clip["credits"])
 
 
