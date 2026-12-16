@@ -8,6 +8,7 @@ Frames here are grey uint8 arrays (the green channel of the RGB frame).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 EDGE = 70  # grey step between neighbouring pixels that counts as an edge: text outlines, rarely the picture
@@ -15,22 +16,23 @@ SAME_GREY = 48  # a pixel this close to the template's grey still shows it
 CHANGED = 0.3  # share of a box's glyph pixels that differ: other text (compression alone stays under 0.1)
 STATIC_LEFT = 0.3  # share of the edges that hold still in the next frame for the template to be trusted
 MIN_PIXELS = 24  # a template with fewer pixels cannot tell anything
+FAINT_EDGE, FAINT_GREY = 24, 12  # the same two steps for text too faint for EDGE and SAME_GREY
 SHIFT = 6  # px: how far `moved` looks
 MOVED = 0.2  # share of the old glyph pixels that may differ there
 INK, INK_PAD = 2, 0.08  # pixels that make a row or column part of the text; margin, of the detector box's height
 
 CELL = 32  # px of the half-size frame: the grid of `Surface`
-NEW_EDGES = 40  # static edge pixels a cell gains over the last detection: something new holds still there
+NEW_EDGES = 40  # static edge pixels a cell gains over the last look at it: something new holds still there
 
 
-def edges(grey: Any) -> Any:
+def edges(grey: Any, step: int = EDGE) -> Any:
     """Mask of the pixels next to a strong step in grey."""
     import numpy as np
 
     g = grey.astype(np.int16)
     out = np.zeros(g.shape, bool)
-    dx = np.abs(g[:, 1:] - g[:, :-1]) > EDGE
-    dy = np.abs(g[1:] - g[:-1]) > EDGE
+    dx = np.abs(g[:, 1:] - g[:, :-1]) > step
+    dy = np.abs(g[1:] - g[:-1]) > step
     out[:, 1:] |= dx
     out[:, :-1] |= dx
     out[1:] |= dy
@@ -47,14 +49,16 @@ class Template:
         self.box = box
         x0, y0, x1, y1 = box
         crop = grey[y0:y1, x0:x1]
-        self.mask = edges(crop)
+        self.mask, self.tolerance = edges(crop), SAME_GREY
+        if self.mask.sum() < MIN_PIXELS:
+            self.mask, self.tolerance = edges(crop, FAINT_EDGE), FAINT_GREY
         self.values = crop.astype(np.int16)
 
     def _differ(self, grey: Any) -> Any:
         import numpy as np
 
         x0, y0, x1, y1 = self.box
-        return np.abs(grey[y0:y1, x0:x1].astype(np.int16) - self.values) > SAME_GREY
+        return np.abs(grey[y0:y1, x0:x1].astype(np.int16) - self.values) > self.tolerance
 
     def settle(self, grey: Any) -> None:
         """Keep only the edges that hold still in a neighbouring frame: the moving picture behind the text drops out.
@@ -64,10 +68,11 @@ class Template:
             self.mask = still
 
     def changed(self, grey: Any) -> float:
-        """Share of the glyph pixels that differ in `grey` (0: the same text in the same place)."""
+        """Share of the glyph pixels that differ in `grey` (0: the same text in the same place). 1 without enough
+        glyph pixels to tell: that text holds only where the detector has seen it."""
         total = int(self.mask.sum())
         if total < MIN_PIXELS:
-            return 0.0
+            return 1.0
         return float((self.mask & self._differ(grey)).sum()) / total
 
     def tight(self, within: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
@@ -120,27 +125,107 @@ class Template:
 
 
 class Surface:
-    """Where the frame holds still, on a coarse grid: `appeared` is true when a cell has many more static edges than at
-    the last `mark` (new text), without looking at any box."""
+    """Where the frame holds still, on a coarse grid: `appeared` gives the cells that have had many more static edges
+    than at the last look (new text) in two frames running, without looking at any box. Nothing has been looked at
+    before the first frame, so text that is there from the start counts as new."""
 
     def __init__(self) -> None:
         self._previous: Any = None
         self._marked: Any = None
         self._now: Any = None
+        self._new: Any = None
 
-    def appeared(self, grey: Any) -> bool:
+    def appeared(self, grey: Any) -> Any:
+        """Boolean grid (cells of 2 * CELL px of the frame), or None on the first frame."""
         import numpy as np
 
         small = grey[::2, ::2].astype(np.int16)
         e = edges(small)
         previous, self._previous = self._previous, (small, e)
         if previous is None:
-            return False
+            return None
         still = e & previous[1] & (np.abs(small - previous[0]) <= SAME_GREY)
-        h, w = still.shape[0] // CELL * CELL, still.shape[1] // CELL * CELL
-        self._now = still[:h, :w].reshape(h // CELL, CELL, w // CELL, CELL).sum((1, 3))
-        return self._marked is not None and bool((self._now - self._marked >= NEW_EDGES).any())
+        rows, cols = -(-still.shape[0] // CELL), -(-still.shape[1] // CELL)
+        padded = np.zeros((rows * CELL, cols * CELL), bool)
+        padded[: still.shape[0], : still.shape[1]] = still
+        self._now = padded.reshape(rows, CELL, cols, CELL).sum((1, 3))
+        if self._marked is None:
+            self._marked = np.zeros_like(self._now)
+        before, self._new = self._new, self._now - self._marked >= NEW_EDGES
+        return self._new if before is None else self._new & before
 
-    def mark(self) -> None:
-        """A detection has looked at the current frame."""
-        self._marked = self._now
+    def known(self, cells: Any, boxes: Sequence[tuple[int, int, int, int]]) -> Any:
+        """`cells` without those whose middle is at text that is being followed."""
+        side = 2 * CELL
+        out = cells.copy()
+        for x0, y0, x1, y1 in boxes:
+            out[
+                max(0, (y0 + side // 2 - 1) // side) : (y1 + side // 2) // side,
+                max(0, (x0 + side // 2 - 1) // side) : (x1 + side // 2) // side,
+            ] = False
+        return out
+
+    def mark(self, looked: Sequence[tuple[int, int, int, int]] | None = None) -> None:
+        """The detector has looked at these boxes of the current frame. None: at the whole frame, where small text
+        that is new may have been missed, so new cells stay new until a look at them alone."""
+        import numpy as np
+
+        if self._now is None:
+            return
+        if looked is None:
+            self._marked = np.where(self._new, self._marked, self._now)
+            return
+        side = 2 * CELL
+        for x0, y0, x1, y1 in looked:
+            cells = (slice(y0 // side, -(-y1 // side)), slice(x0 // side, -(-x1 // side)))
+            self._marked[cells] = self._now[cells]
+
+
+def regions(cells: Any) -> list[tuple[int, int, int, int]]:
+    """Boxes (frame px) around the groups of adjacent true cells of `Surface.appeared`."""
+    side = 2 * CELL
+    todo = {(int(r), int(c)) for r, c in zip(*cells.nonzero(), strict=True)}
+    out = []
+    while todo:
+        stack, group = [todo.pop()], []
+        while stack:
+            r, c = stack.pop()
+            group.append((r, c))
+            near = {(r + i, c + j) for i in (-1, 0, 1) for j in (-1, 0, 1)} & todo
+            todo -= near
+            stack.extend(near)
+        rows, cols = [r for r, _ in group], [c for _, c in group]
+        out.append((min(cols) * side, min(rows) * side, (max(cols) + 1) * side, (max(rows) + 1) * side))
+    return sorted(out)
+
+
+def shift(before: Any, after: Any, box: tuple[int, int, int, int], reach: int = 24) -> tuple[int, int] | None:
+    """How far (dx, dy, in px of these grey images) the picture around `box` moved from `before` to `after`; the
+    text itself is left out. None when the surroundings are too flat or match nowhere."""
+    import numpy as np
+
+    h, w = before.shape
+    x0, y0, x1, y1 = box
+    pad = max(12, y1 - y0)
+    left, top, right, bottom = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+    patch = before[top:bottom, left:right].astype(np.int16)
+    ring = np.ones(patch.shape, bool)
+    ring[max(0, y0 - top) : y1 - top, max(0, x0 - left) : x1 - left] = False
+    if ring.sum() < MIN_PIXELS or patch[ring].std() < 6:
+        return None
+    rows, cols = np.nonzero(ring)
+    values = patch[rows, cols]
+    rows, cols = rows + top, cols + left
+    flat = after.astype(np.int16).ravel()
+
+    def error(dx: int, dy: int) -> float:
+        r, c = rows + dy, cols + dx
+        inside = (r >= 0) & (c >= 0) & (r < h) & (c < w)
+        if inside.sum() < len(values) / 2:
+            return np.inf
+        return float(np.abs(flat[r[inside] * w + c[inside]] - values[inside]).mean())
+
+    coarse = min((error(dx, dy), dx, dy) for dx in range(-reach, reach + 1, 3) for dy in range(-reach, reach + 1, 3))
+    fine = min((error(coarse[1] + i, coarse[2] + j), coarse[1] + i, coarse[2] + j)
+               for i in (-1, 0, 1) for j in (-1, 0, 1))  # fmt: skip
+    return (fine[1], fine[2]) if fine[0] <= 0.8 * values.std() else None

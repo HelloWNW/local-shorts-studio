@@ -73,7 +73,7 @@ def match_speech(entries: Sequence[dict], speech: Sequence[Unit]) -> list[dict]:
             if same_text(" ".join(heard), src) or any(same_text(line, src) for line in heard):
                 matched = True
                 part.update(action="keep", reason="speech", text=None)
-            elif b - a < MIN_TEXT_SEC or len(_letters(src)) < MIN_LETTERS:
+            elif b - a < MIN_TEXT_SEC - 1e-6 or len(_letters(src)) < MIN_LETTERS:
                 part.update(action="keep", reason="false_read", text=None)
             parts.append(part)
         if matched:
@@ -118,7 +118,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
             continue
         box = [float(x) for x in b["box"]]
         keep = readable(b["text"], lang)
-        false_read = len(_letters(b["text"])) < MIN_LETTERS or float(b["end"]) - float(b["start"]) < MIN_TEXT_SEC
+        false_read = len(_letters(b["text"])) < MIN_LETTERS or float(b["end"]) - float(b["start"]) < MIN_TEXT_SEC - 1e-6
         leave = b["kind"] == "scene" and _leave_alone(str(b["text"]), box)
         states = [{"t": float(x["t"]), "source_text": str(x["text"])} for x in b.get("states") or []]
         out.append(

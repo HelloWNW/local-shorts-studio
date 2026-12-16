@@ -9,9 +9,12 @@ import subprocess
 import pytest
 
 from lss.ocr import stage
-from lss.ocr.change import Template
+from lss.ocr.change import Template, shift
 from lss.ocr.engine import Reading
-from lss.ocr.track import Line, best_text, blocks, group_lines, join_lines, kind_of, same_text
+from lss.ocr.track import Line, best_text, blocks, group_lines, join_lines, kind_of, moves_with_picture, same_text
+from lss.subs.ass import Layout
+from lss.subs.burned import match_speech, overlay_texts, plan, speech_matches, zones
+from lss.subs.cues import Unit
 
 STEP = 0.2
 
@@ -52,8 +55,8 @@ def test_lines_under_each_other_are_one_block():
 def test_a_subtitle_gets_its_exact_time_and_box():
     found = blocks(frames((1.0, 3.0, [(SUB, "hello there")]), (3.0, 4.6, [(SUB, "goodbye now")])), STEP, 6.0)
     assert [(b["text"], b["start"], b["end"], b["kind"]) for b in found] == [
-        ("hello there", 0.9, 2.9, "subtitle"),
-        ("goodbye now", 2.9, 4.5, "subtitle"),
+        ("hello there", 1.0, 3.0, "subtitle"),
+        ("goodbye now", 3.0, 4.6, "subtitle"),
     ]  # a new text at the same place is a new block
     assert found[0]["box"] == list(SUB) and len(found[0]["frames"]) == 10
     assert found[0]["lang"] is None and found[0]["script"] == "Latn"
@@ -64,14 +67,14 @@ def test_a_caption_shown_word_by_word_is_one_block_with_all_its_words():
     shown = [(1.0 + 0.4 * i, 1.4 + 0.4 * i, [((0.2, 0.7, 0.3 + 0.2 * i, 0.74), w)]) for i, w in enumerate(words)]
     shown.append((2.2, 3.0, [((0.2, 0.7, 0.7, 0.74), words[-1])]))
     (b,) = blocks(frames(*shown), STEP, 6.0)
-    assert b["text"] == "they'll be talking about this" and (b["start"], b["end"]) == (0.9, 2.9)
+    assert b["text"] == "they'll be talking about this" and (b["start"], b["end"]) == (1.0, 3.0)
 
 
 def test_a_title_wiped_off_line_by_line_stays_one_block():
     title = [(SUB, "first time unboxing"), (SUB2, "antimatter with my cat")]
     wiped = [((0.2, 0.70, 0.35, 0.74), "firs"), ((0.25, 0.745, 0.4, 0.785), "antima")]
     (b,) = blocks(frames((0.0, 4.0, title), (4.0, 4.6, wiped)), STEP, 6.0)
-    assert b["text"] == "first time unboxing antimatter with my cat" and b["end"] == 4.5 and b["lines"] == 2
+    assert b["text"] == "first time unboxing antimatter with my cat" and b["end"] == 4.6 and b["lines"] == 2
 
 
 def test_a_list_written_line_by_line_has_a_state_per_line():
@@ -105,7 +108,7 @@ def test_misreadings_and_gaps():
     shown = [(0.0, 1.0, [(SUB, "making friends in Türkiye")]), (1.0, 1.6, [(SUB, "makingfriendsin Türkiye")]),
              (1.8, 3.0, [(SUB, "making friends in Türkiye")])]  # fmt: skip
     (b,) = blocks(frames(*shown), STEP, 6.0)  # a missed frame or two and a bad reading change nothing
-    assert b["text"] == "making friends in Türkiye" and (b["start"], b["end"]) == (0.0, 2.9)
+    assert b["text"] == "making friends in Türkiye" and (b["start"], b["end"]) == (0.0, 3.0)
     assert blocks(frames((1.0, 1.2, [(SUB, "flash")])), STEP, 6.0) == []  # one frame: noise
     assert best_text(["abc", "abcdef", "abc"]) == "abc"  # a longer reading seen once is a misreading
     assert best_text(["a b", "ab", "a b"]) == "a b"
@@ -125,7 +128,7 @@ def test_what_is_overlay_text():
 
 
 FPS = 30
-WORDS = ("running", "finger", "does", "hello")
+WORDS = ("running", "finger", "does", "hello", "run")
 
 
 def _glyphs(word):
@@ -191,8 +194,8 @@ def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
     """ "running" stayed on screen after "*finger*" replaced it in the same place (the box did not move)."""
     found, stats = _blocks((0, 40, "running", 75, 300, 0), (40, 90, "finger", 75, 300, 0), seconds=3.0)
     assert [(b["text"], b["start"], b["end"], b["kind"]) for b in found] == [
-        ("running", 0.0, 1.317, "subtitle"),
-        ("finger", 1.317, 2.983, "subtitle"),
+        ("running", 0.0, 1.333, "subtitle"),
+        ("finger", 1.333, 3.0, "subtitle"),
     ]
     # the moving background alone costs no readings: one per word and one safety reread
     assert stats["recognised"] <= 4 and stats["detections"] <= 12
@@ -201,7 +204,7 @@ def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
 def test_a_short_word_gets_its_own_frames_and_a_flash_is_dropped():
     # 6 frames of 30 (0.2 s) between two runs of the detector: found, and followed back to where it appeared
     found, _ = _blocks((14, 20, "does", 75, 300, 0), (40, 43, "hello", 75, 100, 0), seconds=2.0)
-    assert [(b["text"], b["start"], b["end"]) for b in found] == [("does", 0.45, 0.65)]
+    assert [(b["text"], b["start"], b["end"]) for b in found] == [("does", 0.467, 0.667)]
 
 
 @pytest.mark.parametrize(("fps", "frames"), [(30, 5), (60, 9)])
@@ -263,6 +266,14 @@ def test_short_shared_letters_do_not_join_two_captions():
     assert same_text("they'll", "they'll be talking") and same_text("yourself?", "on yourself?")
     # a longer reading is the text only when it lasts
     assert best_text(["AudiE"] * 3 + ["Audi"] * 20, often=12) == "Audi"
+    assert best_text(["Peak Audli"] * 13 + ["Peak Audi"] * 40, often=12) == "Peak Audi"
+
+
+def test_the_same_word_shown_again_after_another_is_a_new_block():
+    box = (0.4, 0.48, 0.6, 0.52)
+    words = [("scale", 1)] * 10 + [("on", 2)] * 6 + [("scale", 3)] * 10
+    shown = [(i / 30, [Line(box, word, 0.95, run=run)]) for i, (word, run) in enumerate(words)]
+    assert [b["text"] for b in blocks(shown, 1 / 30, 1.0, min_frames=5)] == ["scale", "on", "scale"]
 
 
 def test_low_confidence_readings_are_dropped():
@@ -281,9 +292,104 @@ def test_run_ocr_writes_ocr_json(tmp_path, monkeypatch):
     saved = json.loads((tmp_path / "ocr/ocr.json").read_text(encoding="utf-8"))
     assert saved == out and saved["fps"] == 30.0 and saved["duration_sec"] == 3.0
     (b,) = saved["blocks"]
-    assert (b["text"], b["start"], b["end"], b["kind"]) == ("hello", 0.0, 2.983, "subtitle")
+    assert (b["text"], b["start"], b["end"], b["kind"]) == ("hello", 0.0, 3.0, "title")
     with pytest.raises(stage.OcrError, match="reframe"):
         stage.run_ocr(tmp_path / "nothing", reader=FakeReader())
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_the_rule_holds_wherever_the_text_starts(fps):
+    """At least 0.15 s: 5 frames at 30 fps, 9 at 60, from frame 0 and at any place between two full looks."""
+    need = math.ceil(stage.STABLE_SEC * fps - 1e-6)
+    assert need == {30: 5, 60: 9}[fps]
+    for start in range(round(stage.DETECT_SEC * fps) + 2):
+        for n in (need - 1, need):
+            found, _ = _blocks((start, start + n, "does", 75, 300, 0), seconds=1.0, fps=fps)
+            got = [(b["text"], b["start"], b["end"], b["kind"]) for b in found]
+            want = [("does", round(start / fps, 3), round((start + n) / fps, 3), "subtitle")]
+            assert got == (want if n == need else []), (start, n, got)
+
+
+def test_a_replacement_splits_and_a_caption_that_grows_does_not():
+    found, _ = _blocks((0, 15, "run", 75, 300, 0), (15, 30, "running", 75, 300, 0), seconds=1.0)
+    assert [(b["text"], b["start"], b["end"]) for b in found] == [("run", 0.0, 0.5), ("running", 0.5, 1.0)]
+    box, wide = (0.3, 0.6, 0.5, 0.65), (0.3, 0.6, 0.7, 0.65)
+
+    def seen(second, run):
+        return [(i / 30, [Line(box, "they'll", 0.9, run=1) if i < 15 else Line(wide, second, 0.9, run=run)])
+                for i in range(30)]  # fmt: skip
+
+    assert len(blocks(seen("they'll be talking", 2), 1 / 30, 1.0, min_frames=5)) == 1  # words added
+    assert len(blocks(seen("they'llbe", 2), 1 / 30, 1.0, min_frames=5)) == 2  # other text on other pixels
+    assert len(blocks(seen("they'llbe", 1), 1 / 30, 1.0, min_frames=5)) == 1  # the old pixels hold
+
+
+def test_two_short_stretches_with_a_gap_are_not_a_subtitle():
+    found, _ = _blocks((10, 13, "does", 75, 300, 0), (15, 18, "does", 75, 300, 0), seconds=1.0)
+    assert all(b["kind"] == "scene" for b in found), found
+
+
+def test_a_faint_flash_ends_with_its_pixels():
+    np = pytest.importorskip("numpy")
+    flat = np.full((100, 100), 100, np.uint8)
+    faint = flat.copy()
+    faint[40:60, 20:80:4] = 140  # strokes too faint for the usual edge step
+    template = Template(faint, (10, 30, 90, 70))
+    assert template.holds(faint) and not template.holds(flat)
+    assert not Template(flat, (10, 30, 90, 70)).holds(flat)  # nothing to tell by: no evidence, no hold
+
+
+def test_the_picture_moving_with_a_box_makes_it_scene():
+    at = {i / 10: (0.3 + 0.01 * i, 0.5, 0.6 + 0.01 * i, 0.54) for i in range(5)}  # one axis only
+    frames = [(t, [Line(box, "DEATH NOTE", 0.9, at=t)]) for t, box in at.items()]
+
+    def follows(t0, t1, box):
+        return (0.1 * (t1 - t0), 0.0)
+
+    def kinds(background):
+        return [b["kind"] for b in blocks(frames, 0.1, 1.0, background=background)]
+
+    assert kinds(follows) == ["scene"]
+    assert kinds(lambda *a: (0.0, 0.0)) == kinds(None) == ["subtitle"]  # the picture stands still
+    grows = {t: (0.3, 0.5, 0.6 + t / 10, 0.54) for t in at}
+    assert not moves_with_picture(grows, follows)
+
+
+def test_a_cover_read_while_held_still_is_scene_and_the_captions_stay():
+    def cover(i):
+        return Line((0.3 + 0.01 * i, 0.3 + 0.012 * i, 0.6 + 0.01 * i, 0.34 + 0.012 * i), "DEATH NOTE", 0.9)
+
+    said = Line((0.2, 0.7, 0.8, 0.74), "why is my death note here", 0.9)
+    shown = [(i / 10, [cover(i)]) for i in range(8)]
+    shown += [(2 + i / 10, [said, Line((0.3, 0.3, 0.6, 0.34), "XEATH NOTE", 0.9)]) for i in range(8)]
+    shown += [(2.8 + i / 10, [said]) for i in range(8)]
+    found = blocks(shown, 0.1, 6.0)
+    assert [(b["text"], b["kind"]) for b in found] == [
+        ("DEATH NOTE", "scene"),
+        ("XEATH NOTE", "scene"),
+        ("why is my death note here", "subtitle"),
+    ]
+
+
+def test_the_shift_of_the_picture_is_measured_around_the_box():
+    np = pytest.importorskip("numpy")
+    picture = np.random.default_rng(1).integers(0, 255, (30, 20)).astype(np.uint8)
+    before = np.repeat(np.repeat(picture, 8, 0), 8, 1)
+    after = np.roll(before, (3, 5), (0, 1))
+    assert shift(before, after, (60, 100, 100, 120)) == (5, 3)
+    assert shift(np.full((240, 160), 9, np.uint8), after, (60, 100, 100, 120)) is None
+
+
+@pytest.mark.parametrize(("seconds", "translate"), [(0.15, False), (0.599, False), (0.6, True)])
+def test_short_texts_keep_their_zone_and_speech_wins_over_the_length(seconds, translate):
+    ocr = {"blocks": [{"id": 0, "start": 1.3, "end": 1.3 + seconds, "text": "hello there", "kind": "subtitle",
+                       "script": "Latn", "lang": None, "box": [0.3, 0.6, 0.7, 0.66], "frames": []}]}  # fmt: skip
+    (entry,) = plan(ocr, "ja")
+    assert (entry["action"] == "translate") == translate
+    assert zones([entry], None, Layout())  # our captions keep clear of it either way
+    (heard,) = match_speech([entry], [Unit(1.0, 3.0, "hello there", "en")])
+    assert heard["reason"] == "speech" and len(speech_matches([heard])) == 1
+    assert overlay_texts([heard], "ja", 5.0) == []  # no overlay repeats the speech subtitle
 
 
 # --- the real models on a synthetic video ------------------------------------------------------------------------

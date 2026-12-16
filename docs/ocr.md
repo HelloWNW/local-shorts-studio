@@ -38,15 +38,18 @@ A burned-in subtitle is drawn on the same pixels in every frame it is shown, whi
 
 | Step | What happens |
 |---|---|
-| Template | Of each found box: its strong edges (the glyph outlines) that also hold still in the next frame. |
-| Every frame | The share of those pixels whose grey changed. Above 0.3 the text is gone or replaced, even in the same box. |
-| New content | A grid of the frame's still edges notices something that newly holds still where no box is. |
-| Detector | Every 0.4 s, and when one of the two tests fires (at most every 0.1 s). |
+| Template | Of each found box: its strong edges (the glyph outlines, weaker ones for faint text) that also hold still in the next frame. |
+| Every frame | The share of those pixels whose grey changed. Above 0.3 the text is gone or replaced, even in the same box. Too few pixels to tell counts as gone. |
+| New content | A grid of the frame's still edges notices something that newly holds still where no text is followed, from the first frame. |
+| Detector | On the whole frame every 0.4 s. On just the changed part (16 px around it, at the decoded size) when one of the two tests fires, at most every 0.1 s. Many or large changes: the whole frame. |
 | Reader | Only for a new or changed line. Text that only moved a few pixels keeps its reading; a safety re-read every 2 s. |
-| Times | A new line is followed back to the frame where its pixels appeared, and ends where they change. |
+| Runs | Pixels that hold are one run. Other pixels start a new one, and two runs are one text only when the letters are the same or words were added at the end. |
+| Times | A new line is followed back to the frame where its pixels appeared. A block is on screen from the start of its first frame to the end of its last. |
 
-A **subtitle** holds the same pixels in the same place for at least 0.15 s (5 frames at 30 fps, 9 at 60). Shorter
-text is dropped. Text that never holds that long, or whose box drifts both across and down, is `scene`.
+A **subtitle** holds the same pixels in the same place for at least 0.15 s without a break (5 frames at 30 fps, 9 at
+60). Shorter text is dropped. Text that never holds that long is `scene`, and so is text whose box wanders (both across
+and down) or shifts together with the picture around it. A subtitle that reads like a text seen moving, off the line the
+captions are on, is that thing held still (`scene`).
 
 The stored box is the extent of the glyph pixels plus a few px, inside the detector's box. Where the picture behind the
 text is still, it cannot be told from the text, and the box stays close to the detector's.
