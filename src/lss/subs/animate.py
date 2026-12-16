@@ -7,7 +7,7 @@ Used by lss.subs.ass only when a class turns an effect on; with the defaults the
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 KEYWORD_SCALE = 1.12  # colour_scale: keywords settle this much bigger
 KARAOKE_SHARE = 0.9  # the highlight reaches the last word at this share of the caption's time
@@ -86,10 +86,12 @@ def styled(
     effect: str = "none",
     scale_keywords: bool = False,
     karaoke: tuple[float, str, str] | None = None,
+    tints: Mapping[int, str] | None = None,
 ) -> str:
     """ASS text of a caption: keywords in `colour` (and bouncing bigger with `scale_keywords`); with `karaoke` =
     (seconds, highlight colour, plain colour) the words light up one by one (\\k). After a keyword the caption's own
-    colour and scale animation come back. `escape` turns plain text into safe ASS text."""
+    colour and scale animation come back. `tints` {position: override tags} changes the colour from a position on
+    (another speaker) without restarting the karaoke. `escape` turns plain text into safe ASS text."""
     spans = keyword_spans(text, words)
     bounds = {0, len(text)} | {x for s in spans for x in s}
     starts: dict[int, int] = {}
@@ -105,6 +107,7 @@ def styled(
             used += cs
             pos += len(p)
         bounds |= set(starts)
+    bounds |= set(tints or ())
     reset_colour = f"\\1c{karaoke[1]}" if karaoke else "\\c"
     reset_scale = (line_scale(effect) or _scale(100)) if scale_keywords else ""
     out, in_kw = [], False
@@ -117,6 +120,7 @@ def styled(
         elif in_kw and not kw:
             tags += reset_colour + reset_scale
         in_kw = kw
+        tags += (tints or {}).get(a, "")
         out.append((f"{{{tags}}}" if tags else "") + escape(text[a:b]))
     return "".join(out)
 

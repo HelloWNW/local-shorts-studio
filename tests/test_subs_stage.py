@@ -107,7 +107,7 @@ def covered(y, height, at, zones):
 
 @pytest.mark.parametrize(
     ("lang", "text", "height", "voice"),
-    [("ja", "どこから来たの？", 155, 120), ("en", "So where are you from?", 134, 105)],  # label is small
+    [("ja", "どこから来たの？", 106, 120), ("en", "So where are you from?", 93, 105)],
 )
 def test_texts_stay_clear_of_located_blocks_and_in_one_place(lang, text, height, voice):
     cues = [{"start": t, "end": t + 1, "text": text, "speaker": "A"} for t in (0.2, 4.8, 9.8)]
@@ -207,12 +207,12 @@ def test_long_line_gets_a_smaller_font():
     assert "\\fs" not in events(build_ass([], "ja", 5, captions=short), "Emphasis")[0][1].split("\\fscx")[0]
 
 
-def test_cue_speaker_becomes_a_label_coloured_by_character():
+def test_only_a_caption_gets_a_speaker_label_coloured_by_character():
     cues = [{**CUES[0], "speaker": "妻"}]
-    ass = build_ass(cues, "ja", 5, characters=["夫", "妻"])
-    text = events(ass, "Dialogue")[0][1]
-    assert re.search(r"\{\\c&HFFC850&\\fs\d+\}妻:\{\\c\\fs\d+\}\\N一行目", text)  # second character, second colour
-    assert ":{" not in events(build_ass(CUES, "ja", 5), "Dialogue")[0][1]
+    captions = [{"start": 2, "end": 3, "text": "計算中", "kind": "inner_voice", "speaker": "妻"}]
+    ass = build_ass(cues, "ja", 5, characters=["夫", "妻"], captions=captions)
+    assert "妻:" not in events(ass, "Dialogue")[0][1]
+    assert "{\\c&HFFC850&}妻:{\\c}\\N計算中" in events(ass, "InnerVoice")[0][1]  # second character, second colour
 
 
 def test_keywords():

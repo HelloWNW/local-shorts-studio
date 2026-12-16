@@ -105,11 +105,22 @@ def _key(text: object) -> str:
     return "".join(c for c in clean_text(str(text or "")).casefold() if c.isalnum())
 
 
+def _who(c: Mapping) -> tuple:
+    """Who says a text, and its kind: the checked person (lss.brain.speakers), else the voice and label of older
+    scripts."""
+    if c.get("runs"):
+        return ("runs", tuple((r.get("person"), r.get("text")) for r in c["runs"]), c.get("source"))
+    if c.get("person"):
+        return ("person", c["person"], c.get("source"))
+    return ("voice", c.get("speaker") or "", c.get("voice"), c.get("source"))
+
+
 def _repeat(c: Mapping, said: Sequence[Mapping]) -> bool:
-    """The same text again right after, said or written the same way: nothing new to read. Lines whose source
-    differs are kept even if their translations came out alike."""
+    """The same text again right after, from the same speaker, said or written the same way: nothing new to read.
+    Lines whose source differs are kept even if their translations came out alike."""
     return any(
         x["text"] == c["text"]
+        and _who(x) == _who(c)
         and float(c["start"]) - x["end"] < SAME_TEXT_SEC
         and _key(x.get("source_text")) == _key(c.get("source_text"))
         for x in said
@@ -128,11 +139,32 @@ def _join(a: Mapping, b: Mapping, rules: LineRules) -> dict:
     if a.get("short") or b.get("short"):
         out["short"] = both("short")
     out["parts"] = [*(a.get("parts") or [a["text"]]), *(b.get("parts") or [b["text"]])]
+    # A forced join of two people: each part keeps its own, so that each keeps its colour.
+    runs = [*_runs(a), *_runs(b)]
+    out.pop("runs", None)
+    if len({r.get("person") for r in runs}) > 1:
+        out.pop("person", None)
+        out["runs"] = runs
+    return out
+
+
+def _runs(c: Mapping) -> list[dict]:
+    if c.get("runs"):
+        return [dict(r) for r in c["runs"]]
+    short = {"short": clean_text(str(c["short"]))} if c.get("short") else {}
+    return [{"person": c.get("person"), "text": clean_text(str(c["text"]))} | short]
+
+
+def _shorter(c: Mapping, text: str) -> dict:
+    """`c` with its shorter translation."""
+    out = {**c, "text": text, "full": c["text"]}
+    if c.get("runs"):
+        out["runs"] = [{**r, "text": r.get("short") or r["text"]} for r in c["runs"]]
     return out
 
 
 def _neighbours(a: Mapping, b: Mapping) -> bool:
-    same = (a.get("speaker") or "") == (b.get("speaker") or "") and a.get("voice") == b.get("voice")
+    same = not (a.get("runs") or b.get("runs")) and _who(a) == _who(b)
     return same and float(b["start"]) - float(a.get("speech_end", a["end"])) <= MERGE_GAP_SEC
 
 
@@ -172,7 +204,7 @@ def _place_speech(speech, voice, kept, rules, fast, end, report, leave) -> tuple
         """Place a spoken line that already holds `used` following lines; how many it holds then, None if it can't."""
         upto = next_speech(i + used + 1)
         short = clean_text(str(c.get("short") or ""))
-        short = {**c, "text": short, "full": c["text"]} if short and text_size(short) < text_size(c["text"]) else None
+        short = _shorter(c, short) if short and text_size(short) < text_size(c["text"]) else None
         prev = said[-1] if said and said[-1].get("source") != "overlay" else None
         nxt = todo[i + used + 1] if i + used + 1 < len(todo) else None
         nxt = nxt if nxt and nxt.get("source") != "overlay" else None
@@ -367,17 +399,40 @@ def split(items: Sequence[Mapping], rules: LineRules) -> list[dict]:
         pieces = split_text(str(c["text"]), rules)
         size, done = sum(map(len, pieces)), 0
         speaker = str(c.get("speaker") or "")
+        owners = [r.get("person") for r in c.get("runs") or [] for x in r["text"] if not x.isspace()]
+        seen = 0
         for p in pieces:
             a, b = (start + (end - start) * k / size for k in (done, done + len(p)))
             done += len(p)
             piece = {k: v for k, v in c.items() if k not in ("limit", "key", "short", "full", "parts", "speech_end")}
             piece.update(start=round(a, 3), end=round(b, 3), text=p)
+            if owners:
+                count = sum(not x.isspace() for x in p)
+                _share(piece, p, owners[seen : seen + count])
+                seen += count
             if speaker and last[0] == speaker and a - last[1] <= LABEL_GAP_SEC:
                 piece["continued"] = True
             if speaker:
                 last = (speaker, b)
             out.append(piece)
     return out
+
+
+def _share(piece: dict, text: str, owners: Sequence[str | None]) -> None:
+    """Give a piece of a cue two people share its own person, or runs when both are still in it."""
+    piece.pop("runs", None)
+    runs: list[dict] = []
+    left = iter(owners)
+    for c in text:
+        who = runs[-1]["person"] if c.isspace() and runs else next(left, None)
+        if runs and runs[-1]["person"] == who:
+            runs[-1]["text"] += c
+        else:
+            runs.append({"person": who, "text": c})
+    if len(runs) == 1:
+        piece["person"] = runs[0]["person"]
+    elif runs:
+        piece["runs"] = [{**r, "text": r["text"].strip()} for r in runs]
 
 
 def problems(pieces: Sequence[Mapping], lang: str, end: float) -> list[str]:

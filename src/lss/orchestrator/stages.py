@@ -380,10 +380,13 @@ class PipelineStages:
             max_sfx=r.sfx.max if r.sfx.enabled else 0,  # None: what the class says
             voiceover_mode=r.voiceover,  # None: what the class says
         )
-        if not r.captions.enabled and out.get("dialogue"):
-            # The script holds a second, speaker-labelled version of the subtitles, which render would show.
+        if not r.captions.enabled and (out.get("dialogue") or (out.get("unplaced") or {}).get("dialogue")):
+            # The script holds a second version of the subtitles, which render would show.
             path = ctx.dir / "narration" / "script.json"
-            write_json(path, {**read_json(path), "dialogue": []})
+            script = read_json(path)
+            unplaced = script.get("unplaced")
+            script |= {"unplaced": {**unplaced, "dialogue": []}} if unplaced else {}
+            write_json(path, {**script, "dialogue": [], "people": []})
         return out
 
     def _pace(self, ctx: JobContext) -> Any:

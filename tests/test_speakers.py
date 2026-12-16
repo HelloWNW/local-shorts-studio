@@ -1,6 +1,6 @@
-"""Who is talking: voices from the sound, one label per voice (no model: fake embeddings and scripted answers).
+"""Who is talking: voices from the sound, and what the camera saw (no model: fake embeddings and scripted answers).
 
-The dialogue replays reel 19 (a street interview): the labels used to be guessed line by line."""
+The words replay reel 19 (a street interview). Who the voices are and their colours: test_speaker_colours.py."""
 
 import shutil
 
@@ -12,13 +12,10 @@ from lss.asr.engine import transcribe_audio
 from lss.brain.job import load_transcript
 from lss.brain.propose import _schema, class_body
 from lss.brain.scene import identify_voices, voice_lines
-from lss.brain.script import voice_labels, write_script
-from lss.qa.content import check_voices
 from lss.subs.ass import SPEECH_BOTTOM, Layout, build_ass, centre_zone, centred_texts
 from lss.subs.cues import Unit, build_cues
 from lss.subs.lines import rules_for
 from test_asr_engine import LangModel, S, W, audio
-from test_brain_script import NOFACT, NOSHORT, PLAN, SCENE, _written, localized
 
 RATE = 16000
 # (start, end, voice, text): what reel 19 says, the second voice is the person answering.
@@ -143,57 +140,6 @@ def test_subtitle_cues_keep_the_voices_apart():
     assert [(c["text"], c["voice"]) for c in cues] == [("はい", "S1"), ("いいえ", "S2")]
 
 
-# ---------- labels ----------
-
-
-def test_labels_need_a_seen_speaker_and_stay_apart():
-    seen = {"S2": "a woman in a white top"}
-    got = voice_labels(["S1", "S2"], {"S1": "男性", "S2": "女性"}, seen)
-    assert [(v["id"], v["label"]) for v in got] == [("S1", "A"), ("S2", "女性")]
-    assert got[0]["how"].startswith("neutral") and "white top" in got[1]["how"]
-    twice = voice_labels(["S1", "S2"], {"S1": "女性", "S2": "女性"}, {"S1": "a woman", "S2": "a woman"})
-    assert [v["label"] for v in twice] == ["A", "B"]
-    assert voice_labels(["S1"], {"S1": "女性"}, {"S1": "a woman"})[0]["label"] is None
-
-
-def test_reel_19_has_one_label_per_voice(tmp_path):
-    seen = [{"id": "S1", "sure": False, "who": "woman"}, {"id": "S2", "sure": True, "who": "woman, white top"}]
-    said = [sentence(s, e, t) | {"voice": "S1" if v == "A" else "S2"} for s, e, v, t in REEL]
-    job = make_job(tmp_path, transcript(said, duration=9.0), scene__scene={**SCENE, "voices": seen})
-    plan = {**PLAN, "content_type": "talking", "characters": ["女性", "男性"]}
-    loc = localized(
-        "男の人の身長って大事？",
-        "身長、絶対！",
-        "体重計に乗って",
-        "逃げないで乗ってよ",
-        "なんで逃げるの？",
-        "ダブルスタンダードだね",
-    )
-    labels = {
-        "lines": [{"id": i, "key": True} for i in range(1, 7)],
-        "voices": [{"voice": "S1", "label": "男性"}, {"voice": "S2", "label": "女性"}],
-    }
-    out = _written([], captions=[])
-    with fake_slots([plan, *loc, labels, out, NOFACT, NOSHORT]) as (slots, fake):
-        r = write_script(job, slots, "ja", voiceover="none")
-        prompts = fake.prompts()
-    # The voice the camera never showed keeps a neutral label, whatever the model picked for it.
-    assert [(v["id"], v["label"]) for v in r["voices"]] == [("S1", "A"), ("S2", "女性")]
-    assert [(d["voice"], d["speaker"]) for d in r["dialogue"]][:2] == [("S1", "A"), ("S2", "女性")]
-    assert {d["speaker"] for d in r["dialogue"] if d["voice"] == "S1"} <= {"A"}
-    assert r["voices"][0]["seconds"] > r["voices"][1]["seconds"] and "A" in r["characters"]
-    prompt = next(p for p in prompts if p.startswith("Read the on-screen dialogue"))
-    assert "(voice S2) Height, 100%." in prompt and "- S1: not seen on screen" in prompt
-    assert "- S2: woman, white top" in prompt
-
-
-def test_qa_warns_about_two_voices_with_one_label():
-    two = {"voices": [{"id": "S1", "label": "女性"}, {"id": "S2", "label": "女性"}]}
-    (found,) = check_voices(two)
-    assert found["severity"] == "warn" and "女性" in found["detail"]
-    assert check_voices({"voices": [{"id": "S1", "label": None}]}) == [] and check_voices({}) == []
-
-
 # ---------- what the camera saw ----------
 
 
@@ -239,18 +185,19 @@ def test_proposed_classes_never_zoom():
 @pytest.mark.parametrize("layout", [Layout(), Layout(top=250, bottom=90)])
 def test_speaker_subtitles_stand_at_three_quarters_and_grow_upwards(layout):
     cues = [
-        {"start": 0, "end": 1, "text": "短い", "speaker": "A"},
-        {"start": 2, "end": 3, "text": "二行になる長い台詞の一行目\n二行目もある", "speaker": "B"},
+        {"start": 0, "end": 1, "text": "短い", "person": "P1"},
+        {"start": 2, "end": 3, "text": "二行になる長い台詞の一行目\n二行目もある", "person": "P2", "speaker": "B"},
     ]
-    ass = build_ass(cues, "ja", 4, layout=layout)
+    ass = build_ass(cues, "ja", 4, layout=layout, people={"P1": "#FFFFFF", "P2": "#69CEFF"})
+    assert "B:" not in ass  # no name over speech, not even from an older script
     bottoms = []
     for row in ass.splitlines():
         if ",Dialogue,," not in row:
             continue
         y = int(row.split("\\pos(540,")[1].split(")")[0])
         head = row.split("}", 1)[0]
-        size = int(head.split("\\fs")[1]) if "\\fs" in head else 82
-        height = (row.count("\\N") + 0.6) * size + 24
+        size = int(head.split("\\fs")[1].split("\\")[0]) if "\\fs" in head else 82
+        height = (row.count("\\N") + 1) * size + 24
         bottoms.append(y + height / 2)
         assert y - height / 2 >= centre_zone(layout)[1] - 4  # sizes are rounded
     assert len(bottoms) == 2 and all(0.75 * 1920 <= b <= 0.78 * 1920 for b in bottoms)

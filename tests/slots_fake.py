@@ -120,7 +120,13 @@ class FakeLlama:
                             200,
                             {
                                 "model": model,
-                                "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "message": {"role": "assistant", "content": content},
+                                        "finish_reason": "stop",
+                                    }
+                                ],
                                 "usage": {"prompt_tokens": 20, "completion_tokens": 10},
                                 "timings": TIMINGS,
                             },
