@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -117,7 +118,7 @@ def world(tmp_path):
             return self.call(method, path, body, {k: v for k, v in h.items() if v is not None}, **more)
 
     w = World()
-    w.orch, w.logs, w.signer = orch, logs, signer
+    w.orch, w.logs, w.signer, w.proxy = orch, logs, signer, proxy
     yield w
     server.shutdown()
     server.server_close()
@@ -170,6 +171,14 @@ def test_a_write_passes_and_is_logged_with_field_names_only(world):
     assert line["fields"] == ["edit.subtitles.primary", "edit.voice.ja.speed"]
     assert "#FF00AA" not in json.dumps(world.logs)
     assert "media-src 'self' blob:" in headers["Content-Security-Policy"]
+
+
+def test_the_write_is_logged_before_the_answer_reaches_the_page(world):
+    """The line was written after the answer had been streamed, so a reader could miss it (a flaky test)."""
+    fast = world.logs.append
+    world.proxy.log = lambda line: (time.sleep(0.2), fast(line))
+    assert world.write("PATCH", f"{API}/classes/cats", b'{"name": "x"}')[0] == 200
+    assert world.logs and world.logs[-1]["fields"] == ["name"]
 
 
 def test_the_preview_text_is_not_logged(world):

@@ -13,7 +13,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from lss.brain.script import SFX_TAGS
 from lss.mcp_gateway.media import MediaLinks
 from lss.orchestrator.errors import StageError
 from lss.orchestrator.http import call_json
@@ -25,9 +24,12 @@ CLASS_ID = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 NO_UPLOAD = "YouTube upload is a mock: an approved video goes to the owner's library and nothing is published."
 NO_LINKS = "Video links are off (MCP_MEDIA_KEY is not set)."
 EDIT_HELP = (
-    "optional edit setup; what is missing comes from the class 'cats': voice {ja, en}, subtitles {font, primary, "
-    "outline, accent, size_scale}, sound {sfx_tags, sfx_max, sfx_volume, duck_db}, prompts {persona, highlight, "
-    "script, metadata}. See get_class for an example."
+    "optional edit setup; what is missing comes from the class 'cats'. Parts: voice {ja, en}; subtitles {font, "
+    "primary, outline, accent, size_scale}; sound {sfx: {category: 'all' or [clip ids]}, sfx_max, sfx_volume, "
+    "duck_db}; music {bgm: {category: 'all' or [clip ids]}, volume, duck_db, fade_sec}; frame {background, "
+    "corner_radius_pct}; effects {cut, punch_in {on, scale, at}, text, keywords, title, shake}; prompts {writer, "
+    "persona, highlight, script, metadata}. Sound categories, fonts, effect choices and limits: list_options "
+    "(sounds, edit_options). See get_class for an example."
 )
 APPROVE_TIMEOUT = 90.0  # older orchestrators copied the video before answering
 INSTRUCTIONS = (
@@ -63,6 +65,12 @@ def _class(class_id: str) -> str:
     if not CLASS_ID.match(class_id):
         raise ToolError("class_id is not valid: 2-32 characters a-z, 0-9 and '-', starting with a letter")
     return class_id
+
+
+def _category(found: dict) -> dict:
+    """A sound category without the clips' checksums and times: what a class selection needs."""
+    keep = {k: found[k] for k in ("id", "name", "description", "builtin") if k in found}
+    return keep | {"clips": [c["id"] for c in found.get("clips", [])]}
 
 
 def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str, str] | None = None) -> MCPServer:
@@ -143,8 +151,16 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
 
     @mcp.tool(annotations=read_only)
     def list_options() -> dict[str, Any]:
-        """What a job request may contain: languages, limits, request schema and sound effect tags."""
-        return {**ask("GET", "/options"), "sfx_tags": list(SFX_TAGS), "upload": NO_UPLOAD}
+        """What a job request may contain (languages, limits, request schema), and what a class edit may choose:
+        `sounds` = the sound categories ({sfx: [...], bgm: [...]}, each with id, name, description and clip ids) for
+        edit.sound.sfx and edit.music.bgm; `edit_options` = fonts, voice references, effect choices and limits."""
+        sounds = ask("GET", "/sounds")
+        return {
+            **ask("GET", "/options"),
+            "sounds": {kind: [_category(c) for c in found] for kind, found in sounds.items()},
+            "edit_options": ask("GET", "/render/options"),
+            "upload": NO_UPLOAD,
+        }
 
     # ---------- classes ----------
     @mcp.tool(annotations=read_only)
@@ -154,8 +170,9 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
 
     @mcp.tool(annotations=read_only)
     def get_class(class_id: str) -> dict[str, Any]:
-        """One class in full: what fits, voice, subtitle colours, sound and prompts. `samples`: jobs whose frame shows
-        what such a video looks like; a proposed class has `proposed_from`, the held jobs it was written for."""
+        """One class in full: what fits, voice, subtitles, sound, music, frame, effects and prompts. `samples`: jobs
+        whose frame shows what such a video looks like; a proposed class has `proposed_from`, the held jobs it was
+        written for."""
         return ask("GET", f"/classes/{_class(class_id)}")
 
     @mcp.tool(annotations=change)

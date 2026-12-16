@@ -57,6 +57,36 @@ def test_from_a_held_video_to_a_review(orch, client):
     assert ok(client, "get_result", job_id="j1")["class_id"] == "cats"
 
 
+def test_options_offer_the_sound_categories_and_the_edit_choices(client):
+    options = ok(client, "list_options")
+    assert "sfx_tags" not in options
+    sfx = {c["id"]: c for c in options["sounds"]["sfx"]}
+    assert {"surprise", "funny", "pop"} <= set(sfx) and sfx["funny"]["clips"] == ["boing", "laugh-short"]
+    assert {c["id"] for c in options["sounds"]["bgm"]} >= {"upbeat", "calm"}
+    assert "flash" in options["edit_options"]["effects"]["cut"] and options["edit_options"]["fonts"]
+
+
+def test_every_current_edit_part_goes_through(client):
+    edit = {
+        "sound": {"sfx": {"funny": ["boing"], "surprise": "all"}, "sfx_max": 2},
+        "music": {"bgm": {"calm": "all"}, "volume": 0.2},
+        "frame": {"background": "#101010", "corner_radius_pct": 8},
+        "effects": {"cut": "flash", "punch_in": {"on": True, "scale": 1.1, "at": "keywords"}, "text": "pop"},
+        "prompts": {"writer": "room", "persona": "dry"},
+    }
+    ok(client, "add_class", class_id="dogs", name="Dogs", description="dogs doing things", edit=edit)
+    got = ok(client, "get_class", class_id="dogs")["effective"]
+    assert got["sound"]["sfx"] == edit["sound"]["sfx"] and got["music"]["bgm"] == {"calm": "all"}
+    assert got["frame"]["corner_radius_pct"] == 8 and got["effects"]["punch_in"]["at"] == "keywords"
+    assert got["prompts"]["writer"] == "room"
+    ok(client, "update_class", class_id="dogs", edit={"effects": {"cut": "zoom"}, "prompts": {"writer": "default"}})
+    got = ok(client, "get_class", class_id="dogs")["effective"]
+    assert got["effects"]["cut"] == "zoom" and got["prompts"]["writer"] == "default"
+    assert "not in the library" in str(
+        tool(client, "update_class", class_id="dogs", edit={"sound": {"sfx": {"nope": "all"}}})
+    )
+
+
 def test_mistakes_are_explained(client):
     assert "exists" in str(tool(client, "add_class", class_id="cats", name="Cats", description="x"))
     out = tool(client, "update_class", class_id="cats", edit={"subtitles": {"primary": "red"}})

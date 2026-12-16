@@ -20,10 +20,9 @@ cloudflared-mcp ──► mcp-gateway (checks the JWT again) ──► orchestra
 | `get_status` | `status`, `stage`, `progress`, `message`, `eta_sec`, `class_id`; `out_of_class` (no class fits, [classes.md](classes.md)) comes with `reason` and `expected_class` |
 | `get_result` | Class, title, description, hashtags, subtitles, narration, commentary, credits, review state and history; `video_url`, `thumbnail_url`, `media_expires_at` |
 | `cancel_job` | Stop a job and delete its files (marked destructive, so clients ask first) |
-| `list_options` | Languages, limits, request schema, SFX tags |
-
+| `list_options` | Languages, limits, request schema; `sounds`: the sound categories (`{sfx: [...], bgm: [...]}`, each `{id, name, description, builtin, clips: [clip ids]}`, [sounds.md](sounds.md)); `edit_options`: fonts, voice references, effect choices and limits (the orchestrator's `/render/options`) |
 | `list_classes`, `get_class` | Classes (edit presets): what fits, edit setup, `version`, `updated_at` |
-| `add_class`, `update_class` | Add a class (always as `draft`) or change one. Held videos are checked again automatically |
+| `add_class`, `update_class` | Add a class (always as `draft`) or change one. Held videos are checked again automatically. `edit` takes the parts of [classes.md](classes.md): `voice`, `subtitles`, `sound` (`sfx`: category → `"all"` or clip ids), `music` (`bgm`), `frame`, `effects`, `prompts` (incl. `writer`) |
 | `list_reviews` | Finished videos by review status (`pending` by default), newest first, grouped by class, with links. `limit` up to 50, `cursor` |
 | `approve_video` | Answers at once with `review: "approving"`; the server then moves the video to the library and deletes the job folder, source video included (marked destructive). Poll `list_reviews`/`get_result` |
 | `reject_video` | Keep the files and record the `reason` (required) |

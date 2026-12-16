@@ -253,3 +253,111 @@ def test_no_room_in_time_gives_back_the_queue_entry(broker):
             pass
     assert e.value.code == "no_gpu_lease"
     assert broker.b.status()["queue"] == []
+
+
+# ---------- end to end: editor request -> orchestrator -> broker over HTTP ----------
+class FakeStages:
+    """What service.tts_preview needs of the pipeline stages; the tts client waits on `gate` while it speaks."""
+
+    def __init__(self, loaded: bool, gate: threading.Event, speaking: threading.Event):
+        self.urls = {"tts": "http://tts:8093"}
+        self.loaded, self.gate, self.speaking = loaded, gate, speaking
+        outer = self
+
+        class TtsClient:
+            def __init__(self, url, api_key=None, timeout=None):
+                pass
+
+            def speech(self, text, voice, preview=False):
+                assert preview is True
+                outer.speaking.set()
+                outer.gate.wait(10)
+                return WAV, {}
+
+        self.libs = type("Libs", (), {"use": staticmethod(lambda name: TtsClient)})()
+
+    def lane(self, stage):
+        return ["gpu3"]
+
+    def call(self, method, url, body, timeout=None):
+        assert url == "http://tts:8093/health"
+        return {"loaded": self.loaded}
+
+
+@pytest.fixture
+def e2e(tmp_path, monkeypatch, broker):
+    from lss.gpu.server import make_server as broker_server
+    from lss.orchestrator.service import tts_preview
+
+    unloaded: list[str] = []
+    broker.b._unload = lambda url, body: unloaded.append(url) or "ok"
+    gpu_server = broker_server(broker.b, "127.0.0.1", 0)
+    threading.Thread(target=gpu_server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LSS_GPU_BROKER_URL", f"http://127.0.0.1:{gpu_server.server_address[1]}")
+    servers = [gpu_server]
+
+    def start(loaded: bool):
+        gate, speaking = threading.Event(), threading.Event()
+        runner = make_runner(tmp_path)
+        preview = tts_preview(tmp_path, FakeStages(loaded, gate, speaking))
+        orch = Orchestrator(runner.store, runner, max_queue=3, idle_sec=0.02, preview=preview)
+        server = make_server("orchestrator", orch.route, "127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        servers.append(server)
+        answers: list[bytes] = []
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/tts/preview",
+            data=json.dumps({"lang": "ja", "voice": VOICE}).encode(),
+            method="POST",
+        )
+
+        def send():
+            with urllib.request.urlopen(req, timeout=20) as r:
+                answers.append(r.read())
+
+        t = threading.Thread(target=send)
+        t.start()
+        assert speaking.wait(10)
+        return gate, t, answers
+
+    yield start, unloaded
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def tts_lease(broker):
+    found = [x for x in broker.b.status()["gpus"]["gpu3"]["leases"] if x.get("owner") == "tts"]
+    assert len(found) == 1
+    return found[0]
+
+
+def test_e2e_a_new_preview_lease_is_busy_until_it_has_spoken(e2e, broker):
+    start, unloaded = e2e
+    gate, t, answers = start(loaded=False)
+    tts = tts_lease(broker)
+    assert tts["busy"] and tts["priority"] == PRIORITY
+    other = ask(broker, 9000)  # needs the tts model's room
+    broker.b.schedule()
+    assert broker.b.get(other["id"])["state"] == "queued" and unloaded == []  # busy: never evicted mid-preview
+    gate.set()
+    t.join(10)
+    assert answers == [WAV]
+    assert not tts_lease(broker)["busy"]  # stays loaded, free to evict now
+    broker.b.schedule()
+    assert broker.b.get(other["id"])["state"] == "active" and unloaded == ["http://tts:8093/unload"]
+
+
+def test_e2e_an_idle_resident_is_marked_busy_for_the_preview_and_cleared(e2e, broker):
+    resident = ask(broker, 7500, owner="tts", purpose="tts", ttl_sec=0, unload_url="http://tts:8093/unload")
+    start, unloaded = e2e
+    gate, t, answers = start(loaded=True)
+    assert broker.asked == [] and broker.b.get(resident["id"])["busy"]
+    other = ask(broker, 9000)
+    broker.b.schedule()
+    assert broker.b.get(other["id"])["state"] == "queued" and unloaded == []
+    gate.set()
+    t.join(10)
+    assert answers == [WAV] and not broker.b.get(resident["id"])["busy"]
+    broker.b.schedule()
+    assert broker.b.get(other["id"])["state"] == "active" and unloaded == ["http://tts:8093/unload"]

@@ -23,6 +23,19 @@ class FakeOrchestrator:
             return 200, {"status": "ok"}
         if (method, path) == ("GET", "/options"):
             return 200, {"target_langs": ["ja", "en"], "limits": {"clip_count": 1}}
+        if (method, path) == ("GET", "/sounds"):
+            clip = {"id": "pop", "name": "pop", "duration_sec": 0.2, "sha256": "0" * 64, "builtin": True, "added_at": 0}
+            pop = {
+                "id": "pop",
+                "kind": "sfx",
+                "name": "Pop",
+                "description": "appears",
+                "builtin": True,
+                "clips": [clip],
+            }
+            return 200, {"sfx": [pop], "bgm": []}
+        if (method, path) == ("GET", "/render/options"):
+            return 200, {"fonts": ["Noto Sans CJK JP"], "effects": {"cut": ["none", "flash"]}, "limits": {}}
         if (method, path) == ("POST", "/jobs"):
             return 202, {"job_id": JOB_ID, "status": "queued"}
         m = re.match(r"^/jobs/([^/]+)(?:/(result|cancel))?$", path)
