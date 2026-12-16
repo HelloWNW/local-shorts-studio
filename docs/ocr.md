@@ -105,7 +105,7 @@ Local use: `uv pip install -p .venv -e '.[ocr]'`, then `python services/orchestr
 ## Cost
 
 Detector input at most 480 px (640 found the same subtitle lines, slower); a changed part is looked at at the decoded
-size. Median of three runs in the orchestrator image limited to 2 CPUs: 8-18 s clips in 7-16 s, a 56 s clip in 38 s
+size. Median of three runs in the orchestrator image limited to 2 CPUs: 8-18 s clips in 5-12 s, a 56 s clip in 41 s
 (sampling at 5 fps, as before, took 25 s and missed short words). The budget of 30 s for a 60 s clip is **not met** for
 long clips with much changing text.
 
