@@ -172,7 +172,7 @@ def test_run_job_folder_starts_after_fetch_and_can_be_repeated(local, bundle):
 
 def test_run_from_a_later_stage(local, bundle):
     assert main(["run", str(bundle), "--from", "render"]) == 0
-    assert local.stages.calls == ["render"]
+    assert local.stages.calls == ["render", "qa"]
     assert main(["run", URL, "--from", "render"]) == 2
 
 

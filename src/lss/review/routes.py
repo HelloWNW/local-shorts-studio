@@ -88,7 +88,9 @@ class ReviewRoutes:
 
     def media(self, job_id: str, name: str) -> Answer:
         row = self.reviews.store.get(job_id)
-        if row is None or name not in JOB_MEDIA or row["status"] != st.SUCCEEDED:
+        # A job the quality check failed keeps its last video, so that it can be watched.
+        watchable = row and (row["status"] == st.SUCCEEDED or (row["error"] or {}).get("code") == "qa_failed")
+        if name not in JOB_MEDIA or not watchable:
             return self._missing()
         if row["library_path"]:
             moved = error("moved_to_library", BAD_INPUT, "the video was approved and is in the library")

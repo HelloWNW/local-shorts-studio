@@ -103,6 +103,7 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            the top 5; falls back to yt-dlp with warning comments_anonymous; compose/fetch-sessions.yaml)
   mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), media.py (signed /m/ links), auth.py
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
+  qa/                      last stage: checks the video and its texts, sends model faults back to subs/script (docs/qa.md)
   review/                  approve (answers at once, copies in the background) -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,
                            library.py, routes.py (reviews, media with Range, /system), youtube.py (mock); docs/mcp.md
   monitor/                 web page of queue, GPUs and timeline (:8097, /monitor/): jobs.py (job folders),
@@ -159,6 +160,7 @@ The benchmark is the only running code. `run_candidate.sh` starts a llama.cpp co
 ## Key Files
 
 - `README.md`: full design; the source of truth for the planned system (sections 4, 5, 14)
+- `docs/qa.md`: automatic quality check after render: checks, retries with feedback, `qa_failed`
 - `docs/classes.md`: classes: file format, how classify decides, held jobs, HTTP API
 - `docs/fetch-platforms.md`: Phase 2 per-platform fetch results (works / needs cookies / fails)
 - `docs/research/comments-x-tiktok.md`: how to get X and TikTok comments with reply trees (#22)

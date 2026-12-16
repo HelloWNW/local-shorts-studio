@@ -327,6 +327,7 @@ class Reviews:
             "description": result.get("description") or clip.get("description"),
             "hashtags": result.get("hashtags") or [],
             "duration_sec": clip.get("duration_sec"),
+            "qa": result.get("qa"),
             "target_lang": row["request"].get("target_lang"),
             "source_url": source_url,
             "uploader": uploader,

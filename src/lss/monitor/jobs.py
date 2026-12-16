@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from lss.orchestrator import store as st
 from lss.orchestrator.runner import PLAN, STAGES
 from lss.orchestrator.scheduler import NEEDS
+from lss.qa.report import summary as qa_summary
 
 JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 ORDER = tuple(s for group in PLAN for s in group)
@@ -154,6 +155,7 @@ class Jobs:
             "eta_sec": 0 if status in st.FINAL else round(remaining),
             "warnings": [str(w)[:200] for w in (row.get("warnings") or [])[:4]],
             "error": failure,
+            "qa": qa_summary(self.dir / job_id),
             "stages": stages,
         }
 

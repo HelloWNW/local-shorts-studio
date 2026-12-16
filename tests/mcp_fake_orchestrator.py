@@ -16,6 +16,7 @@ class FakeOrchestrator:
     def __init__(self):
         self.calls: list[tuple[str, str, object]] = []
         self.done = True
+        self.error: dict | None = None  # the error of the job in GET /jobs/<id>
 
     def route(self, method: str, path: str, body: object) -> tuple[int, dict]:
         self.calls.append((method, path, body))
@@ -48,6 +49,8 @@ class FakeOrchestrator:
                 return 409, error("not_ready", "bad_input", "job is running")
             clip = {"title": "fake", "file": "out/final.mp4", "subtitles": "", "subtitles_lang": "ja"}
             return 200, {"job_id": JOB_ID, "clips": [clip], "notes": "Paths are relative.", "warnings": []}
+        if self.error:
+            return 200, {"job_id": JOB_ID, "status": "failed", "stage": "qa", "error": self.error}
         return 200, {"job_id": JOB_ID, "status": "running", "stage": "asr", "progress": 0.1}
 
 

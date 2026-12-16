@@ -87,6 +87,7 @@ class Libraries:
     scene: Callable[..., dict] | None = None
     locate: Callable[..., dict] | None = None
     ocr: Callable[..., dict] | None = None
+    qa: Callable[..., dict] | None = None
     script: Callable[..., dict] | None = None
     shorten: Callable[..., str] | None = None
     captions: Callable[..., list[dict]] | None = None
@@ -106,6 +107,7 @@ class Libraries:
         "scene": ("lss.brain", "describe_scene"),
         "locate": ("lss.brain", "locate_subjects"),
         "ocr": ("lss.ocr", "run_ocr"),
+        "qa": ("lss.qa.stage", "run_qa"),
         "script": ("lss.brain", "write_script"),
         "shorten": ("lss.brain", "shorten"),
         "captions": ("lss.brain", "narration_captions"),
@@ -275,6 +277,15 @@ class PipelineStages:
         if not (ctx.dir / "out" / "final.mp4").is_file():
             raise StageError("no_output", INTERNAL, "render reported success but out/final.mp4 is missing")
         return out
+
+    def _qa(self, ctx: JobContext) -> dict:
+        """The last check (CPU, in this process). A fault of a text goes back to the stage that wrote it."""
+        report = self.libs.use("qa")(ctx.dir)
+        if report["retrying"]:
+            return {"rewind": report["retrying"]}
+        if report["result"] == "failed":  # the job's files stay, so the video can be watched
+            raise StageError("qa_failed", INTERNAL, report["message"])
+        return {}
 
     def _make_room(self, task: str) -> None:
         """Unload the LLM from the GPU this task prefers (README §5.5), so both fit on a shared card."""

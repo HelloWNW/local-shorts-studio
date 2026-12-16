@@ -10,6 +10,7 @@ from pathlib import Path
 from lss.asr.srt import to_srt
 from lss.classes.model import job_edit
 from lss.config import Config
+from lss.qa.feedback import note as qa_note
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import match_speech, on_screen, plan, speech_matches, translated, zones
 from lss.subs.burned import units as overlay_units
@@ -139,6 +140,8 @@ def run_subs(
     if foreign or to_translate:
         situation = job_situation(job_dir)
         translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
+        if isinstance(translator, LocalLlmTranslator):
+            translator.feedback = qa_note(job_dir, "subs")
         t1 = time.monotonic()
         said, read = translate_lines(translator, [units[i] for i in foreign], overlay_units(burned or []), lang, rules)
         for i, text in zip(foreign, said, strict=True):

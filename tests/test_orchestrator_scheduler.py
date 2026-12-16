@@ -34,6 +34,7 @@ LANES = {
     "tts": ("gpu3", "tts"),
     "fit": ("gpu3", "tts"),
     "render": ("render", "render"),
+    "qa": ("qa", "qa"),
 }
 STAGE_SEC = 0.1  # long enough that bookkeeping between stages does not matter
 
@@ -277,7 +278,7 @@ def test_models_that_fit_together_run_side_by_side_and_the_oldest_job_goes_first
     starts = {(job, stage): a for a, _, job, stage in stages.spans}
     asr_done = max(b for _, b, _, stage in stages.spans if stage == "asr")
     assert starts["a", "reframe"] < asr_done
-    assert {t["lane"] for t in rows["a"]["timings"].values()} == {"net", "ocr", "gpu1", "gpu2", "gpu3", "render"}
+    assert {t["lane"] for t in rows["a"]["timings"].values()} == {"net", "ocr", "gpu1", "gpu2", "gpu3", "render", "qa"}
     for stage in ("script", "tts", "render"):
         assert [job for _, _, job, s in sorted(stages.spans) if s == stage] == ["a", "b", "c", "d"]
     # fit needs nothing but its turn on the tts lane: it must not wait for the other jobs' voices

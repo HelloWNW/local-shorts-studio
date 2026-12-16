@@ -28,7 +28,7 @@ from lss.orchestrator.errors import (
 from lss.orchestrator.leases import NoLeases
 from lss.orchestrator.request import JobRequest
 from lss.orchestrator.result import build_result, fingerprint, read_json
-from lss.orchestrator.scheduler import Scheduler
+from lss.orchestrator.scheduler import Scheduler, downstream
 from lss.orchestrator.share import copy_stage
 from lss.orchestrator.store import JobStore
 
@@ -55,12 +55,13 @@ STAGES: dict[str, StageSpec] = {
     "tts": StageSpec(1200, 30, "Recording the narration", gpu=True),
     "fit": StageSpec(1200, 10, "Fitting the narration to the clip", gpu=True),
     "render": StageSpec(jobscope.STAGE_SEC["render"], 40, "Rendering the video"),
+    "qa": StageSpec(600, 10, "Checking the finished video"),
 }
 # The plan and the order stages are listed in; what really runs side by side follows scheduler.NEEDS and the lanes.
 # The chain ends at out/final.mp4. Delivery (YouTube upload) is added here later as one more stage after render.
 PLAN: tuple[tuple[str, ...], ...] = (
     ("fetch",), ("asr",), ("classify",), ("highlight",), ("reframe",), ("scene", "ocr"), ("subs", "locate"),
-    ("script",), ("tts",), ("fit",), ("render",),
+    ("script",), ("tts",), ("fit",), ("render",), ("qa",),
 )  # fmt: skip
 
 
@@ -296,6 +297,9 @@ class JobRunner:
         timing |= {k: out[k] for k in ("device", "model", "backend", "engine", "gpu") if out.get(k)}
         if name == "classify":
             self.store.update(ctx.job_id, class_id=out.get("class_id"))
+        if back := out.get("rewind"):  # the quality check: a text stage and what follows it run again
+            self._rewind(ctx, name, timing, back)
+            return
         # render takes its own lease
         inside = (out.get("timings") or {}).get("gpu_wait_sec")
         inside = inside if isinstance(inside, int | float) else 0.0
@@ -310,6 +314,13 @@ class JobRunner:
         )
         if name == "classify" and "class_id" in out and out["class_id"] is None:
             raise OutOfClass
+
+    def _rewind(self, ctx: JobContext, name: str, timing: dict, back: str) -> None:
+        with self.store._lock:  # nobody sees the job as done in between
+            self.store.finish_stage(ctx.job_id, name, timing, [])
+            self.store.rewind(ctx.job_id, [back, *downstream(back)])
+        self._write_job(ctx)
+        log("rewind", job_id=ctx.job_id, stage=name, back_to=back)
 
     def _finish_stage(
         self,

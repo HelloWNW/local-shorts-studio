@@ -52,6 +52,7 @@ from lss.orchestrator.request import TARGET_LANGS, JobRequest, SubmitRequest
 from lss.orchestrator.runner import STAGES, JobRunner, log, progress_of, remove_outputs
 from lss.orchestrator.scheduler import Scheduler
 from lss.orchestrator.store import JobStore
+from lss.qa.report import summary as qa_summary
 from lss.review.library import Library
 from lss.review.routes import ReviewRoutes
 from lss.review.service import Reviews
@@ -289,6 +290,8 @@ class Orchestrator:
         if job["status"] == st.OUT_OF_CLASS:
             found = decision(self.runner.jobs_dir / job["job_id"])
             out |= {k: found.get(k) for k in ("reason", "expected_class")}
+        if found := qa_summary(self.runner.jobs_dir / job["job_id"]):
+            out["qa"] = found
         return 200, {
             **out,
             "progress": progress,

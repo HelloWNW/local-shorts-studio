@@ -196,6 +196,12 @@ def test_status_result_cancel_options(client, signer, fake):
     assert options["edit_options"]["effects"]["cut"] == ["none", "flash"]
 
 
+def test_status_of_a_failed_quality_check_links_the_video(client, signer, fake):
+    fake.error = {"code": "qa_failed", "message": "quality check failed"}
+    out = call_tool(client, signer, "get_status", {"job_id": JOB_ID})["structuredContent"]
+    assert out["status"] == "failed" and "video_url" in out
+
+
 def test_orchestrator_errors_reach_the_model(client, signer, fake):
     fake.done = False
     out = call_tool(client, signer, "get_result", {"job_id": JOB_ID})

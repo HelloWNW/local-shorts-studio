@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from lss.asr.srt import to_srt
+from lss.qa.report import summary as qa_summary
 
 TTS_CREDIT = "Irodori-TTS (Aratako, MIT)"
 
@@ -89,6 +90,7 @@ def build_result(job_dir: Path, job: dict) -> dict:
         "class_version": class_version,
         **{k: clip[k] for k in ("title", "description", "hashtags")},
         "clips": [clip],
+        "qa": qa_summary(job_dir),
         "notes": "File paths are relative to the job folder.",
         "warnings": job["warnings"],
     }
