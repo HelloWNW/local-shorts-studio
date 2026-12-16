@@ -1,0 +1,50 @@
+{
+  "id": "commentary",
+  "name": "Commentary",
+  "status": "draft",
+  "fit": {
+    "description": "Videos with an outcome to guess: something is tried, built or about to happen, and the result comes near the end.",
+    "include": [
+      "a setup that lets the narrator predict",
+      "a visible result late in the clip"
+    ],
+    "exclude": [
+      "videos with no change or outcome",
+      "long talking videos"
+    ]
+  },
+  "edit": {
+    "subtitles": {
+      "font": "Noto Sans CJK JP",
+      "primary": "#FFFFFF",
+      "outline": "#1A0B2E",
+      "accent": "#FF2E63",
+      "size_scale": 1.15
+    },
+    "frame": {
+      "layout": "bands",
+      "background": "#14061F",
+      "corner_radius_pct": 4
+    },
+    "effects": {
+      "cut": "zoom",
+      "punch_in": {
+        "on": true,
+        "scale": 1.08,
+        "at": "keywords"
+      },
+      "text": "pop",
+      "keywords": "colour_scale",
+      "title": "slide",
+      "shake": false
+    },
+    "prompts": {
+      "writer": "default",
+      "focus": "実況中継スタイルの解説チャンネル。機転の利く解説者が序盤で予想を立て、展開に合わせて潔く言い直していく。深紅のアクセントの2行見出しで劇場的に始め、ゴシック体の太い字幕がテンポよく跳ねる。結果は起きる瞬間まで明かさず、元の音の見せ場では実況を止めて聞かせる。",
+      "persona": "語り手は実況席の機転の利く解説者。序盤で自信満々に展開を予想し、映像が進むにつれてその予想を潔く、笑いを交えて修正していく。外れても言い訳せず、自分の読み違いを楽しむ。",
+      "highlight": "全体で90秒前後に収まる区間を選ぶ。序盤に予想を立てられる手がかりがあり、途中で流れが変わり、最後に結果が出る区間を優先する。結果が出る瞬間は区間の後半に置く。",
+      "script": "実況らしい短い話し言葉の日本語で書く。一文は短く、テンポよく。序盤で映像に見える手がかりから具体的な予想を一つ言い、展開が変わった所で『いや、待って』のように予想を言い直す。予想も修正も、画面で実際に起きたことを根拠にした自分の意見にする。確かめられないこと(名前、場所、理由、気持ちの断定)は事実として言わない。結末やオチは起きる瞬間まで明かさず、先回りして言わない。元の音声(声、物音、反応)が効く所では実況を止めて聞かせる。意味のある台詞は言い換えずに忠実に訳す。決まり文句の褒め言葉は避ける。",
+      "metadata": "見出しは2行で短く。1行目は予想や問いかけ、2行目は状況を一言で。結末は書かない。確認できない事実を足さない。"
+    }
+  }
+}

@@ -108,7 +108,8 @@ function baseOf(snap) {
   sub.primary = hex(sub.primary, "#FFFFFF");
   sub.outline = hex(sub.outline, "#000000");
   sub.accent = hex(sub.accent, "#FFD400");
-  e.frame = { background: "#000000", corner_radius_pct: 0, ...(e.frame ?? {}) };
+  e.frame = { layout: "bands", background: "#000000", corner_radius_pct: 0, ...(e.frame ?? {}) };
+  e.frame.layout ??= "bands";
   e.frame.background = hex(e.frame.background, "#000000");
   const s = (e.sound ??= {});
   s.sfx_max ??= 4; s.sfx_volume ??= 1; s.duck_db ??= -12;
@@ -119,7 +120,7 @@ function baseOf(snap) {
   const fxDefault = options.effects?.default ?? FX_DEFAULT;
   e.effects = { ...clone(fxDefault), ...fx, punch_in: { ...fxDefault.punch_in, ...defined(fx.punch_in) } };
   e.voice ??= {};
-  e.prompts = { persona: "", highlight: "", script: "", metadata: "", ...(e.prompts ?? {}) };
+  e.prompts = { focus: "", persona: "", highlight: "", script: "", metadata: "", ...(e.prompts ?? {}) };
   for (const k of Object.keys(e.prompts)) e.prompts[k] ??= "";
   return {
     id: snap.id ?? "",
@@ -221,8 +222,8 @@ async function newClass() {
 const BIND = {
   "#f-id": "id", "#f-name": "name", "#f-desc": "fit.description",
   "#f-font": "edit.subtitles.font", "#f-primary": "edit.subtitles.primary", "#f-outline": "edit.subtitles.outline",
-  "#f-accent": "edit.subtitles.accent", "#f-background": "edit.frame.background",
-  "#p-persona": "edit.prompts.persona", "#p-highlight": "edit.prompts.highlight",
+  "#f-accent": "edit.subtitles.accent", "#f-background": "edit.frame.background", "#f-layout": "edit.frame.layout",
+  "#p-focus": "edit.prompts.focus", "#p-persona": "edit.prompts.persona", "#p-highlight": "edit.prompts.highlight",
   "#p-script": "edit.prompts.script", "#p-metadata": "edit.prompts.metadata",
 };
 const NUMBERS = {
@@ -553,6 +554,7 @@ function update() {
   canvas.style.fontFamily = `"${s.font}", ${/serif/i.test(s.font) && !/sans/i.test(s.font) ? "serif" : "sans-serif"}`;
   const [top] = SAMPLE_TEXT[lang];
   $("#pv-top").textContent = top;
+  $("#pv-top").hidden = e.frame.layout === "full_bleed";
   previewEffects();
   for (const [sel, [path, fmt, out]] of Object.entries(NUMBERS)) $(out).textContent = fmt(Number(get(cur.form, path)));
   fitVideo();

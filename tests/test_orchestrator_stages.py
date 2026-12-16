@@ -481,8 +481,8 @@ def test_llm_stages_against_the_real_brain_package(tmp_path):
 
     # The short lines leave quiet stretches: one repair round that changes nothing, then the joke and fact checks.
     story = {"setup": 1, "misdirection": 2, "payoff": 3, "payoff_tells_joke": True, "payoff_keeps_detail": True,
-             "against": [], "angle_line": 3, "restates": [], "title_spoils": False, "title_frames_joke": True,
-             "problem": ""}  # fmt: skip
+             "against": [], "angle_line": 3, "restates": [], "too_early": [], "title_spoils": False,
+             "title_frames_joke": True, "problem": ""}  # fmt: skip
     with fake_slots(text=[plan, written, written, story, {"flagged": []}], vision=[seen]) as (slots, _):
         pipe = PipelineStages(None, urls={})
         pipe._slots = slots  # the scripted LLM instead of the compose slots

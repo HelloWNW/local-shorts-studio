@@ -297,7 +297,7 @@ def build_ass(
     order = list(KINDS)
     colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
     for c in texts:
-        c["label"] = clean_text(str(c.get("speaker") or ""))[:20]
+        c["label"] = "" if c.get("continued") else clean_text(str(c.get("speaker") or ""))[:20]
         size = sizes[KINDS[c["kind"]].style]
         c["box"] = Box(c["start"], c["end"], (c["text"].count("\n") + 1 + bool(c["label"])) * size + 24)
     placed: list[TimedZone] = []

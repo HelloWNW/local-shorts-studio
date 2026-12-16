@@ -156,6 +156,16 @@ def has_words(text: str) -> bool:
 FILLERS = set("uh uhh um umm uhm er erm hm hmm mm mmm mhm えー えーと えっと うーん んー".split())
 
 
+def text_size(text: str) -> int:
+    """Characters a reader reads: no spaces or line breaks."""
+    return sum(not c.isspace() for c in clean_text(text))
+
+
+def reading_sec(text: str, rules: LineRules) -> float:
+    """Shortest time a text must stay up to be read at the comfortable speed (and at least `min_sec`)."""
+    return max(rules.min_sec, text_size(text) / rules.chars_per_sec)
+
+
 def is_spoken(text: str) -> bool:
     """False for text that says nothing: only punctuation, sound notes like [music] or *purring*, or only fillers."""
     text = re.sub(r"\[[^\]]*\]|\([^)]*\)|（[^）]*）|\*[^*]*\*|♪[^♪]*♪", " ", clean_text(text))

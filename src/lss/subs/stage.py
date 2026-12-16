@@ -12,6 +12,7 @@ from lss.classes.model import job_edit
 from lss.config import Config
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import on_screen, plan, split_repeated, translated, zones
+from lss.subs.burned import units as overlay_units
 from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for
 from lss.subs.situation import Situation, situation_from
@@ -152,12 +153,11 @@ def run_subs(
         situation = job_situation(job_dir)
         translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
         t1 = time.monotonic()
-        seen = [Unit(e["start"], e["end"], e["source_text"], e["source_lang"]) for e in to_translate]
-        said, read = translate_lines(translator, [units[i] for i in foreign], seen, lang, rules)
+        said, read = translate_lines(translator, [units[i] for i in foreign], overlay_units(burned or []), lang, rules)
         for i, text in zip(foreign, said, strict=True):
             texts[i] = text
         if to_translate:
-            burned = translated(burned or [], read)
+            burned = translated(burned or [], read, lang)
         translate_sec = time.monotonic() - t1
         backend = translator.name
     cues = build_cues(units, texts, rules, end - start)

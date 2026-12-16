@@ -1,0 +1,343 @@
+{
+ "source": "review build 4ec8934, twingo-default (text and times only)",
+ "duration_sec": 19.167,
+ "voice": [
+  {
+   "i": 0,
+   "start": 0.0,
+   "end": 1.888,
+   "tempo": 1.0
+  },
+  {
+   "i": 1,
+   "start": 2.65,
+   "end": 4.485,
+   "tempo": 1.0
+  },
+  {
+   "i": 2,
+   "start": 6.806,
+   "end": 8.701,
+   "tempo": 1.0
+  },
+  {
+   "i": 3,
+   "start": 10.962,
+   "end": 12.483,
+   "tempo": 1.0
+  },
+  {
+   "i": 4,
+   "start": 15.117,
+   "end": 16.973,
+   "tempo": 1.0
+  }
+ ],
+ "script": {
+  "lang": "ja",
+  "clip_sec": 19.273,
+  "hook_title": [
+   "BMWより大事なもの?",
+   "リストの最後は？"
+  ],
+  "lines": [
+   {
+    "start": 0.0,
+    "end": 2.5,
+    "text": "BMWより大事なもの",
+    "kind": "intro"
+   },
+   {
+    "start": 2.65,
+    "end": 6.656,
+    "text": "ブルーのルノー・ツインゴが主役です。",
+    "kind": "comment"
+   },
+   {
+    "start": 6.806,
+    "end": 10.812,
+    "text": "君、完全に車に負けてる。",
+    "kind": "critique"
+   },
+   {
+    "start": 10.962,
+    "end": 14.967,
+    "text": "BMWも負けるかもね。",
+    "kind": "comment"
+   },
+   {
+    "start": 15.117,
+    "end": 19.273,
+    "text": "リストに書かれた意外なものとは？",
+    "kind": "outro"
+   }
+  ],
+  "captions": [
+   {
+    "start": 0.0,
+    "end": 0.944,
+    "text": "BMWより",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 0.944,
+    "end": 1.888,
+    "text": "大事なもの",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 2.65,
+    "end": 3.109,
+    "text": "ブルーの",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 3.109,
+    "end": 4.026,
+    "text": "ルノー・ツインゴが",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 4.026,
+    "end": 4.485,
+    "text": "主役です",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 6.806,
+    "end": 7.943,
+    "text": "君、完全に車に",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 7.943,
+    "end": 8.701,
+    "text": "負けてる",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 10.962,
+    "end": 11.57,
+    "text": "BMWも",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 11.57,
+    "end": 12.483,
+    "text": "負けるかもね",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 12.483,
+    "end": 14.083,
+    "text": "青いツインゴ登場",
+    "kind": "reaction",
+    "speaker": null
+   },
+   {
+    "start": 15.117,
+    "end": 16.107,
+    "text": "リストに書かれた",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   },
+   {
+    "start": 16.107,
+    "end": 16.973,
+    "text": "意外なものとは？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   },
+   {
+    "start": 17.091,
+    "end": 18.591,
+    "text": "16Vバッジ",
+    "kind": "emphasis",
+    "speaker": null
+   }
+  ],
+  "dialogue": [],
+  "end_hold_sec": 0.0,
+  "joke_check": null,
+  "fact_check": [
+   {
+    "text": "16Vバッジ",
+    "problem": "speculation on badge meaning",
+    "fix": "16Vバッジ"
+   }
+  ],
+  "warnings": [
+   "joke check skipped: jokecheck: http://llm-a:8080: no reply matching the JSON schema after 3 tries: POST /v1/chat/completions: HTTP 502: model output failed the JSON Schema at /: 'setup' is a required property"
+  ]
+ },
+ "cues": {
+  "lang": "ja",
+  "cues": [],
+  "burned_in": [
+   {
+    "id": 0,
+    "start": 0.0,
+    "end": 11.3,
+    "kind": "subtitle",
+    "source_text": "Christmas List: BMW Twingo YOL",
+    "source_lang": null,
+    "text": "クリスマスリスト：BMW、トゥインゴ、それから、あなた！",
+    "action": "translate",
+    "lines": 4,
+    "line_height": 0.0677,
+    "box": [
+     0.2037,
+     0.2708,
+     0.7778,
+     0.4042
+    ]
+   },
+   {
+    "id": 1,
+    "start": 0.0,
+    "end": 5.1,
+    "kind": "subtitle",
+    "source_text": "Twingo",
+    "source_lang": null,
+    "text": "トゥインゴ",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0604,
+    "box": [
+     0.3815,
+     0.4385,
+     0.6611,
+     0.499
+    ]
+   },
+   {
+    "id": 2,
+    "start": 7.1,
+    "end": 8.3,
+    "kind": "subtitle",
+    "source_text": "Twingo",
+    "source_lang": null,
+    "text": "トゥインゴ",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0583,
+    "box": [
+     0.3815,
+     0.4385,
+     0.6611,
+     0.4969
+    ]
+   },
+   {
+    "id": 3,
+    "start": 7.1,
+    "end": 8.3,
+    "kind": "subtitle",
+    "source_text": "YOL",
+    "source_lang": null,
+    "text": "あなた",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.1083,
+    "box": [
+     0.2352,
+     0.4875,
+     0.5778,
+     0.5958
+    ]
+   },
+   {
+    "id": 4,
+    "start": 11.3,
+    "end": 12.7,
+    "kind": "subtitle",
+    "source_text": "DeTW99",
+    "source_lang": null,
+    "text": "D.TW99",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0437,
+    "box": [
+     0.5907,
+     0.6583,
+     0.7556,
+     0.701
+    ]
+   },
+   {
+    "id": 6,
+    "start": 12.7,
+    "end": 14.9,
+    "kind": "subtitle",
+    "source_text": "D.TW99",
+    "source_lang": null,
+    "text": null,
+    "action": "keep",
+    "lines": 1,
+    "line_height": 0.05,
+    "box": [
+     0.2389,
+     0.6062,
+     0.3981,
+     0.6562
+    ]
+   },
+   {
+    "id": 7,
+    "start": 15.9,
+    "end": 16.3,
+    "kind": "subtitle",
+    "source_text": "RENAT",
+    "source_lang": null,
+    "text": "ルノー",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0974,
+    "box": [
+     0.5815,
+     0.4437,
+     0.8259,
+     0.5411
+    ]
+   },
+   {
+    "id": 8,
+    "start": 16.5,
+    "end": 17.3,
+    "kind": "subtitle",
+    "source_text": "16V",
+    "source_lang": null,
+    "text": null,
+    "action": "keep",
+    "lines": 1,
+    "line_height": 0.0594,
+    "box": [
+     0.5407,
+     0.449,
+     0.663,
+     0.5083
+    ]
+   }
+  ]
+ }
+}

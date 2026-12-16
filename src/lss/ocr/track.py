@@ -226,11 +226,37 @@ def kind_of(text: str, boxes: Sequence[Box], lines: int, start: float, end: floa
     return "title" if duration > 0 and shown >= TITLE_SEC and shown >= TITLE_SHARE * duration else "subtitle"
 
 
+def states(seen: Sequence[tuple[float, Box, str, float, int]], start: float, text: str) -> list[dict]:
+    """The versions of a block that grows line by line (a list written item by item, a caption that adds a line):
+    [{t, text}], each from the first frame that shows all of its lines (the first from `start`). A version is a new
+    highest number of lines seen in at least MIN_FRAMES frames; the last one has the block's text. Empty when the
+    block never grows: a caption shown word by word on one line is one text."""
+    found: list[dict] = []
+    for t, _, reading, _, n in seen:
+        if found and n < found[-1]["n"]:
+            continue  # the detector lost a line for a frame
+        if found and n == found[-1]["n"]:
+            found[-1]["texts"].append(reading)
+        else:
+            found.append({"t": t, "n": n, "texts": [reading]})
+    found = [s for s in found if len(s["texts"]) >= MIN_FRAMES]
+    out: list[dict] = []
+    for i, s in enumerate(found):
+        version = text if i == len(found) - 1 else best_text(s["texts"])
+        if not letters(version):
+            continue
+        if out and letters(version) == letters(out[-1]["text"]):
+            continue
+        out.append({"t": round(start if not out else s["t"], 3), "text": version})
+    return out if len(out) >= 2 else []
+
+
 def blocks(
     frames: Sequence[tuple[float, Sequence[Line]]], step: float, duration: float, aspect: float = ASPECT
 ) -> list[dict]:
     """ocr.json `blocks`: every text seen in at least MIN_FRAMES frames, with the time it is on screen (half a step
-    before the first frame that shows it to half a step after the last) and its box in every frame."""
+    before the first frame that shows it to half a step after the last) and its box in every frame. A block that
+    grows line by line also has its `states` (see `states`): what it says from when."""
     out = []
     for tr in track(frames, aspect):
         if len(tr.seen) < MIN_FRAMES:
@@ -243,6 +269,7 @@ def blocks(
         if not letters(text):
             continue
         lines = max(s[4] for s in tr.seen)
+        grown = states(tr.seen, round(start, 3), text)
         script, lang = lang_of(text)
         median = [round(statistics.median(b[i] for b in boxes), 4) for i in range(4)]
         out.append(
@@ -261,6 +288,7 @@ def blocks(
                 "frames": [
                     {"t": round(t, 3), "box": [round(x, 4) for x in b]} for t, b in zip(times, boxes, strict=True)
                 ],
+                **({"states": grown} if grown else {}),
             }
         )
     return out

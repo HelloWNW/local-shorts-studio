@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,9 @@ from lss.brain.script import (
     voice_slots,
 )
 from lss.config import Narration
-from lss.render.stage import split_texts
 from lss.subs.ass import KINDS, build_ass
+from lss.subs.lines import rules_for
+from lss.subs.schedule import split
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,8 +50,8 @@ NOFACT = {"flagged": []}
 def joke(n=3, **kw):
     """A joke-check reply that finds the story intact in `n` voice lines."""
     return {"setup": 1, "misdirection": max(1, n - 1), "payoff": n, "payoff_tells_joke": True,
-            "payoff_keeps_detail": True, "against": [], "angle_line": n, "restates": [], "title_spoils": False,
-            "title_frames_joke": True, "problem": "", **kw}  # fmt: skip
+            "payoff_keeps_detail": True, "against": [], "angle_line": n, "restates": [], "too_early": [],
+            "title_spoils": False,             "title_frames_joke": True, "problem": "", **kw}  # fmt: skip
 
 
 JOKE = joke()
@@ -326,7 +328,9 @@ def test_speechless_clip_gets_a_full_story(tmp_path):
     assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "jokecheck", "factcheck"]
     assert r["joke_check"] == {**{k: v for k, v in JOKE.items() if k != "problem"}, "problems": []}
     plan_prompt, write_prompt, joke_prompt, _ = fake.prompts()
-    assert "2. いや、よく見て。" in joke_prompt and PLAN["joke"] in joke_prompt
+    # Each line has the time its slot starts, so the check can find a line that comes before what it talks about.
+    assert re.search(r"2\. \[\d+\.\d s\] いや、よく見て。", joke_prompt) and PLAN["joke"] in joke_prompt
+    assert r["checks"] == {"joke": "passed", "fact": "passed"}
     # v4: the joke check sees what the frames show and the titles (spoilers, the real joke).
     assert "[2.0 s] a kitten sits in a box" in joke_prompt and "- バカなのは飼い主でした" in joke_prompt
     # The comments come first, numbered, with their likes; the plan's joke and its sources reach the writer.
@@ -540,7 +544,7 @@ def test_render_can_lay_out_the_script(tmp_path):
     assert {c["kind"] for c in r["captions"]} <= set(KINDS)
     assert all((ROOT / "sounds" / "sfx" / c).is_dir() for c in ("surprise", "funny", "focus", "pop", "transition"))
     ass = build_ass(
-        split_texts(r["dialogue"], "ja", 12), "ja", 12, captions=split_texts(r["captions"], "ja", 12),
+        split(r["dialogue"], rules_for("ja")), "ja", 12, captions=split(r["captions"], rules_for("ja")),
         title=r["hook_title"], characters=r["characters"], keywords=r["keywords"],
     )  # fmt: skip
     for style in ("Title1", "Title2", "Dialogue", "Narration", "InnerVoice"):
@@ -813,14 +817,17 @@ def test_a_lost_joke_is_written_again(tmp_path):
         _line(3, "君、車に負けてる", "outro"),
     ]
     verdict = joke(3, payoff_tells_joke=False, against=[2], problem="line 2 says the person wins")
-    with fake_slots([PLAN, _written(lost), verdict, _written(kept), NOFACT]) as (slots, fake):
+    with fake_slots([PLAN, _written(lost), verdict, _written(kept), JOKE, NOFACT]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
     fix = fake.prompts()[3]
     assert "The joke got lost" in fix and "contradicts or undercuts the joke" in fix and PLAN["joke"] in fix
     assert "結局は君が一番大切" in fake.calls("/v1/chat/completions")[3]["messages"][2]["content"]  # its own reply
     assert [x["text"] for x in r["lines"]] == [x["text"] for x in kept]
     assert r["joke_check"]["fixed"] is True and r["joke_check"]["against"] == [2]
-    assert [c["step"] for c in r["timings"]["llm"]] == ["plan", "write", "jokecheck", "jokefix", "factcheck"]
+    assert r["checks"] == {"joke": "fixed", "fact": "passed"}
+    assert [c["step"] for c in r["timings"]["llm"]] == [
+        "plan", "write", "jokecheck", "jokefix", "jokecheck", "factcheck",
+    ]  # fmt: skip
 
 
 def test_a_failed_joke_fix_keeps_the_lines_with_a_warning(tmp_path):
@@ -969,9 +976,9 @@ def test_key_detail_titles_and_our_own_take_reach_the_model(tmp_path):
     plan = {**PLAN, "key_detail": "the lid upside down"}
     spoiler = joke(3, title_spoils=True, restates=[2], angle_line=0)
     fixed = _written(FULL_JA, hook_title_1="バカなのは", hook_title_2="どっち？")
-    with fake_slots([plan, _written(FULL_JA), spoiler, fixed, NOFACT]) as (slots, fake):
+    with fake_slots([plan, _written(FULL_JA), spoiler, fixed, JOKE, NOFACT]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja")
-    plan_prompt, write_prompt, joke_prompt, fix, fact = fake.prompts()
+    plan_prompt, write_prompt, joke_prompt, fix, _, fact = fake.prompts()
     assert "key_detail" in plan_prompt and "overstated" in plan_prompt
     assert "Funniest detail (the payoff keeps it): the lid upside down" in write_prompt
     assert "Never give the payoff or the reveal away" in write_prompt and "our own take" in write_prompt
@@ -1016,3 +1023,13 @@ def test_narrator_style_asks_for_simple_words_for_young_viewers():
     for code in ("ja", "en"):
         assert "teens" in language(code).style and "middle-schooler" in language(code).style
     assert "只剩" in language("ja").style
+
+
+def test_the_render_gets_everything_to_schedule(tmp_path):
+    """The script's draft layering trims what collides; the render places all of it again with the recorded voice."""
+    job = make_job(tmp_path, transcript([sentence(1, 2, "hey")], duration=12), scene__scene=SCENE)
+    with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA), JOKE, NOFACT]) as (slots, _):
+        r = write_script(job, slots, "ja")
+    said = r["unplaced"]["dialogue"]
+    assert [x["text"] for x in said] == ["どうも、相席いいですか"] and said[0]["start"] == 1.0
+    assert {c["kind"] for c in r["unplaced"]["captions"]} <= {"inner_voice", "reaction", "emphasis"}

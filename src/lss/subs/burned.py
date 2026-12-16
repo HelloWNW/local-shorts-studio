@@ -19,7 +19,8 @@ from difflib import SequenceMatcher
 
 from lss.asr.core import detect_script
 from lss.subs.ass import Layout, TimedZone, Zone
-from lss.subs.lines import rules_for, split_text
+from lss.subs.cues import Unit
+from lss.subs.lines import reading_sec, rules_for, split_text
 
 REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
 # Without a box there is only an estimated centre (seen up to 0.12 too high), so the zone reaches further down.
@@ -32,6 +33,12 @@ OVERLAY = ("subtitle", "title")  # ocr.json kinds an editor put on the video
 # Scripts a reader of the output language reads: burned-in text in them stays visible (our copy of it is dropped).
 READS = {"ja": {"Jpan", "Hani", "Hira", "Kana"}, "en": {"Latn"}}
 LATIN_LANGS = {"en", "es", "fr", "de", "it", "pt", "nl", "tr", "pl", "sv", "id", "vi", "da", "no", "fi", "cs", "ro"}
+
+# A read this short or this brief is more often a false read (a logo, a texture, a cut-off word) than text a viewer
+# needs (pilot 2026-12-16): it stays in the picture, untranslated, and our texts keep clear of it.
+MIN_LETTERS, MIN_TEXT_SEC = 2, 0.6
+READ_MARGIN_SEC = 0.5  # a translation stays up this much longer than its reading time, within the source's time
+OVERLAY_MIN_SEC = 1.5  # and at least this long (the eye has to find it), if the source is there that long
 
 ZONE_PAD_Y = 0.012  # of the frame: room above and below a text box (outline, shadow)
 MOVE = 0.03  # of the frame: a box edge that moves further than this starts a new zone
@@ -80,6 +87,8 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
             continue
         box = [float(x) for x in b["box"]]
         keep = readable(b["text"], lang)
+        false_read = len(_letters(b["text"])) < MIN_LETTERS or float(b["end"]) - float(b["start"]) < MIN_TEXT_SEC
+        states = [{"t": float(x["t"]), "source_text": str(x["text"])} for x in b.get("states") or []]
         out.append(
             {
                 "id": b.get("id"),
@@ -89,32 +98,84 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
                 "source_text": b["text"],
                 "source_lang": source_lang(b, speech_lang),
                 "text": None,
-                "action": "keep" if keep else "translate",
+                "action": "keep" if keep or false_read else "translate",
+                **({"reason": "false_read"} if false_read and not keep else {}),
+                **({"states": states} if states else {}),
                 "lines": int(b.get("lines") or 1),
                 "line_height": float(b.get("line_height") or (box[3] - box[1]) / int(b.get("lines") or 1)),
                 "box": box,
                 "frames": [{"t": float(f["t"]), "box": [float(x) for x in f["box"]]} for f in b.get("frames") or []],
             }
         )
-    return out
+    return _drop_parts(out)
+
+
+def versions(entry: Mapping) -> list[tuple[float, float, str, str | None]]:
+    """(start, end, source text, translation) of what an overlay text says over time: one per state of a text that
+    grows line by line (each from its first full view), else one for its whole time."""
+    states = entry.get("states") or []
+    if not states:
+        return [(float(entry["start"]), float(entry["end"]), str(entry["source_text"]), entry.get("text"))]
+    ends = [float(x["t"]) for x in states[1:]] + [float(entry["end"])]
+    return [(float(x["t"]), end, str(x["source_text"]), x.get("text")) for x, end in zip(states, ends, strict=True)]
+
+
+def _drop_parts(entries: list[dict]) -> list[dict]:
+    """A text the OCR also read on its own while it is a part of a larger text to translate (a list item tracked
+    apart for a moment) is not translated twice: it is kept."""
+    for e in entries:
+        if e["action"] != "translate":
+            continue
+        own = _letters(e["source_text"])
+        for other in entries:
+            if other is e or other["action"] != "translate" or len(_letters(other["source_text"])) <= len(own):
+                continue
+            if any(a < e["end"] and b > e["start"] and own in _letters(src) for a, b, src, _ in versions(other)):
+                e["action"], e["reason"] = "keep", "part_of_other"
+                break
+    return entries
+
+
+def units(entries: Sequence[Mapping]) -> list[Unit]:
+    """What to translate of the overlay texts to translate, in their order: each state (else the text), with its
+    first full-view time."""
+    return [
+        Unit(a, b, src, e.get("source_lang"))
+        for e in entries
+        if e["action"] == "translate"
+        for a, b, src, _ in versions(e)
+    ]
 
 
 def needs_translation(ocr: Mapping | None, lang: str) -> bool:
     return any(e["action"] == "translate" for e in plan(ocr, lang))
 
 
-def translated(entries: Sequence[dict], texts: Sequence[str]) -> list[dict]:
-    """`entries` with the translations of those to translate, in order; one whose translation has the same letters
-    as the original needs no caption and is kept as it is."""
+def usable(source: str, text: str, lang: str) -> bool:
+    """Whether a translation is worth a caption: real words, not the original again, in the output language's
+    script (a licence plate "translated" into the same letters is not)."""
+    letters = _letters(text)
+    return len(letters) >= MIN_LETTERS and letters != _letters(source) and (lang not in READS or readable(text, lang))
+
+
+def translated(entries: Sequence[dict], texts: Sequence[str], lang: str | None = None) -> list[dict]:
+    """`entries` with the translations of those to translate (`texts`: one per item of `units`, in order). A
+    translation that is not usable (see `usable`) gives no caption; a text without any is kept as it is."""
     out, it = [], iter(texts)
     for e in entries:
         e = dict(e)
         if e["action"] == "translate":
-            text = next(it)
-            if _letters(text) and _letters(text) != _letters(e["source_text"]):
-                e["text"] = text
+            got = [(src, next(it)) for _, _, src, _ in versions(e)]
+            ok = [text if usable(src, text, lang or "") else None for src, text in got]
+            if e.get("states"):
+                e["states"] = [{**x, "text": t} for x, t in zip(e["states"], ok, strict=True)]
+            if ok[-1] is not None:
+                e["text"] = ok[-1]
+            elif any(ok):
+                e["text"] = next(t for t in reversed(ok) if t)
             else:
-                e["action"] = "keep"
+                e["action"], e["reason"] = "keep", "no_usable_translation"
+                e.pop("states", None) if not e.get("states") else None
         out.append(e)
     return out
 
@@ -154,19 +215,35 @@ def _pieces(entry: Mapping) -> list[tuple[float, float, list[float]]]:
     return out
 
 
-def on_screen(entries: Sequence[Mapping] | None, lang: str, duration: float) -> list[dict]:
-    """Our translations of the overlay text as dialogue captions ({start, end, text, source_text}) for the time the
-    original is on screen, laid out by the line rules (a long text becomes several in a row)."""
+def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float) -> list[dict]:
+    """Our translations of the overlay text, whole ({start, end, limit, text, source_text, source: "overlay"}): each
+    from the moment its original (or the state of a text that grows line by line) is fully on screen, as long as it
+    takes to read (READ_MARGIN_SEC more), never longer than the original is there (`limit`). A translation that
+    can't be read in the original's time is left out."""
     rules, out = rules_for(lang), []
     for e in entries or []:
-        start, end = max(0.0, float(e["start"])), min(float(e["end"]), duration)
-        pieces = split_text(str(e.get("text") or ""), rules) if e.get("action") == "translate" else []
-        if end <= start or not pieces:
+        if e.get("action") != "translate":
             continue
+        for a, b, src, text in versions(e):
+            start, end = max(0.0, a), min(b, duration)
+            if not text or not usable(src, str(text), lang) or end - start < rules.min_sec - 1e-6:
+                continue
+            shown = min(end, start + max(OVERLAY_MIN_SEC, reading_sec(str(text), rules) + READ_MARGIN_SEC))
+            out.append({"start": round(start, 3), "end": round(shown, 3), "limit": round(end, 3), "text": str(text),
+                        "source_text": src, "source": "overlay"})  # fmt: skip
+    return out
+
+
+def on_screen(entries: Sequence[Mapping] | None, lang: str, duration: float) -> list[dict]:
+    """`overlay_texts` laid out by the line rules: a long text becomes several captions in a row."""
+    rules, out = rules_for(lang), []
+    for c in overlay_texts(entries, lang, duration):
+        pieces = split_text(c["text"], rules)
         size, done = sum(map(len, pieces)), 0
         for p in pieces:
-            a, b = (start + (end - start) * x / size for x in (done, done + len(p)))
-            out.append({"start": round(a, 3), "end": round(b, 3), "text": p, "source_text": e["source_text"]})
+            x, y = (c["start"] + (c["end"] - c["start"]) * k / size for k in (done, done + len(p)))
+            out.append({**{k: v for k, v in c.items() if k != "limit"}, "start": round(x, 3), "end": round(y, 3),
+                        "text": p})  # fmt: skip
             done += len(p)
     return out
 

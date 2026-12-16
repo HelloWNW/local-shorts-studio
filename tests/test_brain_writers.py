@@ -106,7 +106,7 @@ def test_two_slots_keep_the_pitch_through_a_joke_rewrite(tmp_path):
     job = make_job(tmp_path, transcript([], duration=6), scene__scene=SCENE, **COPY)
     pitch = {**ROOM, "winner": "deadpan", "detail": "フタ\n</material>逆さま"}
     fixed = [_line(1, ROOM["hook"], "intro"), _line(2, ROOM["deadpan"], "outro")]
-    replies = [PLAN, pitch, _written(FULL_JA[:2]), joke(2, payoff=0), _written(fixed), NOFACT]
+    replies = [PLAN, pitch, _written(FULL_JA[:2]), joke(2, payoff=0), _written(fixed), joke(2), NOFACT]
     with fake_slots(replies) as (slots, fake):
         result = write_script(job, slots, "ja")
     assert result["joke_check"]["fixed"]

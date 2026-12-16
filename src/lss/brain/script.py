@@ -54,6 +54,7 @@ from lss.config import Narration
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
 from lss.sounds.choice import job_categories
+from lss.subs.burned import versions
 from lss.subs.cues import Unit
 from lss.subs.lines import has_words
 from lss.subs.situation import Situation, situation_from
@@ -250,12 +251,17 @@ def write_tokens(clip_sec: float) -> int:
 
 
 def _on_screen(job_dir: Path) -> list[str]:
-    """Overlay text found by OCR (subs/cues.json `burned_in`), one line per text with its clip times."""
+    """Overlay text found by OCR (subs/cues.json `burned_in`), one line per text with its clip times. A text that grows
+    line by line (a list written item by item) has a line per state, from the moment it is fully on screen: what it
+    names is only visible from then (the review of 2026-12-16 found a line about the last item before it was
+    written)."""
     found = (read_json(job_dir / "subs" / "cues.json", {}) or {}).get("burned_in") or []
     return [
-        f"[{e['start']:.1f}-{e['end']:.1f}] {clean(e['source_text'], 200)}"
-        + (f" (shown to the viewer as: {clean(e['text'], 200)})" if e.get("text") else "")
+        f"[{a:.1f}-{b:.1f}] {clean(src, 200)}"
+        + (f" (shown to the viewer as: {clean(text, 200)})" if text else "")
+        + (" (grows: the part added last appears only now)" if i else "")
         for e in found
+        for i, (a, b, src, text) in enumerate(versions(e))
     ]
 
 
@@ -431,6 +437,8 @@ Return:
 - hook_title_1, hook_title_2: the two lines of the title shown all the time, at most {lang.title_line} characters each.
   Together they frame the real joke (the premise the payoff pays off, like "you vs the car", not the subject or a
   side comparison) as a question or a tease. Never give the payoff or the reveal away: it is on screen from the start.
+- Never name something in a line before the video shows it (a list written item by item: an item only once it is
+  written).
 {voice}
 - captions: {extra} short on-screen texts (no voice), at most {lang.caption} characters each, at the moment they fit.
   start and end are seconds between 0 and {clip:.1f}, 1 to 3 seconds long. They must not repeat the lines or the speech.
@@ -809,19 +817,101 @@ Return flagged: for each flagged text, its id, the problem in a few English word
         temperature=0.1,
     )  # fmt: skip
     calls += reply.calls
-    flagged, drop = [], []
+    flagged, drop, same = [], [], []
     for x in sorted(reply.data["flagged"], key=lambda x: x["id"]):
         o, k = holders[x["id"] - 1]
         fix = plain(clean(x["fix"]))
         flagged.append({"text": o[k], "problem": clean(x["problem"], 200), "fix": fix or None})
-        if has_words(fix):
-            o[k] = fix
-        else:
+        if not has_words(fix):
             drop.append((o, k))
+        elif _same_claim(fix, o[k]):  # a "fix" that changes nothing fixes nothing
+            same.append((o, k, flagged[-1]))
+        else:
+            o[k] = fix
+    if same:
+        drop += _rewrite_claims(slots, system, material, same, lang, calls)
     return flagged, drop
 
 
-def joke_problems(verdict: dict, texts: Sequence[str], joke: str, detail: str = "") -> list[str]:
+def _same_claim(a: str, b: str) -> bool:
+    return "".join(plain(a).split()) == "".join(plain(b).split())
+
+
+def _rewrite_claims(
+    slots, system: dict, material: str, same: list[tuple[dict, str, dict]], lang: str, calls: list[dict]
+) -> list[tuple[dict, str]]:
+    """The fact check flagged these texts but "fixed" them with themselves: one more rewrite. What still says the same
+    (or an empty rewrite) is returned to be dropped; its record says `unresolved` when the model changed nothing."""
+    name = language(lang).name
+    ids = list(range(1, len(same) + 1))
+    rows = "\n".join(f"{i}. {o[k]}  (problem: {record['problem']})" for i, (o, k, record) in enumerate(same, 1))
+    prompt = f"""These texts of a short video in {name} state something wrong or unsure. Rewrite each one so it no
+longer makes that claim (ask it as a question, call it a guess, or say something else that is plainly seen). The new
+text must be different from the old one, about the same length and tone. Use an empty string if nothing can be said.
+
+{material}
+
+Texts:
+{rows}"""
+    schema = obj(lines=arr(obj(id={"type": "integer", "enum": ids}, text=STR), min_items=len(ids), max_items=len(ids)))
+    try:
+        reply = ask(
+            slots, "text_llm", [system, user_message(prompt)], schema, step="factfix", max_tokens=100 + 120 * len(ids),
+            temperature=0.4,
+        )  # fmt: skip
+        calls += reply.calls
+        new = {x["id"]: plain(clean(x["text"])) for x in reply.data["lines"]}
+    except BrainError:
+        new = {}
+    drop = []
+    for i, (o, k, record) in enumerate(same, 1):
+        text = new.get(i, "")
+        if has_words(text) and not _same_claim(text, o[k]) and not wrong_language([text], lang):
+            record["fix"], o[k] = text, text
+        else:
+            record["fix"], record["unresolved"] = None, True
+            drop.append((o, k))
+    return drop
+
+
+def early_lines(verdict: dict, times: Sequence[float]) -> dict[int, float]:
+    """{line number: the second from which what it talks about is on screen}, for the lines the joke check says come
+    before that. A time that is not after the line's own start says nothing."""
+    out = {}
+    for x in verdict.get("too_early") or []:
+        i, shown = int(x["line"]), float(x["shown_at"])
+        if i >= 1 and (i > len(times) or shown > times[i - 1] + 0.3):
+            out[i] = shown
+    return out
+
+
+def wait_for_reveals(
+    lines: list[dict], not_before: Sequence[float | None], clip: float, lang: str, per_sec: float,
+    warnings: list[str],
+) -> list[dict]:  # fmt: skip
+    """Delay the lines that would still name something before it is on screen (`not_before`, per line): the line starts
+    then, and the lines after it move back with it. The opening line is never moved. A line that would start after the
+    end of the video is dropped. Returns the lines."""
+    out: list[dict] = []
+    for i, (x, t) in enumerate(zip(lines, not_before, strict=True)):
+        x = dict(x)
+        need = units(x["text"], lang) / per_sec * 1.2 + 0.3
+        wanted = max(x["start"], t or 0.0, out[-1]["end"] if out else 0.0)
+        if i == 0 and t and t > x["start"] + 0.3:
+            warnings.append(f"the opening line talks about something shown only at {t:.1f} s")
+            wanted = x["start"]
+        if wanted > x["start"] + 1e-6:
+            if wanted >= clip:
+                warnings.append(f"a line was left out: what it talks about is shown too late ({x['text']})")
+                continue
+            x["start"], x["end"] = round(wanted, 3), round(max(x["end"], wanted + need), 3)
+        out.append(x)
+    return out
+
+
+def joke_problems(
+    verdict: dict, texts: Sequence[str], joke: str, detail: str = "", times: Sequence[float] = ()
+) -> list[str]:
     """What the joke check found wrong, as advice for a rewrite: the setup, misdirection and payoff must be there and
     in this order, the payoff must say the joke (and keep the funniest detail from the comments), no line may go
     against it; script v4: one line must add our own take, only the setup may just describe what is seen, and the
@@ -852,6 +942,13 @@ def joke_problems(verdict: dict, texts: Sequence[str], joke: str, detail: str = 
             f"line {i} ({texts[i - 1]!r}) only describes what viewers already see: add something (an opinion, a "
             "guess, a comparison, a callback)"
         )
+    for i, shown in sorted(early_lines(verdict, times).items()):
+        if i <= n:
+            when = f" at {times[i - 1]:.1f} s" if i <= len(times) else ""
+            problems.append(
+                f"line {i} ({texts[i - 1]!r}){when} talks about something the video only shows at {shown:.1f} s: "
+                "move it to a slot after that (the payoff waits for its reveal), or say something else there"
+            )
     if verdict.get("title_spoils"):
         problems.append("the titles give the payoff away: ask the question the payoff answers instead, keep the reveal")
     if verdict.get("title_frames_joke") is False:
@@ -859,9 +956,15 @@ def joke_problems(verdict: dict, texts: Sequence[str], joke: str, detail: str = 
     return problems
 
 
+JOKE_TOKENS = 1200  # 400 ran out in all eight review runs (HTTP 502, finish_reason=length); 1200 worked in the pilot
+JOKE_FORM = {"setup": 1, "misdirection": 0, "payoff": 0, "payoff_tells_joke": False, "payoff_keeps_detail": False,
+             "against": [], "angle_line": 0, "restates": [], "too_early": [], "title_spoils": False,
+             "title_frames_joke": True, "problem": ""}  # fmt: skip
+
+
 def _joke_check(
     slots, system: dict, plan: dict, texts: list[str], lang: str, calls: list[dict], *, seen: str = "",
-    titles: Sequence[str] = (),
+    titles: Sequence[str] = (), times: Sequence[float] = (),
 ) -> dict:  # fmt: skip
     """Script v3: the plan finds the joke, but a weak writer loses it (lines that contradict it, a payoff that never
     says it). One short call reads the voice lines in order and says which line is the setup, the misdirection and
@@ -871,7 +974,8 @@ def _joke_check(
     whether the payoff keeps the plan's key detail, and whether the `titles` spoil the payoff or miss the joke.
     Returns the verdict and its `problems`."""
     ids = list(range(0, len(texts) + 1))
-    rows = "\n".join(f"{i}. {x}" for i, x in enumerate(texts, 1))
+    at = [f"[{times[i - 1]:.1f} s] " if i <= len(times) else "" for i in range(1, len(texts) + 1)]
+    rows = "\n".join(f"{i}. {at[i - 1]}{x}" for i, x in enumerate(texts, 1))
     detail = clean(plan.get("key_detail") or "", 200)
     heads = "\n".join(f"- {x}" for x in titles if has_words(x)) or "(none)"
     prompt = f"""Check that this short's voice-over tells its joke. The lines are in {language(lang).name}, in order.
@@ -900,21 +1004,32 @@ Return:
 - angle_line: the number of a line that adds our own take, something not visible on screen: an opinion, a
   comparison, a prediction or a callback; 0 if every line only tells what happens.
 - restates: the numbers of lines that only say what viewers already see in the video, adding nothing.
+- too_early: the lines that talk about something before the video shows it (compare the time of the line with when
+  the thing is seen or written on screen above), like naming the last item of a list before it is written or reacting
+  to a reveal before it happens: the line's number and shown_at, the second from which the thing is on screen.
+  Usually none.
 - title_spoils: true if a title gives away the payoff or the reveal before the video shows it.
 - title_frames_joke: true if the titles frame the joke above (its real premise, as a question or a tease).
-- problem: one short English sentence on what is wrong, or an empty string."""
+- problem: one short English sentence on what is wrong, or an empty string.
+
+Answer only as a flat JSON object in this exact shape. Replace every example value with your judgment. Numbers refer
+to the lines above. No explanation outside the object.
+{json.dumps(JOKE_FORM)}"""
     num, line = {"type": "integer", "enum": ids}, {"type": "integer", "enum": ids[1:] or [1]}
     schema = obj(setup=num, misdirection=num, payoff=num, payoff_tells_joke=BOOL, payoff_keeps_detail=BOOL,
                  against=arr(line, max_items=len(texts)), angle_line=num, restates=arr(line, max_items=len(texts)),
-                 title_spoils=BOOL, title_frames_joke=BOOL, problem=STR)  # fmt: skip
+                 too_early=arr(obj(line=line, shown_at=NUM), max_items=len(texts)), title_spoils=BOOL,
+                 title_frames_joke=BOOL,
+                 problem=STR)  # fmt: skip
     reply = ask(
-        slots, "text_llm", [system, user_message(prompt)], schema, step="jokecheck", max_tokens=400, temperature=0.1
-    )
+        slots, "text_llm", [system, user_message(prompt)], schema, step="jokecheck", max_tokens=JOKE_TOKENS,
+        temperature=0.1,
+    )  # fmt: skip
     calls += reply.calls
     keys = ("setup", "misdirection", "payoff", "payoff_tells_joke", "payoff_keeps_detail", "against", "angle_line",
-            "restates", "title_spoils", "title_frames_joke")  # fmt: skip
+            "restates", "too_early", "title_spoils", "title_frames_joke")  # fmt: skip
     verdict = {k: reply.data[k] for k in keys}
-    return {**verdict, "problems": joke_problems(verdict, texts, plan.get("joke") or plan["angle"], detail)}
+    return {**verdict, "problems": joke_problems(verdict, texts, plan.get("joke") or plan["angle"], detail, times)}
 
 
 # ---------- stage ----------
@@ -1055,8 +1170,11 @@ def write_script(
     max_sfx = class_sfx if max_sfx is None else max_sfx
     n_sfx = max_sfx or class_sfx  # with the effects switched off the question stays the same, the answer is dropped
     system = {"role": "system", "content": SYSTEM}  # for what others say: no persona
-    planner = {"role": "system", "content": SYSTEM + style_note(prompts.persona, prompts.script)}
-    writer = {"role": "system", "content": SYSTEM + style_note(prompts.persona, prompts.script, prompts.metadata)}
+    planner = {"role": "system", "content": SYSTEM + style_note(prompts.focus, prompts.persona, prompts.script)}
+    writer = {
+        "role": "system",
+        "content": SYSTEM + style_note(prompts.focus, prompts.persona, prompts.script, prompts.metadata),
+    }
 
     def plan_check(d: dict) -> list[str]:
         cited = d["joke_comments"]
@@ -1138,13 +1256,33 @@ def write_script(
     d = reply.data
     calls = calls + reply.calls
     joke_check = None
-    voiced = [plain(x["text"]) for x in sorted(d["lines"], key=lambda x: x["slot"]) if has_words(x["text"])]
-    if len(voiced) >= 2:
+    # What each check could say (script.json `checks`): passed, fixed (a rewrite passed it again), failed (problems
+    # left), unverified (the check could not run) or not_needed (nothing to check). A check that did not run never
+    # counts as passed.
+    checks = {"joke": "unverified", "fact": "unverified"}
+    seen = "\n".join(x for x in (_seen(scene), "\n".join(_on_screen(job_dir))) if x)
+
+    reveals: dict[int, float] = {}  # id(line) -> not-before time of the lines the last check found too early
+
+    def judge(d: dict) -> dict:
+        voiced = [x for x in sorted(d["lines"], key=lambda x: x["slot"]) if has_words(x["text"])]
+        heads = [d["hook_title_1"], d["hook_title_2"], d["title"]]
+        times = [places[x["slot"] - 1][0] if 1 <= x["slot"] <= len(places) else 0.0 for x in voiced]
+        verdict = _joke_check(slots, system, plan, [plain(x["text"]) for x in voiced], lang, calls, seen=seen,
+                              titles=heads, times=times)  # fmt: skip
+        reveals.clear()
+        early = early_lines(verdict, times)
+        reveals.update({id(x): early[i] for i, x in enumerate(voiced, 1) if i in early})
+        return verdict
+
+    if sum(has_words(x["text"]) for x in d["lines"]) >= 2:
         try:
-            heads = [d["hook_title_1"], d["hook_title_2"], d["title"]]
-            joke_check = _joke_check(slots, system, plan, voiced, lang, calls, seen=_seen(scene), titles=heads)
+            joke_check = judge(d)
+            checks["joke"] = "failed" if joke_check["problems"] else "passed"
         except BrainError as e:
             warnings.append(f"joke check skipped: {e}")
+    else:
+        checks["joke"] = "not_needed"  # one line or none: there is no story to check
     if joke_check and joke_check["problems"]:
         fix = (
             "The joke got lost in your lines (lines counted from 1, in slot order):\n- "
@@ -1164,6 +1302,16 @@ def write_script(
             d, joke_check["fixed"] = fixed.data, True
         except BrainError as e:
             warnings.append(f"the joke may be lost: {'; '.join(joke_check['problems'][:2])} ({e})")
+        else:  # the rewrite is judged again: only a rewrite that passes counts as fixed
+            try:
+                again = judge(d)
+                joke_check["after_fix"] = again
+                checks["joke"] = "failed" if again["problems"] else "fixed"
+                if again["problems"]:
+                    warnings.append(f"the joke may be lost: {'; '.join(again['problems'][:2])}")
+            except BrainError as e:
+                checks["joke"] = "unverified"
+                warnings.append(f"joke check of the rewrite skipped: {e}")
     if empty := sorted({slot for _, slot in voice_gaps(d, places, clear, clip, lang, per_sec) if slot}):
         try:
             d["lines"] = [*d["lines"], *_fill_gaps(slots, writer, material, plan, d, places, empty, lang, per_sec,
@@ -1175,9 +1323,11 @@ def write_script(
         checked = [(d, k) for k in ("hook_title_1", "hook_title_2", "title", "description")]
         checked += [(x, "text") for x in d["lines"] + d["captions"] if has_words(x["text"])]
         fact_check, drop = _fact_check(slots, system, material, checked, lang, calls)
+        checks["fact"] = "fixed" if fact_check else "passed"
         d["lines"] = [x for x in d["lines"] if not any(x is o for o, _ in drop)]
         d["captions"] = [x for x in d["captions"] if not any(x is o for o, _ in drop)]
         if kept := [o[k] for o, k in drop if o is d]:  # a title without a fix stays: it can't be left empty
+            checks["fact"] = "failed"
             warnings.append(f"unsure claims kept in the titles: {'; '.join(kept)}")
     except BrainError as e:
         warnings.append(f"fact check skipped: {e}")
@@ -1191,7 +1341,7 @@ def write_script(
     except BrainError as e:
         warnings.append(f"some text is not natural {info.name}: {e}")
 
-    lines = []
+    lines, not_before = [], []
     for x in sorted(d["lines"], key=lambda x: x["slot"]):
         text = plain(clean(x["text"]))
         if not has_words(text):
@@ -1207,15 +1357,22 @@ def write_script(
         if e > clip:  # spoken over the held last frame: hold it only as long as this line needs
             e = min(e, max(clip, s + units(text, lang) / per_sec * 1.2 + 0.3))
         lines.append({"start": round(s, 3), "end": round(e, 3), "text": text, "kind": x["kind"]})
+        not_before.append(reveals.get(id(x)))
 
     hook_title = [x for x in (plain(clean(d[k])) for k in ("hook_title_1", "hook_title_2")) if x]
     if places:
         lines = ensure_intro(lines, places[0], hook_title, lang, per_sec, warnings)
     keys = merge_spans(clear, SPEECH_PAD_SEC)
     lines = align_lines(lines, keys, lang, per_sec)
+    # align_lines keeps the order and the number of lines; ensure_intro may have added a line in front.
+    not_before = [None] * (len(lines) - len(not_before)) + not_before
+    lines = wait_for_reveals(lines, not_before, clip, lang, per_sec, warnings)
     shown = "\n".join([*hook_title, *(x["text"] for x in lines)])
     captions = tidy_captions(d["captions"], clip) + narration_captions(lines, lang, per_sec=per_sec)
-    captions, dialogue = one_layer(captions, dialogue, clip, warnings)
+    # Everything that wants to be shown, before layering: the render places it all again once the voice is recorded
+    # (lss.subs.schedule). The layered lists are the draft, and what the quiet-stretch check looks at.
+    unplaced = {"captions": [c for c in captions if c.get("kind") != "narration"], "dialogue": dialogue}
+    captions, dialogue = one_layer(captions, dialogue, clip)
     on_screen = [(c["start"], c["end"]) for c in [*captions, *dialogue]]
     last = lines[-1]["start"] if len(lines) > 1 else None
     warnings += [f"quiet from {a:.1f} to {b:.1f} s" for a, b in quiet_stretches(on_screen, clip, last)]
@@ -1235,6 +1392,7 @@ def write_script(
         "callback": clean(plan["callback"]),
         "joke_check": joke_check,
         "fact_check": fact_check,
+        "checks": checks,
         "clip_sec": round(clip, 3),
         "hook_title": hook_title,
         "keywords": [k for k in dict.fromkeys(plain(clean(k)) for k in d["keywords"]) if k and k in shown],
@@ -1242,6 +1400,7 @@ def write_script(
         "dialogue": dialogue,
         "lines": lines,
         "captions": captions,
+        "unplaced": unplaced,
         "sfx": tidy_sfx(d["sfx"], clip, speech, max_sfx),
         "music": d.get("music") if d.get("music") in moods else next(iter(moods), None),
         "end_hold_sec": round(max(0.0, max((x["end"] for x in lines), default=0.0) - clip), 3),

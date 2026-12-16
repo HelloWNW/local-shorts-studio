@@ -1,0 +1,336 @@
+{
+ "source": "review build 4ec8934, twingo-room (text and times only)",
+ "duration_sec": 19.167,
+ "voice": [
+  {
+   "i": 0,
+   "start": 0.0,
+   "end": 1.233,
+   "tempo": 1.0
+  },
+  {
+   "i": 1,
+   "start": 2.65,
+   "end": 4.283,
+   "tempo": 1.0
+  },
+  {
+   "i": 2,
+   "start": 6.806,
+   "end": 8.458,
+   "tempo": 1.0
+  },
+  {
+   "i": 3,
+   "start": 10.962,
+   "end": 12.964,
+   "tempo": 1.0
+  },
+  {
+   "i": 4,
+   "start": 15.117,
+   "end": 17.985,
+   "tempo": 1.0
+  }
+ ],
+ "script": {
+  "lang": "ja",
+  "clip_sec": 19.273,
+  "hook_title": [
+   "リストの正体は？",
+   "BMWよりもツインゴ"
+  ],
+  "lines": [
+   {
+    "start": 0.0,
+    "end": 2.5,
+    "text": "リストの正体は？",
+    "kind": "intro"
+   },
+   {
+    "start": 2.65,
+    "end": 6.656,
+    "text": "え、BMWじゃないの？",
+    "kind": "comment"
+   },
+   {
+    "start": 6.806,
+    "end": 10.812,
+    "text": "最後は君にハートマークまで。",
+    "kind": "comment"
+   },
+   {
+    "start": 10.962,
+    "end": 14.967,
+    "text": "見て、この青いルノーのツインゴ。",
+    "kind": "critique"
+   },
+   {
+    "start": 15.117,
+    "end": 19.273,
+    "text": "プレゼントは車じゃなくて、君の方だったみたいだね",
+    "kind": "outro"
+   }
+  ],
+  "captions": [
+   {
+    "start": 0.0,
+    "end": 1.233,
+    "text": "リストの正体は？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 2.65,
+    "end": 4.283,
+    "text": "え、BMWじゃないの？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 4.283,
+    "end": 6.283,
+    "text": "え、君なの？",
+    "kind": "reaction",
+    "speaker": null
+   },
+   {
+    "start": 6.806,
+    "end": 7.441,
+    "text": "最後は君に",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 7.441,
+    "end": 8.458,
+    "text": "ハートマークまで",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 8.517,
+    "end": 10.517,
+    "text": "ハートまで描いちゃった",
+    "kind": "inner_voice",
+    "speaker": null
+   },
+   {
+    "start": 10.962,
+    "end": 11.534,
+    "text": "見て、この",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 11.534,
+    "end": 12.392,
+    "text": "青いルノーの",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 12.392,
+    "end": 12.964,
+    "text": "ツインゴ",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 15.117,
+    "end": 15.865,
+    "text": "プレゼントは",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   },
+   {
+    "start": 15.865,
+    "end": 16.863,
+    "text": "車じゃなくて、君の",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   },
+   {
+    "start": 16.863,
+    "end": 17.985,
+    "text": "方だったみたいだね",
+    "kind": "narration",
+    "speaker": null,
+    "line": 4
+   }
+  ],
+  "dialogue": [],
+  "end_hold_sec": 0.0,
+  "joke_check": null,
+  "fact_check": [
+   {
+    "text": "16Vのバッジが光る",
+    "problem": "speculation about badge meaning",
+    "fix": "16Vのバッジがあるね"
+   }
+  ],
+  "warnings": [
+   "joke check skipped: jokecheck: POST /v1/chat/completions: HTTP 502: structured output was incomplete (finish_reason=length); increase the output budget",
+   "1 caption(s) left out: no free moment next to their time"
+  ]
+ },
+ "cues": {
+  "lang": "ja",
+  "cues": [],
+  "burned_in": [
+   {
+    "id": 0,
+    "start": 0.0,
+    "end": 11.3,
+    "kind": "subtitle",
+    "source_text": "Christmas List: BMW Twingo YOL",
+    "source_lang": null,
+    "text": "クリスマスリスト：BMW、トゥインゴ、それから、君！",
+    "action": "translate",
+    "lines": 4,
+    "line_height": 0.0677,
+    "box": [
+     0.2037,
+     0.2708,
+     0.7778,
+     0.4042
+    ]
+   },
+   {
+    "id": 1,
+    "start": 0.0,
+    "end": 5.1,
+    "kind": "subtitle",
+    "source_text": "Twingo",
+    "source_lang": null,
+    "text": "トゥインゴ！",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0604,
+    "box": [
+     0.3815,
+     0.4385,
+     0.6611,
+     0.499
+    ]
+   },
+   {
+    "id": 2,
+    "start": 7.1,
+    "end": 8.3,
+    "kind": "subtitle",
+    "source_text": "Twingo",
+    "source_lang": null,
+    "text": "トゥインゴ",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0583,
+    "box": [
+     0.3815,
+     0.4385,
+     0.6611,
+     0.4969
+    ]
+   },
+   {
+    "id": 3,
+    "start": 7.1,
+    "end": 8.3,
+    "kind": "subtitle",
+    "source_text": "YOL",
+    "source_lang": null,
+    "text": "君だよ！",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.1083,
+    "box": [
+     0.2352,
+     0.4875,
+     0.5778,
+     0.5958
+    ]
+   },
+   {
+    "id": 4,
+    "start": 11.3,
+    "end": 12.7,
+    "kind": "subtitle",
+    "source_text": "DeTW99",
+    "source_lang": null,
+    "text": "プレゼントはこれ！",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0437,
+    "box": [
+     0.5907,
+     0.6583,
+     0.7556,
+     0.701
+    ]
+   },
+   {
+    "id": 6,
+    "start": 12.7,
+    "end": 14.9,
+    "kind": "subtitle",
+    "source_text": "D.TW99",
+    "source_lang": null,
+    "text": "見て、このトゥインゴ",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.05,
+    "box": [
+     0.2389,
+     0.6062,
+     0.3981,
+     0.6562
+    ]
+   },
+   {
+    "id": 7,
+    "start": 15.9,
+    "end": 16.3,
+    "kind": "subtitle",
+    "source_text": "RENAT",
+    "source_lang": null,
+    "text": "ルノー",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0974,
+    "box": [
+     0.5815,
+     0.4437,
+     0.8259,
+     0.5411
+    ]
+   },
+   {
+    "id": 8,
+    "start": 16.5,
+    "end": 17.3,
+    "kind": "subtitle",
+    "source_text": "16V",
+    "source_lang": null,
+    "text": null,
+    "action": "keep",
+    "lines": 1,
+    "line_height": 0.0594,
+    "box": [
+     0.5407,
+     0.449,
+     0.663,
+     0.5083
+    ]
+   }
+  ]
+ }
+}

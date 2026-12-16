@@ -100,8 +100,14 @@ class Music(_Strict):
     fade_sec: float | None = Field(default=None, ge=0, le=3)  # in and out; default 1
 
 
+FrameLayout = Literal["bands", "full_bleed"]
+
+
 class Frame(_Strict):
-    """The canvas around the video: background colour of the bands, rounded corners of the video area."""
+    """The canvas around the video: the layout (bands with the title above the video, or the video over the whole
+    canvas without one), background colour of the bands, rounded corners of the video area."""
+
+    layout: FrameLayout | None = None  # default bands
 
     background: Colour | None = None  # default #000000
     corner_radius_pct: float | None = Field(default=None, ge=0, le=50)  # % of the video area's shorter side
@@ -138,6 +144,7 @@ class Prompts(_Strict):
     """Optional writing mode and plain text added to the prompts. An empty text adds nothing."""
 
     writer: Literal["default", "room"] | None = None
+    focus: Prompt | None = None  # what the channel is about: its tone and point of view
     persona: Prompt | None = None
     highlight: Prompt | None = None
     script: Prompt | None = None

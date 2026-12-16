@@ -1,0 +1,282 @@
+{
+ "source": "review build 4ec8934, uno-room (text and times only)",
+ "duration_sec": 13.867,
+ "voice": [
+  {
+   "i": 0,
+   "start": 0.0,
+   "end": 1.031,
+   "tempo": 1.0
+  },
+  {
+   "i": 1,
+   "start": 2.65,
+   "end": 6.169,
+   "tempo": 1.0
+  },
+  {
+   "i": 2,
+   "start": 8.88,
+   "end": 9.686,
+   "tempo": 1.0
+  },
+  {
+   "i": 3,
+   "start": 12.32,
+   "end": 13.518,
+   "tempo": 1.0
+  }
+ ],
+ "script": {
+  "lang": "ja",
+  "clip_sec": 14.025,
+  "hook_title": [
+   "猫とUNOをしてみた",
+   "勝負は成立するのか"
+  ],
+  "lines": [
+   {
+    "start": 0.0,
+    "end": 2.5,
+    "text": "猫とUNOをしてみた",
+    "kind": "intro"
+   },
+   {
+    "start": 2.65,
+    "end": 7.66,
+    "text": "カードの色がわからなくても、この猫にはもう勝負なんて関係ないみたいだね",
+    "kind": "comment"
+   },
+   {
+    "start": 8.88,
+    "end": 10.14,
+    "text": "え、無視されてる？",
+    "kind": "critique"
+   },
+   {
+    "start": 12.32,
+    "end": 14.025,
+    "text": "勝ってるのは猫の方だ",
+    "kind": "outro"
+   }
+  ],
+  "captions": [
+   {
+    "start": 0.0,
+    "end": 0.619,
+    "text": "猫とUNOを",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 0.619,
+    "end": 1.031,
+    "text": "してみた",
+    "kind": "narration",
+    "speaker": null,
+    "line": 0
+   },
+   {
+    "start": 2.65,
+    "end": 3.064,
+    "text": "カードの",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 3.064,
+    "end": 3.995,
+    "text": "色がわからなくても",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 3.995,
+    "end": 4.72,
+    "text": "この猫にはもう",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 4.72,
+    "end": 5.237,
+    "text": "勝負なんて",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 5.237,
+    "end": 6.169,
+    "text": "関係ないみたいだね",
+    "kind": "narration",
+    "speaker": null,
+    "line": 1
+   },
+   {
+    "start": 8.88,
+    "end": 9.686,
+    "text": "え、無視されてる？",
+    "kind": "narration",
+    "speaker": null,
+    "line": 2
+   },
+   {
+    "start": 12.32,
+    "end": 13.039,
+    "text": "勝ってるのは",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   },
+   {
+    "start": 13.039,
+    "end": 13.518,
+    "text": "猫の方だ",
+    "kind": "narration",
+    "speaker": null,
+    "line": 3
+   }
+  ],
+  "dialogue": [
+   {
+    "start": 1.316,
+    "end": 2.44,
+    "text": "よし、よんをだすよ！",
+    "speaker": "人間",
+    "key": false,
+    "source_text": "All right, I'll put down a four."
+   },
+   {
+    "start": 7.86,
+    "end": 8.68,
+    "text": "あ、これ？",
+    "speaker": "人間",
+    "key": true,
+    "source_text": "Oh, that one?"
+   },
+   {
+    "start": 10.34,
+    "end": 12.12,
+    "text": "これはきいろだから、だせないよ！",
+    "speaker": "人間",
+    "key": true,
+    "source_text": "You can't put this because it's a yellow."
+   }
+  ],
+  "end_hold_sec": 0.0,
+  "joke_check": null,
+  "fact_check": [
+   {
+    "text": "色が見えない猫とUNOをしたらどうなる？",
+    "problem": "overstated claim about colorblindness",
+    "fix": "色が見えにくい猫とUNOをしたらどうなる？"
+   },
+   {
+    "text": "カードの色なんて関係なし。この猫はもう、次のご褒美のことしか考えていないようです。",
+    "problem": "overstated claim about motivation",
+    "fix": "カードの色なんて関係なし。この猫はもう、次のご褒美のことしか考えていないようです。"
+   }
+  ],
+  "warnings": [
+   "joke check skipped: jokecheck: http://llm-a:8080: no reply matching the JSON schema after 3 tries: POST /v1/chat/completions: HTTP 502: model output failed the JSON Schema at /: 'setup' is a required property",
+   "5 dialogue subtitle(s) hidden under our voice",
+   "3 caption(s) left out: no free moment next to their time"
+  ]
+ },
+ "cues": {
+  "lang": "ja",
+  "cues": [
+   {
+    "start": 0.0,
+    "end": 2.44,
+    "text": "よし、よんをだすよ！",
+    "source_text": "All right, I'll put down a four."
+   },
+   {
+    "start": 2.96,
+    "end": 3.76,
+    "text": "ハッピー、きみのばんだよ！",
+    "source_text": "Happy, it's your turn."
+   },
+   {
+    "start": 3.76,
+    "end": 4.56,
+    "text": "カードをだしてよ！",
+    "source_text": "You gotta put down a card."
+   },
+   {
+    "start": 4.96,
+    "end": 6.62,
+    "text": "ハッピー、カードをえらんでね！",
+    "source_text": "Happy, you gotta pick a card."
+   },
+   {
+    "start": 7.86,
+    "end": 8.68,
+    "text": "あ、これ？",
+    "source_text": "Oh, that one?"
+   },
+   {
+    "start": 9.4,
+    "end": 10.2,
+    "text": "よし！",
+    "source_text": "Okay."
+   },
+   {
+    "start": 10.34,
+    "end": 12.12,
+    "text": "これはきいろだから、だせないよ！",
+    "source_text": "You can't put this because it's a yellow."
+   },
+   {
+    "start": 13.2,
+    "end": 14.0,
+    "text": "ハッピー！",
+    "source_text": "Happy!"
+   }
+  ],
+  "burned_in": [
+   {
+    "id": 0,
+    "start": 0.0,
+    "end": 6.5,
+    "kind": "subtitle",
+    "source_text": "POV:youforget cats are colourblind",
+    "source_lang": "en",
+    "text": "ねこは、いろがみえないのをわすれてた！",
+    "action": "translate",
+    "lines": 2,
+    "line_height": 0.0521,
+    "box": [
+     0.2185,
+     0.4229,
+     0.8667,
+     0.5271
+    ]
+   },
+   {
+    "id": 2,
+    "start": 12.5,
+    "end": 12.9,
+    "kind": "subtitle",
+    "source_text": "Sikip",
+    "source_lang": "en",
+    "text": "スキップ！",
+    "action": "translate",
+    "lines": 1,
+    "line_height": 0.0333,
+    "box": [
+     0.3889,
+     0.7083,
+     0.4843,
+     0.7417
+    ]
+   }
+  ]
+ }
+}
