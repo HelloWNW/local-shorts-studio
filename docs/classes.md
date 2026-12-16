@@ -53,7 +53,7 @@ When a job is held and its `expected_class` does not exist yet, the text model w
     "sound": {"sfx": {"funny": "all", "pop": ["pop"]}, "sfx_max": 3, "duck_db": -10},
     "music": {"bgm": {"upbeat": "all", "calm": "all"}, "volume": 0.2, "duck_db": -12, "fade_sec": 1.5},
     "frame": {"background": "#1B1F3A", "corner_radius_pct": 6},
-    "effects": {"cut": "flash", "punch_in": {"on": true, "scale": 1.1, "at": "keywords"}, "text": "pop",
+    "effects": {"cut": "flash", "punch_in": {"on": false}, "text": "pop",
                 "keywords": "colour_scale", "title": "slide", "shake": false},
     "prompts": {"persona": "A proud dog dad who never admits that his dog did anything wrong."}
   }
@@ -130,7 +130,7 @@ narrative" are not monetised. So effects underline the commentary; they never st
 - Cost: the picture moves by scaling the video area for a moment and cropping it back (`scale` with `eval=frame`,
   `crop`), flashes are `drawbox`, the whip blur is `avgblur`, freezes are `freezeframes`, the text is libass
   (`\t`, `\fscx`, `\move`, `\fad`, `\k`). All on the CPU, outside the effects nothing is scaled.
-- Proposed classes pick effects too (`lss.brain.propose`), from the same lists.
+- Proposed classes pick effects too (`lss.brain.propose`), from the same lists, but never a zoom: neither `cut: zoom` nor a punch-in. The built-in `cats` has none either. Both stay available for a class made by hand (editor, MCP).
 
 ### Where our text goes
 
@@ -189,7 +189,14 @@ Proposed classes get such a premise from the model. Don't put a premise into the
 - **Our commentary** (narration captions, headline) is in the top zone; **what speakers say** is in the bottom zone. A job's `captions.position` does not swap them.
 - **Burned-in text that is not speech** (signs, labels, on-screen jokes) is translated on top of the original: an opaque box at the OCR box, the text fitted into it, following the box. No blur.
 - **Burned-in subtitles of the speech** (same words at the same time in the source language, small OCR errors allowed) get no overlay and no second translation: only the speaker subtitle. `render.json` `matched_blocks` lists them.
-- A speaker subtitle whose bottom zone is full of source text moves further down, into the margin the Shorts buttons cover, rather than to the top.
+- A speaker subtitle stands on its bottom line at about 77 % of the frame height, above the Shorts title and buttons, in every layout, and always leaves at least one subtitle line (at its real font size) clear down to the bottom of the video area; more lines grow upwards, and a block too tall for the space under the centre zone gets a smaller font. A burned-in translation stays on its own box.
+- A speaker subtitle whose place is full of source text moves further down (still leaving that line clear) rather than to the top. Only when it would sit on that text even there does it use the margin below.
+
+## Who is talking
+
+- **Voices from the sound.** The asr service gives every word a voice id (`S1`, `S2`, ...; `lss.asr.voices`, see [services/asr](../services/asr/README.md)). Sentences and cues never mix two voices.
+- **One label per voice** for the whole video. The scene stage looks at frames taken while each voice speaks and says whether the speaker is visible (`scene.json` `voices`); the script stage gives a voice it saw a short label (`女性`, `猫`). A voice that was not seen, or whose label another voice also got, is `A`, `B`, ... . With one voice there are no labels at all.
+- `script.json` `voices` lists `{id, label, seconds, how}`, and each `dialogue` line has its `voice`. The quality check warns when two voices have the same label.
 
 ## One spoken comment
 

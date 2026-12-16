@@ -9,7 +9,17 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from lss.brain.job import clean, few_comments, probe_duration, read_json, segment_for, source_video, write_json
+from lss.brain.job import (
+    Transcript,
+    clean,
+    few_comments,
+    load_transcript,
+    probe_duration,
+    read_json,
+    segment_for,
+    source_video,
+    write_json,
+)
 from lss.brain.llm import NUM, STR, BrainError, Reply, arr, ask, obj, timings
 from lss.slots.client import user_message
 from lss.slots.manager import SlotManager
@@ -239,6 +249,50 @@ def locate_subjects(job_dir: Path, slots: SlotManager) -> dict:
 locate_burned_in = locate_subjects  # the name describe_scene and the orchestrator know
 
 
+# Who is talking: frames from the longest stretches of each voice.
+VOICE_FRAMES = 3
+WHO = """These frames were taken while one voice of the video was speaking. You can't hear it; it said:
+{lines}
+
+Is the one who says this visible in the frames?
+- visible: true only if a person or character in the frames is clearly the one speaking (mouth moving, talking into the
+  camera or a microphone, gesturing while talking). The speaker is often off camera, for example whoever holds the
+  camera and asks the questions: then false, even if someone else is shown.
+- who: if visible, who it is, in a few words: man, woman, boy, girl, animal or character, and what they wear.
+- sure: true only if there is no real doubt that this one is the speaker."""
+
+
+def voice_lines(t: Transcript, offset: float, duration: float) -> dict[str, list[dict]]:
+    """{voice: [{start, end, text}]} of what is said in the clip, in clip time, in order of first speech."""
+    out: dict[str, list[dict]] = {}
+    for c in t.sentences:
+        start, end = max(0.0, c["start"] - offset), min(duration, c["end"] - offset)
+        if c.get("voice") and end > start:
+            out.setdefault(c["voice"], []).append({"start": start, "end": end, "text": c["text"]})
+    return out
+
+
+def identify_voices(video: Path, offset: float, said: dict[str, list[dict]], out: Path, slots: SlotManager):
+    """(`voices` of scene.json: what the vision model saw while each voice spoke, timing records)."""
+    voices, calls = [], []
+    for voice, lines in said.items():
+        longest = sorted(lines, key=lambda c: c["start"] - c["end"])[:VOICE_FRAMES]
+        if len(longest) == 1:  # one line: look at its beginning, middle and end
+            c = longest[0]
+            times = [c["start"] + (c["end"] - c["start"]) * f for f in (0.2, 0.5, 0.8)]
+        else:
+            times = sorted((c["start"] + c["end"]) / 2 for c in longest)
+        images = [extract_frame(video, offset + t, out / f"voice_{voice}_{i}.jpg") for i, t in enumerate(times)]
+        prompt = WHO.format(lines="\n".join(f"- {clean(c['text'], 200)!r}" for c in longest))
+        messages = [{"role": "system", "content": SYSTEM}, user_message(prompt, images)]
+        schema = obj(visible={"type": "boolean"}, who=STR, sure={"type": "boolean"})
+        reply = ask(slots, "vlm", messages, schema, step="voice", max_tokens=150, temperature=0.0)
+        calls += reply.calls
+        d = reply.data
+        voices.append({"id": voice, "sure": bool(d["visible"] and d["sure"]), "who": clean(d["who"], 120)})
+    return voices, calls
+
+
 def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) -> dict:
     """Write scene/scene.json (and the frames next to it) from reframe/clip.mp4, or from the source video and the
     chosen segment if the clip doesn't exist yet. Frame times are clip times.
@@ -278,6 +332,14 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
         max_tokens=900 + (180 if dense else 100) * len(times),
     )  # fmt: skip
     d = reply.data
+    voices, voice_calls, warnings = [], [], []
+    if (job_dir / "asr" / "transcript.json").is_file():
+        said = voice_lines(load_transcript(job_dir), segment_for(job_dir, duration)[0], duration)
+        if len(said) > 1:  # one voice needs no label
+            try:
+                voices, voice_calls = identify_voices(video, offset, said, out, slots)
+            except BrainError as e:  # the script gives neutral labels then
+                warnings.append(f"the speakers were not looked for: {e}")
     result = {
         "frames": [
             {"t": t, "path": f"scene/frame_{i}.jpg", "description": clean(d["frames"][i], 400)}
@@ -290,9 +352,10 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
         "burned_in_text": burned_in(d["overlay_text"]),
         "cuts": [round(c, 3) for c in cuts if 0 < c < duration],  # clip times where a new shot starts
+        "voices": voices,
         "model": reply.model,
-        "warnings": [],
-        "timings": timings(t0, reply.calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
+        "warnings": warnings,
+        "timings": timings(t0, reply.calls + voice_calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
     }
     write_json(out / "scene.json", result)
     return locate_subjects(job_dir, slots) if locate else result

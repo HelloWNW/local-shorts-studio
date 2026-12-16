@@ -19,7 +19,7 @@ from typing import get_args
 
 from lss.brain.job import clean, context_text, load_meta, read_json, top_comments
 from lss.brain.llm import NUM, STR, BrainError, arr, ask, enum, obj, timings
-from lss.classes.model import ClassVoice, CutFx, Edit, FontName, KeywordFx, PunchAt, Sound, TextFx, TitleFx, VideoClass
+from lss.classes.model import ClassVoice, CutFx, Edit, FontName, KeywordFx, Sound, TextFx, TitleFx, VideoClass
 from lss.slots.manager import SlotManager
 
 COLOUR = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -49,7 +49,6 @@ CATEGORY_TAGS = {
     "transition": ["whoosh"],
 }
 SPEED = (0.8, 1.8)
-NO_PUNCH = "off"
 
 SYSTEM = (
     "You design the editing style of a series of short vertical videos with a voice-over that comments on and "
@@ -82,8 +81,7 @@ def _schema(fonts: list[str], refs: list[str], sfx: list[str], bgm: list[str]) -
         sfx=arr(enum(*sfx), min_items=1, max_items=len(sfx)),
         bgm=enum(*bgm, NO_MUSIC),
         effects=obj(
-            cut=enum(*get_args(CutFx)),
-            punch_in=enum(NO_PUNCH, *get_args(PunchAt)),
+            cut=enum(*(c for c in get_args(CutFx) if c != "zoom")),  # no zoom effects (owner 2026-12-16)
             text=enum(*get_args(TextFx)),
             keywords=enum(*get_args(KeywordFx)),
             title=enum(*get_args(TitleFx)),
@@ -134,12 +132,12 @@ Return:
 {_listing(sounds["sfx"])}
 - bgm: one background music mood, or "{NO_MUSIC}" if music would get in the way:
 {_listing(sounds["bgm"])}
-- effects: how the edit moves. They support the commentary, never replace it; a calm series uses few.
-  cut = transition at each cut and after the hook: none, flash (white flash), zoom (the new shot settles from a
-  zoom), whip (fast blurred slide), freeze (the picture stops for a moment on a reaction). Example: cars suit hard
-  cuts (none or flash) with punch-ins on details; cats suit freeze on reactions with a subtle zoom.
-  punch_in = a short zoom into the picture at: off, emphasis (emphasis captions), keywords (lines with key words),
-  sfx (sound effects). text = how captions come in: none, pop, bounce, karaoke (word by word), slide.
+- effects: how the edit moves. They support the commentary, never replace it; a calm series uses few. The picture is
+  never zoomed.
+  cut = transition at each cut and after the hook: none, flash (white flash), whip (fast blurred slide), freeze (the
+  picture stops for a moment on a reaction). Example: cars suit hard cuts (none or flash); cats suit freeze on
+  reactions.
+  text = how captions come in: none, pop, bounce, karaoke (word by word), slide.
   keywords = colour, or colour_scale (key words also bigger). title = static, slide or pop.
   shake = yes for a tiny shake on surprise sound effects, else no.
 - prompts: short plain-English notes added to our own instructions, 1-3 sentences each.
@@ -207,10 +205,9 @@ def class_body(d: Mapping, class_id: str) -> dict:
         }
     if "effects" in Edit.model_fields and "effects" in d:
         fx = d["effects"]
-        punch = {"on": False} if fx["punch_in"] == NO_PUNCH else {"on": True, "scale": 1.1, "at": fx["punch_in"]}
         edit["effects"] = {
-            "cut": fx["cut"],
-            "punch_in": punch,
+            "cut": "none" if fx["cut"] == "zoom" else fx["cut"],
+            "punch_in": {"on": False},  # never proposed (owner 2026-12-16); a hand-made class may still have it
             "text": fx["text"],
             "keywords": fx["keywords"],
             "title": fx["title"],

@@ -118,6 +118,7 @@ services:
       LSS_CONFIG: /config/config.yaml
       LSS_ASR_MODEL: ${LSS_ASR_MODEL:-}          # optional override of models.asr
       LSS_ASR_CPU_MODEL: ${LSS_ASR_CPU_MODEL:-}  # optional override of models.asr_cpu
+      LSS_ASR_DIARIZER: ${LSS_ASR_DIARIZER:-speechbrain}  # who is talking: speechbrain | pyannote | none
       HF_HOME: /models/hf
       HF_HUB_OFFLINE: "1"
       HOME: /tmp

@@ -17,6 +17,7 @@ from typing import Any
 
 from lss.asr.core import DEFAULT_MIN_SPEECH_RATIO
 from lss.asr.engine import SAMPLE_RATE, transcribe_audio
+from lss.asr.voices import backends
 
 
 def decode_audio(path: str) -> Any:
@@ -103,6 +104,7 @@ def run_request(req: dict, cache: dict | None = None) -> dict:
         load_model=_loader(req["model"], req["device"], list(req["compute_types"]), used, cache),
         vad=_vad,
         pauses=_pauses,
+        diarizers=backends(),
         language=req.get("language"),
         min_speech_ratio=req.get("min_speech_ratio", DEFAULT_MIN_SPEECH_RATIO),
         hints=req.get("hints"),

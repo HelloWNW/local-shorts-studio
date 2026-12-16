@@ -63,10 +63,14 @@ def build_sentences(
             nxt = words[i + 1]
             cut = cut or nxt["start"] - words[i]["end"] >= pause_sec
             cut = cut or langs[i + 1] != langs[i]
+            a, b = words[i].get("voice"), nxt.get("voice")
+            cut = cut or bool(a and b and a != b)
             cut = cut or nxt["end"] - words[start]["start"] > max_sentence_sec
         if cut:
+            voice = next((w["voice"] for w in words[start : i + 1] if w.get("voice")), None)
             out.append(
                 {
+                    **({"voice": voice} if voice else {}),
                     "id": len(out),
                     "start": words[start]["start"],
                     "end": words[i]["end"],
@@ -130,10 +134,10 @@ def build_cues(
     def fits_span(i: int, j: int, lang: str | None) -> bool:
         return words[j - 1]["end"] - words[i]["start"] <= max_cue_sec and _fits(_text(words, i, j), lang, max_lines)
 
-    spans: list[tuple[int, int, str | None]] = []  # word ranges [i, j) + language
+    spans: list[tuple[int, int, tuple]] = []  # word ranges [i, j) + (language, voice)
     for s in sentences:
         i0, j0 = s["words"]
-        lang = s.get("language")
+        key = (lang, _voice) = (s.get("language"), s.get("voice"))
         cur, k = i0, i0 + 1
         while k < j0:
             if fits_span(cur, k + 1, lang):
@@ -145,33 +149,35 @@ def build_cues(
                 if _ends_with(words[m]["word"], CLAUSE_MARKS) or words[m + 1]["start"] - words[m]["end"] >= pause_sec
             ]
             cur_end = brk[-1] + 1 if brk else k
-            spans.append((cur, cur_end, lang))
+            spans.append((cur, cur_end, key))
             cur, k = cur_end, cur_end + 1
-        spans.append((cur, j0, lang))
+        spans.append((cur, j0, key))
 
     merged = True
     while merged:  # merge a cue shorter than min_cue_sec into the closer neighbour when the result fits
         merged = False
-        for n, (i, j, lang) in enumerate(spans):
+        for n, (i, j, key) in enumerate(spans):
+            lang = key[0]
             if words[j - 1]["end"] - words[i]["start"] >= min_cue_sec:
                 continue
             options = []
-            if n + 1 < len(spans) and spans[n + 1][2] == lang and fits_span(i, spans[n + 1][1], lang):
+            if n + 1 < len(spans) and spans[n + 1][2] == key and fits_span(i, spans[n + 1][1], lang):
                 options.append((words[spans[n + 1][0]]["start"] - words[j - 1]["end"], n, n + 1))
-            if n > 0 and spans[n - 1][2] == lang and fits_span(spans[n - 1][0], j, lang):
+            if n > 0 and spans[n - 1][2] == key and fits_span(spans[n - 1][0], j, lang):
                 options.append((words[i]["start"] - words[spans[n - 1][1] - 1]["end"], n - 1, n))
             if options:
                 _, a, b = min(options)
-                spans[a : b + 1] = [(spans[a][0], spans[b][1], lang)]
+                spans[a : b + 1] = [(spans[a][0], spans[b][1], key)]
                 merged = True
                 break
 
     sent_of = {x: s["id"] for s in sentences for x in range(*s["words"])}
     cues = []
-    for i, j, lang in spans:
+    for i, j, (lang, voice) in spans:
         line, cjk = _line_len(lang)
         cues.append(
             {
+                **({"voice": voice} if voice else {}),
                 "start": words[i]["start"],
                 "end": words[j - 1]["end"],
                 "text": wrap_lines(_text(words, i, j), line, cjk=cjk, max_lines=max_lines),

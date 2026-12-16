@@ -14,6 +14,10 @@ Choices and their evidence: [docs/decisions/subtitle-approach.md](../../docs/dec
 - **Language:** detected per 30 s chunk of speech. Audio that switches language is split and each part is
   transcribed in its own language. Hindi/Urdu near-ties are resolved by the bundle's subtitle tracks or
   title/description script, then `asr.hi_ur_default`.
+- **Who is talking** (`lss.asr.voices`): every word (platform tracks: every cue) gets a voice id `S1`, `S2`, ... in
+  order of first speech; sentences and cues never mix two voices, and `transcript.json` lists `voices`
+  (`{id, seconds}`) and the `diarizer` that found them. It runs on the CPU after transcription. If it fails (model not
+  downloaded), the transcript is written without voices and `warnings` says why.
 - **Output** in `<job>/asr/`: `source.srt`, `source.vtt`, and `transcript.json` with words, sentences
   (translation units for #8), cues, language windows and runs, device and timings.
 
@@ -39,8 +43,30 @@ layout. It sets `HF_HUB_OFFLINE=1` and never downloads. Download once, from a co
 
 ```bash
 docker compose build asr
-docker run --rm -v "$PWD/models:/models" lss-asr:local python -m lss.asr.service download large-v3-turbo small
+docker run --rm -v "$PWD/models:/models" lss-asr:local python -m lss.asr.service download large-v3-turbo small speechbrain
 ```
+
+### Speaker models
+
+`LSS_ASR_DIARIZER` picks the backend: `speechbrain` (default), `pyannote`, or `none`. Both run on the CPU, are pinned
+to the revisions in `lss/asr/voices.py`, and are only read from `$HF_HOME` at run time.
+
+| Backend | Models | Account |
+|---------|--------|---------|
+| `speechbrain` | `speechbrain/spkrec-ecapa-voxceleb` (Apache-2.0), with our own grouping of the speech | none |
+| `pyannote` | `pyannote/speaker-diarization-3.1` + `segmentation-3.0` (MIT, gated) + `wespeaker-voxceleb-resnet34-LM` (CC-BY-4.0) | Hugging Face token; accept the terms of the two gated models first |
+
+For pyannote, give the token to the download only, never to the running service. It is read from `HF_TOKEN` or from
+the file named by `LSS_HF_TOKEN_FILE`:
+
+```bash
+# HF_TOKEN set in your shell; `-e HF_TOKEN` passes it without putting it on the command line
+docker run --rm -e HF_TOKEN -v "$PWD/models:/models" -e HF_HUB_OFFLINE=0 lss-asr:local \
+    python -m lss.asr.service download pyannote
+```
+
+If `pyannote` is chosen and fails, `speechbrain` is used and `warnings` says so. pyannote's usage reporting is off
+(`PYANNOTE_METRICS_ENABLED=0`).
 
 ## Run
 

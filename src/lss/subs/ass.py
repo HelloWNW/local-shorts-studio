@@ -18,6 +18,9 @@ POSITIONS = ("auto", "top", "bottom")
 TEXT_WIDTH = 980  # widest text line in px
 UI_BOTTOM = 1540  # the Shorts title and buttons cover the picture below this
 UI_TOP = 130
+# Speaker subtitles end here (owner 2026-12-16: they sat too low): the text's bottom is at about 77 % of the frame.
+SPEECH_BOTTOM = 1488
+LABEL_SCALE = 0.6  # the speaker label over a subtitle, of the subtitle's size: two lines and a label have to fit
 # Our text stays out of the middle of the picture, where the subject is (owner 2026-12-16). As fractions of the video
 # area: a little under half of it, placed so that two lines fit above the Shorts buttons as well as at the top.
 CENTRE = (0.22, 0.68)
@@ -363,19 +366,23 @@ def build_ass(
     texts = [c for c in texts if not _third_layer(c, texts)]
     order = list(KINDS)
     colours = {clean_text(str(x))[:20]: SPEAKER_COLOURS[i % len(SPEAKER_COLOURS)] for i, x in enumerate(characters)}
+    # At least one subtitle line stays clear below a speaker subtitle, down to the bottom of the video area.
+    speech_floor = HEIGHT - layout.bottom - sizes["Dialogue"]
     for c in texts:
         c["label"] = "" if c.get("continued") else clean_text(str(c.get("speaker") or ""))[:20]
         style_name = KINDS[c["kind"]].style
         rows = c["text"].split("\n")
-        height = (len(rows) + bool(c["label"])) * sizes[style_name] + 24
+        label_rows = (LABEL_SCALE if c["kind"] == "dialogue" else 1.0) * bool(c["label"])
+        height = (len(rows) + label_rows) * sizes[style_name] + 24
         if style_name == "Emphasis":
             height += EMPHASIS_TILT * min(TEXT_WIDTH, max(text_width(x, sizes[style_name], font) for x in rows))
         # The old position hint must never swap speakers and commentary. If the preferred area is
         # occupied, use the rest of the same edge before accepting an overlap with source text.
         top, bottom = edge_zones(layout)
-        edge = {"dialogue": bottom, "narration": top}.get(c["kind"])  # None: our other captions take either
+        speech = (bottom[0], min(bottom[1], SPEECH_BOTTOM, speech_floor))
+        edge = {"dialogue": speech, "narration": top}.get(c["kind"])  # None: our other captions take either
         if c.get("source_y") is not None:  # old translations without a tracked rectangle
-            edge = top if layout.y(float(c["source_y"])) < sum(centre_zone(layout)) / 2 else bottom
+            edge = top if layout.y(float(c["source_y"])) < sum(centre_zone(layout)) / 2 else speech
         c["edge"] = edge
         tallest = edge[1] - edge[0] if edge else max(b - a for a, b in (top, bottom))
         c["shrink"] = min(1.0, (tallest - 1) / height)  # a text too tall for an edge zone gets smaller
@@ -390,15 +397,28 @@ def build_ass(
         y = choose_y(want, boxes, zones, placed, layout, subjects, edge=edge)
         if edge is None or not any(b.overlap(y, zones) for b in boxes):
             return y
-        outer = (edge[0], HEIGHT - 12) if edge[0] > HEIGHT / 2 else (max(layout.top + 10, 12), edge[1])
-        return choose_y(want, boxes, zones, [*placed, *taken_credit], layout, subjects, edge=outer)
+        if edge[0] < HEIGHT / 2:
+            lows = [(max(layout.top + 10, 12), edge[1])]
+        else:
+            # Speech keeps one line clear under it; only if even then it would sit on other text, the margin.
+            floors = [speech_floor] if edge[1] <= SPEECH_BOTTOM else []
+            lows = [(edge[0], low) for low in [*floors, HEIGHT - 12]]
+        for outer in lows:
+            y = choose_y(want, boxes, zones, [*placed, *taken_credit], layout, subjects, edge=outer)
+            if not any(b.overlap(y, zones) for b in boxes):
+                break
+        return y
 
     for c in sorted(texts, key=lambda c: (order.index(c["kind"]), c["start"])):
         kind, box = KINDS[c["kind"]], c["box"]
         if c["kind"] not in home:
             want = kind.y
             same = [x["box"] for x in texts if x["kind"] == c["kind"]]
-            home[c["kind"]] = place(want, same, c["edge"])
+            if c["kind"] == "dialogue":  # one bottom line for the whole clip: more lines grow upwards
+                tall = max(b.height for b in same) / 2
+                home["dialogue"] = place(c["edge"][1] - tall, same, c["edge"]) + tall
+            else:
+                home[c["kind"]] = place(want, same, c["edge"])
         lines = c["text"].split("\n")
         grow = keywords if scale_kw and c["kind"] == "narration" else ()
         size, size_tag = fit(lines, kind.style, grow)
@@ -406,7 +426,7 @@ def build_ass(
             size = sizes[kind.style] * c["shrink"]
             size_tag = f"\\fs{size:.0f}"
         label = c["label"]
-        want = home[c["kind"]]
+        want = home[c["kind"]] - box.height / 2 if c["kind"] == "dialogue" else home[c["kind"]]
         y = place(want, [box], c["edge"])
         placed.append((c["start"], c["end"], (y - box.height / 2, y + box.height / 2)))
         if not animated:
@@ -446,7 +466,10 @@ def build_ass(
             body = ass_escape(c["text"])
         if label:
             colour = colours.setdefault(label, SPEAKER_COLOURS[len(colours) % len(SPEAKER_COLOURS)])
-            body = f"{{\\c{colour}}}{ass_escape(label)}:{{\\c}}\\N{body}"
+            small = back = ""
+            if c["kind"] == "dialogue":
+                small, back = f"\\fs{size * LABEL_SCALE:.0f}", f"\\fs{size:.0f}"
+            body = f"{{\\c{colour}{small}}}{ass_escape(label)}:{{\\c{back}}}\\N{body}"
         events.append((c["start"], c["end"], kind.style, f"{{{tags}}}{body}"))
 
     rows = [
@@ -473,8 +496,11 @@ def centred_texts(ass: str, layout: Layout) -> list[str]:
         if style not in OUR_STYLES or not place:
             continue
         y = float(place[1] or place[2])
-        size = re.search(r"\\fs(\d+)", text)
-        half = (text.count("\\N") + 1) * float(size[1] if size else sizes[style]) / 2
+        size = re.search(r"\\fs(\d+)", text.split("}", 1)[0])  # the event's own size, not the label's
+        rows = text.count("\\N") + 1
+        if style == "Dialogue" and ":{\\c\\fs" in text:  # the speaker label is smaller than its line
+            rows -= 1 - LABEL_SCALE
+        half = rows * float(size[1] if size else sizes[style]) / 2
         if y + half > top + 1 and y - half < bottom - 1:
             out.append(f"{style} at {start}")
     return out

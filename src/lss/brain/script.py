@@ -2,9 +2,10 @@
 
 Three text-model calls, four if somebody speaks. The first reads everything, the most liked viewer comments first,
 explains the joke (citing the comments that support it) and picks the angle, and says whether speech or the event
-carries the video. From that the code decides how much voice-over there is and where it fits. The next call labels the
-speakers and localizes what they say; then one line per free slot, the captions, sound effects, titles and
-description are written. A last short call checks claims about the real world and rewrites or drops the wrong ones.
+carries the video. From that the code decides how much voice-over there is and where it fits. The next call localizes
+what is said, marks the lines that matter and gives each voice (lss.asr.voices) one label; then one line per free
+slot, the captions, sound effects, titles and description are written. A last short call checks claims about the
+real world and rewrites or drops the wrong ones.
 
 The code then enforces what a weak model forgets: the hook's length, one caption layer at a time
 (`lss.brain.layers`), and no stretch longer than ~3 s without our voice or a caption.
@@ -32,6 +33,7 @@ from lss.brain.job import (
     segment_for,
     source_video,
     top_comments,
+    voice_of,
     write_json,
 )
 from lss.brain.lang import (
@@ -336,16 +338,30 @@ Return:
   itself, said plainly, as our verdict). Each must be something seen, said or pointed out in a comment, and the
   punchline must agree with the joke: never soften it or take it back.
 - callback: a detail from the first seconds that the last line can come back to.
-- characters: short labels in {lang_name} for who appears (like "man", "cat"), used above captions."""
+- characters: short labels in {lang_name} for who appears and who is heard (like "man", "cat"), used above
+  captions."""
 
 
-def _dialogue_prompt(material: str, plan: dict, cues: list[dict], code: str) -> str:
+def _dialogue_prompt(material: str, plan: dict, cues: list[dict], voices: Sequence[str], seen: dict) -> str:
+    several = len(voices) > 1
     rows = "\n".join(
-        f"{i}. [{c['start']:.1f}-{c['end']:.1f} s] {c['source_text']}"
+        f"{i}. [{c['start']:.1f}-{c['end']:.1f} s]"
+        + (f" (voice {c['voice']})" if several and c.get("voice") else "")
+        + f" {c['source_text']}"
         + (f"  (subtitle: {c['text']})" if c["text"] and c["text"] != c["source_text"] else "")
         for i, c in enumerate(cues, 1)
     )
-    return f"""Label the on-screen dialogue of this short.
+    who = ""
+    if several:
+        heard = "\n".join(f"- {v}: {seen.get(v) or 'not seen on screen'}" for v in voices)
+        who = f"""
+Voices heard (told apart by their sound), and who the camera showed speaking:
+{heard}
+
+Return voices: one entry per voice, with its label for the whole video, one of
+{", ".join(plan["characters"]) or "(no labels)"}. Use only what the camera saw; an empty string if that voice was not
+seen or no label fits."""
+    return f"""Read the on-screen dialogue of this short.
 
 {material}
 
@@ -356,9 +372,26 @@ Lines, in order:
 
 For every line return:
 - id: its number.
-- speaker: who says it, one of {", ".join(plan["characters"]) or "(no labels)"}; empty string if you can't tell.
 - key: true if a viewer must read this line to get the joke or the story; false for exclamations, greetings, filler,
-  cheering, singing and lines that only say what is seen anyway (our commentary may talk over those)."""
+  cheering, singing and lines that only say what is seen anyway (our commentary may talk over those).{who}"""
+
+
+def voice_labels(voices: Sequence[str], picks: dict[str, str], seen: dict[str, str]) -> list[dict]:
+    """[{id, label, how}]: one label per voice. A label stands only for a voice the camera saw speaking and that no
+    other voice got; else the neutral A, B, ... . One voice needs no label."""
+    if len(voices) == 1:
+        return [{"id": voices[0], "label": None, "how": "one voice: no label"}]
+    chosen = {v: picks.get(v) for v in voices if v in seen and picks.get(v)}
+    names = list(chosen.values())
+    out = []
+    for n, v in enumerate(voices):
+        label = chosen.get(v)
+        if label and names.count(label) == 1:
+            out.append({"id": v, "label": label, "how": f"seen speaking: {seen[v]}"})
+            continue
+        how = "two voices would get the same label" if label else "not seen speaking"
+        out.append({"id": v, "label": "ABCDEF"[n % 6], "how": f"neutral: {how}"})
+    return out
 
 
 def _write_prompt(
@@ -1279,9 +1312,15 @@ def _source_cues(job_dir: Path, t: Transcript, start: float, end: float, lang: s
         ]
     if t.language == lang:  # said in the target language already: shown as said
         found = [(s, e, x, x) for s, e, x, _ in found]
-    # Speech recognition writes "..." for sounds that are not words: nothing to translate or to show.
-    return [{"start": round(s, 3), "end": round(e, 3), "source_text": x, "text": y} for s, e, x, y in found
-            if has_words(x)]  # fmt: skip
+    said = {c["start"]: c["voice"] for c in cues if c.get("voice")}  # the subs stage keeps the voices apart
+    out = []
+    for s, e, x, y in found:
+        if not has_words(x):  # speech recognition writes "..." for sounds that are not words: nothing to show
+            continue
+        voice = said.get(s) or voice_of(t, start + s, start + e)
+        out.append({"start": round(s, 3), "end": round(e, 3), "source_text": x, "text": y}
+                   | ({"voice": voice} if voice else {}))  # fmt: skip
+    return out
 
 
 def _localize_cues(slots, cues: list[dict], lang: str, situation: Situation, calls: list[dict]) -> list[dict]:
@@ -1301,35 +1340,49 @@ def _localize_cues(slots, cues: list[dict], lang: str, situation: Situation, cal
     return out
 
 
-def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], lang: str):
-    """(dialogue captions with speaker labels, timing records). The text is the localized one of `cues` (see
-    `_source_cues`, `_localize_cues`): this step only says who speaks and which lines matter."""
+def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict], seen: dict[str, str]):
+    """(dialogue captions, voices [{id, label, seconds, how}], timing records). The text is the localized one of
+    `cues` (see `_source_cues`, `_localize_cues`): this step only marks which lines matter and names the voices. A
+    line's label is that of its voice (`voice_labels`), never guessed line by line. `seen`: {voice: who the vision
+    model saw speaking}."""
     ids = list(range(1, len(cues) + 1))
-    item = obj(id={"type": "integer", "enum": ids}, speaker=enum(*plan["characters"], ""), key=BOOL)
+    voices = list(dict.fromkeys(c["voice"] for c in cues if c.get("voice")))
+    item = obj(id={"type": "integer", "enum": ids}, key=BOOL)
+    fields = {"lines": arr(item, min_items=len(ids), max_items=len(ids))}
+    if len(voices) > 1:
+        entry = obj(voice=enum(*voices), label=enum(*plan["characters"], ""))
+        fields["voices"] = arr(entry, min_items=len(voices), max_items=len(voices))
 
     def check(d: dict) -> list[str]:
         if sorted(x["id"] for x in d["lines"]) != ids:
             return [f"return every line from 1 to {len(ids)} exactly once"]
+        if len(voices) > 1 and sorted(x["voice"] for x in d["voices"]) != sorted(voices):
+            return [f"return every voice exactly once: {', '.join(voices)}"]
         return []
 
     reply = ask(
-        slots, "text_llm", [system, user_message(_dialogue_prompt(material, plan, cues, lang))],
-        obj(lines=arr(item, min_items=len(ids), max_items=len(ids))), step="dialogue", check=check,
-        max_tokens=150 + 40 * len(ids),
+        slots, "text_llm", [system, user_message(_dialogue_prompt(material, plan, cues, voices, seen))],
+        obj(**fields), step="dialogue", check=check, max_tokens=150 + 40 * (len(ids) + len(voices)),
     )  # fmt: skip
     by_id = {x["id"]: x for x in reply.data["lines"]}
+    picks = {x["voice"]: x["label"] for x in reply.data.get("voices") or []}
+    named = voice_labels(voices, picks, seen) if voices else []
+    labels = {v["id"]: v["label"] for v in named}
+    for v in named:
+        v["seconds"] = round(sum(c["end"] - c["start"] for c in cues if c.get("voice") == v["id"]), 2)
     out = [
         {
             "start": c["start"],
             "end": c["end"],
             "text": c["text"] or c["source_text"],
-            "speaker": by_id[i]["speaker"] or None,
+            "speaker": labels.get(c.get("voice")),
             "key": bool(by_id[i]["key"]),
             "source_text": c["source_text"],
         }
+        | ({"voice": c["voice"]} if c.get("voice") else {})
         for i, c in enumerate(cues, 1)
     ]
-    return out, reply.calls
+    return out, named, reply.calls
 
 
 SHORTEN_ABOVE = 8  # characters; a shorter line has nothing to cut
@@ -1443,14 +1496,16 @@ def write_script(
         level = "once"
     once = level == "once"
     dialogue: list[dict] = []
+    voices: list[dict] = []
     if cues := _source_cues(job_dir, t, start, end, lang):
         try:
             situation = situation_from(scene, load_meta(job_dir), [c["text"] for c in comments], plan.get("joke") or "")
             cues = _localize_cues(slots, cues, lang, situation, calls)
-            dialogue, used = _dialogue(slots, system, material, plan, cues, lang)
+            seen_speaking = {v["id"]: v["who"] for v in scene.get("voices") or [] if v.get("sure")}
+            dialogue, voices, used = _dialogue(slots, system, material, plan, cues, seen_speaking)
             calls = calls + used
         except BrainError as e:  # the plain translation in subs/cues.json still works
-            warnings.append(f"no speaker-labelled dialogue: {e}")
+            warnings.append(f"no marked dialogue and no speaker labels: {e}")
     clear = protected_speech(speech, dialogue)
     places = voice_slots(clear, clip, level)
 
@@ -1773,7 +1828,9 @@ def write_script(
         "clip_sec": round(clip, 3),
         "hook_title": hook_title,
         "keywords": [k for k in dict.fromkeys(plain(clean(k)) for k in d["keywords"]) if k and k in shown],
-        "characters": plan["characters"],
+        # the labels of the voices too: every label gets its own colour
+        "characters": list(dict.fromkeys([*plan["characters"], *(v["label"] for v in voices if v["label"])])),
+        "voices": voices,
         "dialogue": dialogue,
         "lines": lines,
         "captions": captions,

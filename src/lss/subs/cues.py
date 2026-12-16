@@ -21,6 +21,7 @@ class Unit:
     text: str
     lang: str | None = None
     words: list[dict] = field(default_factory=list)
+    voice: str | None = None  # which voice says it (lss.asr.voices)
 
     def time_at(self, fraction: float) -> float:
         """Time when `fraction` of the source text has been spoken. Follows word times, so pauses are kept."""
@@ -76,13 +77,13 @@ def units_in_clip(transcript: dict, clip_start: float, clip_end: float) -> list[
                 text = clean_text("".join(w["word"] for w in inside))
                 if is_spoken(text):
                     lang = s.get("language") or default_lang
-                    units.append(Unit(inside[0]["start"], inside[-1]["end"], text, lang, inside))
+                    units.append(Unit(inside[0]["start"], inside[-1]["end"], text, lang, inside, s.get("voice")))
         return units
     for c in cues:
         start, end = max(c["start"], clip_start), min(c["end"], clip_end)
         text = clean_text(c["text"])
         if is_spoken(text) and end - start >= min(MIN_OVERLAP_SEC, c["end"] - c["start"]):
-            units.append(Unit(start - clip_start, end - clip_start, text, default_lang))
+            units.append(Unit(start - clip_start, end - clip_start, text, default_lang, voice=c.get("voice")))
     return units
 
 
@@ -103,7 +104,10 @@ def build_cues(units: Sequence[Unit], texts: Sequence[str], rules: LineRules, cl
             else:
                 spans = [(start, end, p)]
             for s, e, t in spans:
-                out.append({"start": s, "end": e, "text": t, "source_text": unit.text_between(s, e) or unit.text})
+                voice = {"voice": unit.voice} if unit.voice else {}
+                out.append(
+                    {"start": s, "end": e, "text": t, "source_text": unit.text_between(s, e) or unit.text} | voice
+                )
     return fit_times(out, rules, clip_sec)
 
 
@@ -144,6 +148,8 @@ def _merge(cues: list[dict], i: int, rules: LineRules) -> int | None:
         if a < 0 or a + 1 >= len(cues):
             continue
         x, y = cues[a], cues[a + 1]
+        if x.get("voice") != y.get("voice"):
+            continue
         left, right = unwrap(x["text"], rules), unwrap(y["text"], rules)
         pieces = split_text(left + rules.joiner + right, rules)
         if len(pieces) == 1 and y["end"] - x["start"] <= rules.max_sec:

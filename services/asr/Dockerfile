@@ -16,6 +16,8 @@ RUN uv venv /opt/venv --python 3.12
 ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
+# Speaker detection (lss.asr.voices) runs on the CPU: the CPU wheels of torch, from PyTorch's own index.
+RUN uv pip install torch==2.8.0 torchaudio==2.8.0 torchcodec==0.7.0 --index-url https://download.pytorch.org/whl/cpu
 COPY services/asr/requirements.txt /tmp/requirements.txt
 RUN uv pip install -r /tmp/requirements.txt
 COPY pyproject.toml README.md ./
@@ -28,6 +30,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/models/hf \
     HF_HUB_OFFLINE=1 \
+    PYANNOTE_METRICS_ENABLED=0 \
     LSS_JOBS_DIR=/data/jobs \
     LSS_ASR_PORT=8091
 EXPOSE 8091
