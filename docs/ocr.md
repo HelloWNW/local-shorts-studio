@@ -49,6 +49,38 @@ time in which its box stays the same. The same draws are written to the ASS file
 | Blur | The box plus 4 px, cut back to the middle of the gap to any neighbour, inside the picture, even edges. `crop` -> `boxblur` (two passes, radius 16 % of the height, 4-16, chroma half) -> `overlay` at the same place, gated by `gte(n,first)*lt(n,stop)` on both. All crops come from the clean canvas. A hold is added first, so no blur outlives the picture; rounded corners and libass come after. |
 | Moving picture | A zoom or whip cut, punch-in, shake or freeze whose whole time meets a translation is left out (flash and everything else stay), in both modes: `render.json` `overlay.suppressed_effects`. |
 
+### One caption, one translation
+
+Rows of one caption (a title of two lines) are one text to translate (`lss.subs.place.group_captions`, before any
+translation). Two rows belong together when they have the same kind (`title` or `subtitle`, never `scene`), are on screen
+together (start and end within 0.12 s, 90 % common time), are about as tall (height ratio at most 1.8) and as wide
+(60 % shared width, centres within 8 % of the frame or left edges within 4 %), sit on top of each other (vertical gap
+from -0.45 x the shorter to +0.6 x the taller row) with no other text between them, and every row fits every other.
+The text is sent as one id with `kind: caption` and comes back as one caption. It is centred on the union of the rows'
+active boxes and drawn once; in `blur` each row is softened on its own rectangle (never the gap between them), all
+rectangles of a caption or none. A row that is there a moment longer stays untouched for that moment
+(`group_tail`). Texts that change over time are not joined.
+
+### Speech on its printed subtitle
+
+When a burned-in subtitle says what the speech says (`match_speech`), `lss.subs.place.attach_speech` completes it:
+
+- A is the speech of that moment (one voice, one stretch without a pause longer than 0.45 s), B the printed text. They
+  are aligned word by word (character by character for Japanese and the like). What B lacks and A has is added;
+  what A lacks stays; a hesitation (en: ah, oh, eh, uh, um, er, hmm; ja: んー, えー, あー, えっと...; other languages in
+  the table in the code) is never added; where they disagree about something (a name, a number, a negation) nothing
+  is guessed and the subtitle stays as it is, the speech at the bottom. A title or scene text needs a near word-for-word
+  match (0.9) and the same time.
+- The result is one *matched speech* message (`kind: matched_speech`, one id, the voice of its speaker). Speech the
+  printed text does not say stays for the bottom. Speech already in the output language needs no translation.
+- `subs/cues.json` `placements[]` holds each message (boxes over time, printed, heard, added, ignored, coverage); its
+  cues carry `placement`. The script keeps that link, and the render draws the cue on the printed subtitle: centred on
+  its box, in the colour of its person (stroke black or white, whichever reads better), with the original softened in
+  `blur` (the default) and left as it is in `plain`. It is not shown at the bottom as well.
+- A message that cannot be drawn there (box cut off by the picture, no room, no time to read it) goes back to the
+  bottom with the rest of the speech and the printed subtitle stays visible and untouched. `render.json` `placements[]`
+  says `in_place` or `bottom` with the reason.
+
 `render.json` `overlay`: `mode`, `mode_source` (`job`, `class`, `default`), `enabled`, `fps` as `[num, den]`, `canvas`,
 `picture`, `draws[]` (id, line, state, piece key, source interval, clip start/end, first/stop frame, ASS centiseconds,
 box, projected box, anchor, rows, `font_px`, `stroke_px`, `text_bounds` and `blur`: null in `plain`, else region, radii,

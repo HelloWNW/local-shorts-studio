@@ -212,6 +212,25 @@ def check_overlay(render: dict) -> list[dict]:
             found.append(
                 finding("overlay_blur", f"{d['id']}: blur and text are not on the same frames", time=d["start"])
             )
+        rows = d.get("source_rows") or []
+        if mode == "blur" and len(rows) > 1 and len(d.get("blurs") or []) != len(rows):
+            found.append(
+                finding(
+                    "overlay_blur", f"{d['id']}: a softened rectangle for each printed row is missing", time=d["start"]
+                )
+            )
+        if any(x.get("frames") != [d["first_frame"], d["stop_frame"]] for x in d.get("blurs") or []):
+            found.append(
+                finding("overlay_blur", f"{d['id']}: blur and text are not on the same frames", time=d["start"])
+            )
+    for p in render.get("placements") or []:  # speech on its printed subtitle: drawn there, or at the bottom
+        mine = [d for d in draws if d.get("placement") == p.get("id")]
+        if p.get("status") == "in_place" and not mine:
+            found.append(finding("overlay_placement", f"speech {p.get('id')} is said to be in place but not drawn"))
+        if p.get("status") == "bottom" and mine:
+            found.append(
+                finding("overlay_placement", f"speech {p.get('id')} is drawn twice: in place and at the bottom")
+            )
     for i, a in enumerate(draws):
         for b in draws[i + 1 :]:
             if a["first_frame"] < b["stop_frame"] and b["first_frame"] < a["stop_frame"]:

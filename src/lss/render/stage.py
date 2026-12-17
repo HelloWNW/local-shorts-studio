@@ -294,7 +294,15 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     # box is cut off, no time to read it) goes back to the bottom with the rest of the speech, and the original stays.
     demoted: dict[str, str] = {}
     for _ in range(len(placements) + 2):
-        heard = [*in_place(shown, placements, demoted), *overlay_texts(burned, caption_lang, total)] if enabled else []
+        heard = (
+            [
+                *at_bottom(shown, placements, demoted),
+                *in_place(shown, placements, demoted),
+                *overlay_texts(burned, caption_lang, total),
+            ]
+            if enabled
+            else []
+        )
         speech, captions, timetable = schedule(
             narration_text, heard, others, caption_lang, total, once=bool(script.get("voiceover_at"))
         )
@@ -503,6 +511,15 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     }
     write_atomic(out / "render.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     return result
+
+
+def at_bottom(shown: list[dict], placements: dict[str, dict], demoted: dict[str, str]) -> list[dict]:
+    """The speech that is not drawn on a printed subtitle: all of it, but what `in_place` takes."""
+    return [
+        {k: v for k, v in c.items() if k != "placement"} if c.get("placement") in demoted else c
+        for c in shown
+        if c.get("placement") not in placements or c["placement"] in demoted
+    ]
 
 
 def in_place(shown: list[dict], placements: dict[str, dict], demoted: dict[str, str]) -> list[dict]:

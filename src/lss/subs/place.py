@@ -66,12 +66,13 @@ def _joined(a: Mapping, b: Mapping) -> bool:
 
 def _between(a: Mapping, b: Mapping, others: Sequence[Mapping]) -> bool:
     """Whether another text of the picture sits between the rows `a` and `b` (a row is never skipped)."""
-    top, bottom = a["box"][3], b["box"][1]
+    top, bottom = (a["box"][1] + a["box"][3]) / 2, (b["box"][1] + b["box"][3]) / 2
+    left, right = min(a["box"][0], b["box"][0]), max(a["box"][2], b["box"][2])
     for o in others:
         if o is a or o is b or o["end"] <= max(a["start"], b["start"]) or o["start"] >= min(a["end"], b["end"]):
             continue
         mid = (o["box"][1] + o["box"][3]) / 2
-        if top <= mid <= bottom and min(o["box"][2], a["box"][2]) > max(o["box"][0], a["box"][0]):
+        if top < mid < bottom and min(o["box"][2], right) > max(o["box"][0], left):
             return True
     return False
 
@@ -230,7 +231,7 @@ def _similar(a: str, b: str) -> float:
 def _join(parts: Sequence[str], spaced: bool) -> str:
     text = (" " if spaced else "").join(parts)
     text = re.sub(r"\s+([,.!?;:、。！？])", r"\1", text)
-    return re.sub(r"^[\s,.;:、。]+", "", text).strip()
+    return re.sub(r"[\s,;:、]+$", "", re.sub(r"^[\s,.;:、。]+", "", text))
 
 
 def complete_speech(printed: str, words: Sequence[Mapping], lang: str | None, *, strict: bool = False) -> dict | None:
@@ -267,6 +268,8 @@ def complete_speech(printed: str, words: Sequence[Mapping], lang: str | None, *,
     for tag, b0, b1, a0, a1 in matcher.get_opcodes():
         if tag == "equal":
             parts += b_tokens[b0:b1]
+            if spaced and a_units[a1 - 1][0] != b_tokens[b1 - 1] and re.search(r"[,.!?;:]$", a_units[a1 - 1][0]):
+                parts[-1] = a_units[a1 - 1][0]  # the speech's own punctuation after the last word they share
             equal += sum(len(k) for k in b_keys[b0:b1])
             anchors += b1 - b0
         elif tag == "delete":
