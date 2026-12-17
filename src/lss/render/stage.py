@@ -131,8 +131,11 @@ def with_sound(plan: fx.Plan, look: fx.Settings, script: dict, effects: list, cl
     return fx.Plan(cuts=plan.cuts, punches=punches, shakes=shakes, freezes=plan.freezes)
 
 
+DEFAULT_MODE = "blur"  # a class or job that says nothing softens the original text under our translation
+
+
 def burned_in_mode(request: dict, edit: Edit) -> tuple[str, str]:
-    """(mode, where it came from): the job's own request, else the class as it was when the job chose it, else plain.
+    """(mode, where it came from): the job's own request, else the class as it was when the job chose it, else blur.
     Resolved once per render from the job folder, never from the live class."""
     asked = (request.get("captions") or {}).get("burned_in_mode")
     for value, source in ((asked, "job"), (edit.subtitles.burned_in_mode, "class")):
@@ -141,7 +144,7 @@ def burned_in_mode(request: dict, edit: Edit) -> tuple[str, str]:
         if value not in ov.MODES:
             raise RenderError("bad_input", f"burned_in_mode must be one of {', '.join(ov.MODES)}, not {value!r}")
         return value, source
-    return "plain", "default"
+    return DEFAULT_MODE, "default"
 
 
 def _inside(job_dir: Path, rel: str) -> Path:

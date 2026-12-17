@@ -6,7 +6,7 @@ every frame of the clip and knows where every text is, and from which frame to w
 
 A translation of text that is not the speech is drawn over it, centred on the centre of the detected line, in white
 with a black stroke (see [Translation over burned-in text](#translation-over-burned-in-text)); the source text is left
-as it is (`plain`, the default) or softened under the translation (`blur`). Subtitles of the speech and text the
+as it is (`plain`) or softened under the translation (`blur`, the default). Subtitles of the speech and text the
 viewer reads stay as they are, and our other texts keep clear of them.
 
 ## Pipeline
@@ -41,7 +41,7 @@ time in which its box stays the same. The same draws are written to the ASS file
 
 | Part | Rule |
 |---|---|
-| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `plain`. Resolved once per render from the job folder. Captions off: no overlay and no blur. |
+| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `blur`. Resolved once per render from the job folder. Captions off: no overlay and no blur. |
 | Centre | The average of the projected left/right and top/bottom edges of the line's box (the clip is scaled to cover 1080x1920 and cropped to the video area): `y = 1920 f + 80` with the 250/90 bands, `1920 f` full screen. Rounded once. Padding, even rounding and clipping the blur never move it. |
 | Text | Bold, white fill, black 4-7 px stroke (8 % of the size), no shadow, no covering box and no clip. 76 px (ja) or 64 px (en) line height times the class's text size, within 52-90 / 44-76. One row, else two balanced rows, else smaller down to 44 / 38 px, else the translation is left out. At most 980 px wide and 12 px from the sides. |
 | Neighbours | Texts on screen together keep 4 px apart: between two translations the room is split at the middle of their centres, a line that stays (kept, speech, false read) is never covered. Diagonal neighbours shrink the later one. Where nothing fits the draw is skipped with the reason `no_fit`; the speaker subtitle at the bottom still appears. |

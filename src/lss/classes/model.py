@@ -67,7 +67,7 @@ class SubtitleLook(_Strict):
     outline: Colour | None = None  # outline, or the box behind a text that has one
     accent: Colour | None = None  # first title line, reactions, key words of the narration
     size_scale: float | None = Field(default=None, ge=0.6, le=1.4)  # not the title and the source credit
-    burned_in_mode: BurnedInMode | None = None  # null: inherit (a job may override), then plain
+    burned_in_mode: BurnedInMode | None = None  # null: inherit (a job may override), then blur
 
 
 class Sound(_Strict):

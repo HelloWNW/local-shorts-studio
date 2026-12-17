@@ -284,9 +284,12 @@ def test_two_simultaneous_regions_and_the_hold_stay_clean(tmp_path):
 # ---------- the setting ----------
 
 
-def test_the_mode_of_the_job_beats_the_class_and_plain_is_the_default():
+def test_the_mode_of_the_job_beats_the_class_and_blur_is_the_default():
     blur, plain = Edit(subtitles=SubtitleLook(burned_in_mode="blur")), Edit()
-    assert burned_in_mode({}, plain) == ("plain", "default")
+    plain_class = Edit(subtitles=SubtitleLook(burned_in_mode="plain"))
+    assert burned_in_mode({}, plain) == ("blur", "default")
+    assert burned_in_mode({}, plain_class) == ("plain", "class")  # an explicit class plain beats the default
+    assert burned_in_mode({"captions": {"burned_in_mode": "blur"}}, plain_class) == ("blur", "job")
     assert burned_in_mode({}, blur) == ("blur", "class")
     assert burned_in_mode({"captions": {"burned_in_mode": "plain"}}, blur) == ("plain", "job")
     assert burned_in_mode({"captions": {"burned_in_mode": "blur"}}, plain) == ("blur", "job")

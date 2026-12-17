@@ -145,7 +145,7 @@ narrative" are not monetised. So effects underline the commentary; they never st
   translation is centred on the centre of the line's box. Speech the burned-in text already says is not subtitled again.
 - **Plain or blur** (`edit.subtitles.burned_in_mode`, request `captions.burned_in_mode`): `plain` leaves the picture
   alone, `blur` softens the source text under each translation, in exactly the frames the translation is shown. The
-  job's own request wins, then the class as it was when the job chose it, then `plain`. A child class inherits the
+  job's own request wins, then the class as it was when the job chose it, then `blur`. A child class inherits the
   value of `cats`; `null` in a PATCH restores the inheritance. The text, its place and its colours are the same in both.
 - **Three colour families, never mixed:** translations of burned-in text are white with a black stroke (a class cannot
   recolour them); speaker subtitles use one colour per detected voice (a detected voice never starts with white, grey
