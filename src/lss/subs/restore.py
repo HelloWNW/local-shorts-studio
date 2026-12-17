@@ -47,6 +47,7 @@ class Sentence:
     lang: str | None = None
     voice: str | None = None
     words: list[dict] = field(default_factory=list)
+    parent: int | None = None  # the sentence a display piece was cut from (lss.subs.pieces)
 
 
 def _clean_word(w: str) -> str:

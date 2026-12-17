@@ -28,6 +28,7 @@ from lss.subs.burned import (
 from lss.subs.burned import units as overlay_units
 from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for, split_text
+from lss.subs.pieces import cut_all
 from lss.subs.place import attach_speech, group_captions
 from lss.subs.restore import Restored, pair, restore, sentences_in_clip, views_of
 from lss.subs.situation import Situation, situation_from
@@ -276,6 +277,7 @@ def placement_records(placed: list[Placed], rows, texts: dict[int, str], beside_
                 "id": p.id,
                 "kind": "matched_speech",
                 "sentence_id": s.id,
+                "parent_id": s.parent if s.parent is not None else s.id,
                 "case": p.case,
                 "line": p.members[0] if p.members else p.id,
                 "members": p.members,
@@ -330,8 +332,8 @@ def _run_restored(
         if e.get("id") is None:  # lines are told apart by id all the way to the render
             e["id"] = f"x{n}"
     entries = group_captions(base)
-    claims = pair(sents, views_of(entries))
-    claimed = {c.view.key[0] for cl in claims.values() for c in cl}
+    views = views_of(entries)
+    claims = pair(sents, views)
 
     use_chat = chat
     if use_chat is None:
@@ -342,8 +344,13 @@ def _run_restored(
     except SubsError:
         cached = None
     restored: Restored = restore(sents, claims, use_chat, clip=(start, end), cached=cached)
+    pieces, prows = cut_all(sents, restored.rows)  # each display piece is paired and placed on its own
+    piece_claims = pair(pieces, views)
+    claimed = {c.view.key[0] for cl in piece_claims.values() for c in cl}
+    whole = {s.id: restored.rows[s.id].text for s in sents}
+    in_pieces = {p.parent for p in pieces if sum(q.parent == p.parent for q in pieces) > 1}
     placed = place_sentences(
-        sents, claims, restored.rows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
+        pieces, piece_claims, prows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
     )
 
     burned = []
@@ -363,12 +370,15 @@ def _run_restored(
     texts: dict[int, str] = {}
     ask = []
     for p in placed:
-        row = restored.rows[p.sentence.id]
+        row = prows[p.sentence.id]
         if p.sentence.lang == lang:  # already in the output language: blur only, nothing is drawn (owner decision 12)
             continue
         else:
             kind = "matched_speech" if p.case in ("a", "b") else "speech"
-            ask.append((p, Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice, kind=kind)))
+            context = whole[p.sentence.parent] if p.sentence.parent in in_pieces else None
+            ask.append(
+                (p, Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice, kind=kind, context=context))
+            )
     read_units = overlay_units(burned)
     translate_sec, backend = 0.0, "none"
     if ask or read_units:
@@ -389,7 +399,7 @@ def _run_restored(
     mark_shifted(placed, texts)
     cues: list[dict] = []
     for p in placed:
-        row = restored.rows[p.sentence.id]
+        row = prows[p.sentence.id]
         if p.anchor is None:  # no printed text anywhere to borrow a place from: the bottom, at the voice time
             unit = Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice)
             cues += build_cues([unit], [texts[p.sentence.id]], rules, clip_sec)
@@ -397,7 +407,7 @@ def _run_restored(
             cues += placed_cues(p, texts[p.sentence.id], row.text, rules)
     cues.sort(key=lambda c: c["start"])
     visible = [e for e in burned if e.get("reason") not in ("speech", "unpaired_too_short")]
-    records = placement_records(placed, restored.rows, texts, lambda a, b: _beside(visible, set(), a, b))
+    records = placement_records(placed, prows, texts, lambda a, b: _beside(visible, set(), a, b))
     layout = Layout()
     scene = read_json(job_dir / "scene" / "scene.json")
     try:

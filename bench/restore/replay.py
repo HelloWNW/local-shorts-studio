@@ -72,26 +72,25 @@ def table(rows: list[list[str]], head: list[str]) -> list[str]:
 def sample_report(n: str, res: dict, ocr: dict, lang: str) -> tuple[str, str]:
     lines = {b["id"]: b for b in ocr.get("blocks") or []}
     rest = {r["id"]: r for r in res["restore"]["rows"]}
+    count: dict[int, int] = {}
     rows = []
     for p in res["placements"]:
-        r = rest[p["sentence_id"]]
+        parent = p["parent_id"]
+        r = rest[parent]
+        k = count[parent] = count.get(parent, 0) + 1
         printed = "; ".join(f"{i}: {lines[i]['text']}" for i in p["members"] if i in lines) or "–"
-        fixes = (
-            "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in real_changes(r["fixes"])) or "–"
-        )
         rows.append([
-            str(p["sentence_id"]), p["voice"] or "–", f"{p['voice_interval'][0]:.3f}–{p['voice_interval'][1]:.3f}",
-            r["heard"], printed, r["text"], fixes, f"{p['start']:.3f}–{p['end']:.3f}",
+            f"{parent}.{k}", p["voice"] or "–", f"{p['voice_interval'][0]:.3f}–{p['voice_interval'][1]:.3f}",
+            p["heard"], printed, p["source_text"], f"{p['start']:.3f}–{p['end']:.3f}",
             f"({p['anchor_uv'][0]:.4f}, {p['anchor_uv'][1]:.4f})", p["case"],
         ])  # fmt: skip
     head = [
-        "#",
+        "#.piece",
         "voice",
         "voice time",
         "heard",
         "OCR lines",
-        "restored",
-        "fixes",
+        "restored piece",
         "translation time",
         "anchor (u, v)",
         "rule",
@@ -126,13 +125,15 @@ def sample_report(n: str, res: dict, ocr: dict, lang: str) -> tuple[str, str]:
     )
     out += [""]
     short = [f"## {n}", ""]
+    parents = sorted({p["parent_id"] for p in res["placements"]} | set(rest))
+    pieces_of = {k: [p for p in res["placements"] if p["parent_id"] == k] for k in parents}
     short += table(
-        [[str(p["sentence_id"]), p["voice"] or "–", f"{p['voice_interval'][0]:.2f}–{p['voice_interval'][1]:.2f}",
-          rest[p["sentence_id"]]["heard"], rest[p["sentence_id"]]["text"],
-          "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in real_changes(rest[p["sentence_id"]]["fixes"])) or "–"]
-         for p in res["placements"]],
-        ["#", "voice", "time", "heard (speech)", "restored", "what changed"],
-    ) if rows else ["No spoken sentence."]  # fmt: skip
+        [[str(k), rest[k]["voice"] if "voice" in rest[k] else "–", rest[k]["heard"], rest[k]["text"],
+          "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in real_changes(rest[k]["fixes"])) or "–",
+          " | ".join(f"{p['start']:.2f}–{p['end']:.2f} {p['source_text']}" for p in pieces_of[k]) or "–"]
+         for k in parents],
+        ["#", "voice", "heard (speech)", "restored", "what changed", "display pieces (time, text)"],
+    ) if rest else ["No spoken sentence."]  # fmt: skip
     short += ["", "Ignored as non-speech (printed text with no sentence):", ""]
     short += [f"- {k} {a:.2f}–{b:.2f} s: `{t}` ({w})" for k, t, a, b, w in ignored] or ["- none"]
     short += [""]

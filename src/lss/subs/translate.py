@@ -228,6 +228,8 @@ class LocalLlmTranslator:
             "text": u.text,
             "max_chars": self._budget(u, rules),
         }
+        if u.context:
+            line["whole_sentence"] = u.context
         if seen := self.situation.seen(u.start, u.end):
             line["seen"] = seen
         return line
@@ -251,6 +253,8 @@ class LocalLlmTranslator:
             "in that same utterance. Translate the whole text once as speech. Keep the words that "
             "change its meaning, even at the beginning or end. Never reconstruct a second version "
             "from the picture or repeat the printed part.\n"
+            "A line with whole_sentence is one piece of that sentence: translate only the piece, "
+            "and use the whole sentence to choose its words.\n"
             "For speech, correct only unmistakable recognition slips supported by context. "
             "In speech and matched_speech, omit empty hesitation fillers such as ah, oh, eh, um "
             "or んー. Keep real answers, reactions, interruptions and deliberate repetition. "

@@ -62,3 +62,13 @@ Strata text slot; without them the heard text is used).
 - Speech already in the output language is only blurred.
 - Restore runs in batches of 4 sentences, one retry per batch. The text slot sometimes returns a cut-off answer for a
   request that works when repeated; the budget is not the cause.
+
+## 7. Display pieces
+
+After the restore, each restored sentence is cut into display pieces at the places of the old ASR cues
+(`lss.subs.pieces`, rules of `lss.asr.segment.build_cues`: clause punctuation or a pause of 0.4 s or more, at most 2
+lines and 7 s, pieces under 0.8 s merged). The restored words get the times of the heard words they match (the others
+are spread between their neighbours); each heard word goes to the piece that holds its time. A piece is then paired
+with the printed lines, translated (the whole restored sentence goes along as `whole_sentence` context), placed by
+rules a-d on its own and drawn on its own. A sentence that fits one cue stays one piece. `placements[]` names the
+sentence of a piece in `parent_id`; `sentence_id` is the piece. Sample 03 (one 17 s sentence) gives 3 pieces.

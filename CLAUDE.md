@@ -105,6 +105,7 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
   mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), media.py (signed /m/ links), auth.py
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
   subs/restore.py          restore the spoken sentence (docs/restore.md): sentences, pairing with printed lines, one validated text-model call
+  subs/pieces.py           restored sentence -> display pieces at the old cue places (docs/restore.md §7)
   subs/anchor.py           rules a-d: window + anchor of each translation (mean of lines / caption / same-voice donors / unpaired > 3 s)
   subs/overlay.py          translations over burned-in text: draws (centre of each line, fit, frames, blur region), ffmpeg blur graph (docs/ocr.md)
   qa/                      last stage: checks the video and its texts, sends model faults back to subs/script (docs/qa.md)
