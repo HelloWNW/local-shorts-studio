@@ -109,7 +109,7 @@ A line is stored only if it stands still. Measured in px of the frame scaled to 
 
 | Test | Limit |
 |---|---|
-| Frames in a row with the same pixels | at least 2 frames of the source, at its own fps (`STABLE_FRAMES`); the one minimum for storing, softening and translating a text |
+| Frames in a row with the same pixels | at least 3 frames of the source, at its own fps (`MIN_STILL_FRAMES` in `ocr/stage.py`, env `LSS_OCR_MIN_FRAMES` overrides it, 1 or more); the one minimum for storing, softening and translating a text |
 | Centre of the line, across and down (largest minus smallest) | 3 px |
 | Width and height (difference from the line's median) | 6 px |
 
@@ -170,7 +170,7 @@ long clips with much changing text.
 
 - Text that moves is not stored, so an animated caption (flying in, bouncing, scaling) is covered only while it holds
   still, and one that never does is not translated.
-- A thing held within the limits above for 2 frames with text on it (a label, a cover lying still) passes as still text.
+- A thing held within the limits above for the minimum of still frames with text on it (a label, a cover lying still) passes as still text.
 - A moving word crossing a caption can be read into it for the time they overlap.
 - Small single words are not seen by the detector on the whole frame; they are found only where the pixel tests notice
   something new or changed.

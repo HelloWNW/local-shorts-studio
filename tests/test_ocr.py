@@ -173,7 +173,7 @@ def _blocks(*shown, seconds, fps=FPS, reader=None):
     pytest.importorskip("numpy")
     reader = reader or FakeReader()
     seen, stats = stage.read_frames(_video(*shown, seconds=seconds, fps=fps), reader, fps)
-    return blocks(seen, 1 / fps, seconds, 480 / 270, stage.STABLE_FRAMES), stats
+    return blocks(seen, 1 / fps, seconds, 480 / 270, stage.min_still_frames()), stats
 
 
 def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
@@ -361,9 +361,9 @@ def test_run_ocr_writes_ocr_json(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fps", [30, 60])
 def test_the_rule_holds_wherever_the_text_starts(fps):
-    """At least 2 frames at any frame rate, from frame 0 and at any place between two full looks."""
-    need = stage.STABLE_FRAMES
-    assert need == 2
+    """At least the minimum (3 by default) frames, from frame 0 and at any place between two full looks."""
+    need = stage.min_still_frames()
+    assert need == stage.MIN_STILL_FRAMES == 3
     for start in range(round(stage.DETECT_SEC * fps) + 2):
         for n in (need - 1, need):
             found, _ = _blocks((start, start + n, "does", 75, 300, 0), seconds=1.0, fps=fps)
@@ -485,3 +485,18 @@ def test_real_models_find_the_subtitles_and_their_times(tmp_path):
     assert abs(hid["start"] - 2.0) <= 0.2 and abs(hid["end"] - 3.5) <= 0.2
     assert pov["kind"] == "title" and pov["box"][1] < 0.15 < pov["box"][3]
     assert 0.69 < ball["box"][1] < 0.72 and ball["box"][3] < 0.77  # the box sits on the text, not below it
+
+
+def test_the_minimum_of_still_frames_is_one_setting_and_the_environment_overrides_it(monkeypatch):
+    monkeypatch.delenv(stage.MIN_STILL_ENV, raising=False)
+    assert stage.min_still_frames() == stage.MIN_STILL_FRAMES == 3
+    for bad in ("", "0", "-1", "two", "2.5"):
+        monkeypatch.setenv(stage.MIN_STILL_ENV, bad)
+        assert stage.min_still_frames() == 3  # a bad value is ignored
+    shown = ((10, 12, "does", 75, 300, 0),)  # two frames
+    assert _blocks(*shown, seconds=1.0)[0] == []
+    monkeypatch.setenv(stage.MIN_STILL_ENV, "2")
+    assert stage.min_still_frames() == 2
+    assert [b["text"] for b in _blocks(*shown, seconds=1.0)[0]] == ["does"]
+    monkeypatch.setenv(stage.MIN_STILL_ENV, "5")
+    assert _blocks((10, 14, "does", 75, 300, 0), seconds=1.0)[0] == []
