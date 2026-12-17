@@ -400,3 +400,35 @@ def test_the_class_editor_offers_inherit_plain_and_blur():
     html, js = (static / "editor.html").read_text(), (static / "editor.js").read_text()
     assert 'id="f-burned"' in html and 'value="">Inherit' in html and 'value="blur"' in html and 'value="plain"' in html
     assert '"#f-burned": "edit.subtitles.burned_in_mode"' in js and 'sub.burned_in_mode ??= ""' in js
+
+
+# ---------- speech on screen together: the later one goes right next to the earlier ----------
+
+
+def speech(i, text, start, end, placement, box=(0.3, 0.6, 0.7, 0.65)):
+    return {**cue(i, box, text, start, end), "placement": placement, "person": "A"}
+
+
+def test_speech_that_would_overlap_goes_right_next_to_the_earlier_one_with_the_real_size():
+    one = speech(1, "外国語です", 0.0, 2.0, "s1")
+    two = speech(2, "こんにちは世界", 1.0, 3.0, "s2")
+    got = {d.placement: d for d in draws([one, two]).draws}
+    first, later = got["s1"], got["s2"]
+    assert not first.shifted and later.shifted
+    assert first.anchor[0] == round(0.5 * WIDTH)  # the earlier one stays centred
+    assert later.bounds[0] >= first.bounds[2] + ov.GAP - 1e-6  # right next to it: no overlap
+    assert later.anchor[1] == first.anchor[1]
+
+
+def test_speech_that_does_not_overlap_in_time_stays_centred():
+    got = {
+        d.placement: d for d in draws([speech(1, "外国語です", 0.0, 1.0, "s1"), speech(2, "あ", 1.0, 2.0, "s2")]).draws
+    }
+    assert not got["s1"].shifted and not got["s2"].shifted and got["s2"].anchor[0] == round(0.5 * WIDTH)
+
+
+def test_a_shifted_translation_goes_to_the_left_when_the_right_has_no_room():
+    one = speech(1, "外国語です" * 3, 0.0, 2.0, "s1", (0.7, 0.6, 0.95, 0.65))
+    two = speech(2, "こんにちは", 0.5, 2.0, "s2", (0.7, 0.6, 0.95, 0.65))
+    got = {d.placement: d for d in draws([one, two]).draws}
+    assert got["s2"].shifted and got["s2"].bounds[2] <= got["s1"].bounds[0] - ov.GAP + 1e-6

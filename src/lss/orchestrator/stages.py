@@ -211,7 +211,11 @@ class PipelineStages:
                 return True
             from lss.subs.burned import needs_translation  # overlay text in another language: translated too
 
-            return needs_translation(read_json(ctx.dir / "ocr" / "ocr.json"), ctx.request.target_lang)
+            cfg = getattr(self, "cfg", None)
+            min_sec = cfg.translate.unpaired_min_sec if cfg else 3.0
+            return needs_translation(
+                read_json(ctx.dir / "ocr" / "ocr.json"), ctx.request.target_lang, min_sec, speech=not silent
+            )
         if name == "fit":
             return any(map(too_long, read_json(ctx.dir / "narration" / "narration.json").get("lines") or []))
         return True

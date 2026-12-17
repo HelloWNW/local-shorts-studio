@@ -11,12 +11,26 @@ from lss.asr.srt import to_srt
 from lss.classes.model import job_edit
 from lss.config import Config
 from lss.qa.feedback import note as qa_note
+from lss.subs.anchor import DEFAULT_SPEECH_Y, UNPAIRED_MIN_SEC, Placed, mark_shifted, place_sentences
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import match_speech, on_screen, placements, plan, speech_matches, translated, zones
+from lss.subs.burned import (
+    _beside,
+    live,
+    match_speech,
+    on_screen,
+    placements,
+    plan,
+    readable,
+    speech_matches,
+    translated,
+    zones,
+)
 from lss.subs.burned import units as overlay_units
 from lss.subs.cues import Unit, build_cues, units_in_clip
-from lss.subs.lines import LineRules, rules_for
+from lss.subs.lines import LineRules, rules_for, split_text
+from lss.subs.pieces import cut_all
 from lss.subs.place import attach_speech, group_captions
+from lss.subs.restore import Restored, pair, restore, sentences_in_clip, views_of
 from lss.subs.situation import Situation, situation_from
 from lss.subs.translate import (
     Chat,
@@ -142,8 +156,10 @@ def run_subs(
     rules = rules_for(lang)
     transcript = read_json(job_dir / "asr" / "transcript.json", required=True)
     start, end = clip_range(job_dir, transcript)
-    units = units_in_clip(transcript, start, end)
     ocr = read_json(job_dir / "ocr" / "ocr.json")
+    if ocr is not None:
+        return _run_restored(job_dir, lang, cfg, chat, translator, style, position, t0, transcript, (start, end), ocr)
+    units = units_in_clip(transcript, start, end)
     burned = None
     if ocr is not None:
         # The rows of one caption become one text; a printed subtitle that says what the speech says is completed with
@@ -214,6 +230,222 @@ def run_subs(
     }
     out = job_dir / "subs"
     out.mkdir(parents=True, exist_ok=True)
+    write_atomic(out / "subs.srt", to_srt(cues))
+    write_atomic(out / "subs.ass", ass)
+    write_atomic(out / "cues.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
+    return result
+
+
+def placed_cues(p: Placed, text: str, source: str, rules: LineRules) -> list[dict]:
+    """The cues of one placed sentence: its translation cut by the line rules, the pieces sharing the chosen window by
+    length. The window is locked: no neighbour borrows from it and nothing is stretched (rule a-c, docs/restore.md)."""
+    pieces = split_text(text, rules)
+    total = sum(len(x) for x in pieces)
+    out, done = [], 0
+    for x in pieces:
+        a = p.start + (p.end - p.start) * done / total
+        done += len(x)
+        b = p.start + (p.end - p.start) * done / total
+        out.append(
+            {"start": round(a, 3), "end": round(b, 3), "text": x, "source_text": source}
+            | ({"voice": p.sentence.voice} if p.sentence.voice else {})
+            | {"placement": p.id}
+        )
+    return out
+
+
+def placed_zones(records: list[dict], layout: Layout, pad: float = 0.03) -> list[tuple]:
+    """Where our translations of the speech are, for the other texts to keep clear of (commentary moves away, owner
+    decision 8)."""
+    return [
+        (r["start"], r["end"], (layout.y(max(0.0, box[1] - pad)), layout.y(min(1.0, box[3] + pad))))
+        for r in records
+        for _, _, box, _ in r["boxes"]
+    ]
+
+
+def placement_records(placed: list[Placed], rows, texts: dict[int, str], beside_of) -> list[dict]:
+    out = []
+    for p in placed:
+        if p.anchor is None:
+            continue
+        s, row = p.sentence, rows[p.sentence.id]
+        lo = min((c.start for c in p.claims), default=p.start)
+        hi = max((c.end for c in p.claims), default=p.end)
+        out.append(
+            {
+                "id": p.id,
+                "kind": "matched_speech",
+                "sentence_id": s.id,
+                "parent_id": s.parent if s.parent is not None else s.id,
+                "case": p.case,
+                "line": p.members[0] if p.members else p.id,
+                "members": p.members,
+                "groups": [list(k) for k in p.groups],
+                "voice": s.voice,
+                "voice_interval": [round(s.start, 3), round(s.end, 3)],
+                "source_interval": [round(lo, 3), round(hi, 3)],
+                "start": round(p.start, 3),
+                "end": round(p.end, 3),
+                "anchor_uv": [round(p.anchor[0], 6), round(p.anchor[1], 6)],
+                "anchor_source": p.anchor_source,
+                "shifted": p.shifted,  # an estimate; the render measures the real one
+                "donors": p.donors,
+                "heard": row.heard,
+                "printed": " / ".join(c.text for c in p.claims if not c.weak),
+                "source_text": row.text,
+                "fixes": row.fixes,
+                "added": [],
+                "ignored": [],
+                "text": texts[s.id],
+                "boxes": [[a, b, box, rows_] for a, b, box, rows_ in p.boxes],
+                "beside": [list(x) for x in beside_of(p.start, p.end)],
+                "stats": p.stats,
+            }
+        )
+    return out
+
+
+def _run_restored(
+    job_dir: Path,
+    lang: str,
+    cfg: Config | None,
+    chat: Chat | None,
+    translator: Translator | None,
+    style: str,
+    position: str,
+    t0: float,
+    transcript: dict,
+    clip: tuple[float, float],
+    ocr: dict,
+) -> dict:
+    """The subs stage for a job with OCR (docs/restore.md): the spoken sentences are restored once (the speech says the
+    words, the printed subtitle fixes misheard ones), each is translated once and placed by rules a-d; printed text
+    with no sentence is translated only if it is shown longer than `translate.unpaired_min_sec`."""
+    start, end = clip
+    rules = rules_for(lang)
+    out = job_dir / "subs"
+    min_sec = cfg.translate.unpaired_min_sec if cfg else UNPAIRED_MIN_SEC
+    sents = sentences_in_clip(transcript, start, end)
+    base = plan(ocr, "", transcript.get("language"))
+    for n, e in enumerate(base):
+        if e.get("id") is None:  # lines are told apart by id all the way to the render
+            e["id"] = f"x{n}"
+    entries = group_captions(base)
+    views = views_of(entries)
+    claims = pair(sents, views)
+
+    use_chat = chat
+    if use_chat is None:
+        found = env_chat()
+        use_chat = found[0] if found else None
+    try:
+        cached = read_json(out / "restore.json")
+    except SubsError:
+        cached = None
+    restored: Restored = restore(sents, claims, use_chat, clip=(start, end), cached=cached)
+    pieces, prows = cut_all(sents, restored.rows)  # each display piece is paired and placed on its own
+    piece_claims = pair(pieces, views)
+    claimed = {c.view.key[0] for cl in piece_claims.values() for c in cl}
+    whole = {s.id: restored.rows[s.id].text for s in sents}
+    in_pieces = {p.parent for p in pieces if sum(q.parent == p.parent for q in pieces) > 1}
+    placed = place_sentences(
+        pieces, piece_claims, prows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
+    )
+
+    burned = []
+    for e in entries:
+        e = dict(e)
+        if e.get("id") in claimed:
+            e.update(action="keep", reason="speech", text=None)
+        elif e["action"] == "translate":
+            if readable(e["source_text"], lang):
+                e["action"] = "keep"
+            else:
+                e["min_sec"] = min_sec
+                if not any(live(e)):
+                    e.update(action="keep", reason="unpaired_too_short", text=None)
+        burned.append(e)
+
+    texts: dict[int, str] = {}
+    ask = []
+    for p in placed:
+        row = prows[p.sentence.id]
+        if p.sentence.lang == lang:  # already in the output language: blur only, nothing is drawn (owner decision 12)
+            continue
+        else:
+            kind = "matched_speech" if p.case in ("a", "b") else "speech"
+            context = whole[p.sentence.parent] if p.sentence.parent in in_pieces else None
+            ask.append(
+                (p, Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice, kind=kind, context=context))
+            )
+    read_units = overlay_units(burned)
+    translate_sec, backend = 0.0, "none"
+    if ask or read_units:
+        situation = job_situation(job_dir)
+        translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
+        if isinstance(translator, LocalLlmTranslator):
+            translator.feedback = qa_note(job_dir, "subs")
+        t1 = time.monotonic()
+        said, got = translate_lines(translator, [u for _, u in ask], read_units, lang, rules)
+        for (p, _), text in zip(ask, said, strict=True):
+            texts[p.sentence.id] = text
+        translate_sec = time.monotonic() - t1
+        backend = translator.name
+        if any(e["action"] == "translate" for e in burned):
+            burned = translated(burned, got, lang)
+    clip_sec = end - start
+    placed = [p for p in placed if p.sentence.id in texts]  # speech in the output language is not drawn
+    mark_shifted(placed, texts)
+    cues: list[dict] = []
+    for p in placed:
+        row = prows[p.sentence.id]
+        if p.anchor is None:  # no printed text anywhere to borrow a place from: the bottom, at the voice time
+            unit = Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice)
+            cues += build_cues([unit], [texts[p.sentence.id]], rules, clip_sec)
+        else:
+            cues += placed_cues(p, texts[p.sentence.id], row.text, rules)
+    cues.sort(key=lambda c: c["start"])
+    visible = [e for e in burned if e.get("reason") not in ("speech", "unpaired_too_short")]
+    records = placement_records(placed, prows, texts, lambda a, b: _beside(visible, set(), a, b))
+    layout = Layout()
+    scene = read_json(job_dir / "scene" / "scene.json")
+    try:
+        look = job_edit(job_dir).subtitles
+    except ValueError as e:
+        raise SubsError(f"unusable class of the job: {e}") from e
+    shown = sorted([*cues, *on_screen(burned, lang, clip_sec)], key=lambda c: c["start"])
+    ass = build_ass(
+        shown,
+        lang,
+        clip_sec,
+        style=style,
+        position=position,
+        layout=layout,
+        zones=[*zones(burned, scene, layout), *placed_zones(records, layout)],
+        look=look,
+    )
+    result = {
+        "lang": lang,
+        "source_lang": transcript.get("language"),
+        "cues": cues,
+        "burned_in": burned,
+        "matched_blocks": speech_matches(burned),
+        "placements": records,
+        "restore": restored.record(),
+        "backend": backend,
+        "checked": getattr(translator, "checked", []) if ask or read_units else [],
+        "localized": isinstance(translator, LocalLlmTranslator) if ask else True,
+        "style": style,
+        "position": position,
+        "timings": {
+            "restore_sec": round(restored.seconds, 3),
+            "translate_sec": round(translate_sec, 3),
+            "total_sec": round(time.monotonic() - t0, 3),
+        },
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    write_atomic(out / "restore.json", json.dumps(restored.record(), ensure_ascii=False, indent=1) + "\n")
     write_atomic(out / "subs.srt", to_srt(cues))
     write_atomic(out / "subs.ass", ass)
     write_atomic(out / "cues.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")

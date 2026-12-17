@@ -65,6 +65,7 @@ class Draw:
     blurs: tuple[Mapping, ...] = ()
     person: str | None = None  # whose speech it is (a placement); `fill` is that person's colour
     fill: str | None = None
+    shifted: bool = False  # moved right next to a translation that is on screen at the same time (never overlaps it)
 
     def record(self) -> dict:
         return {
@@ -92,6 +93,7 @@ class Draw:
                     "placement": self.placement,
                     "person": self.person,
                     "fill": self.fill,
+                    "shifted": self.shifted,
                     "source_rows": [[round(x, 4) for x in r] for r in self.source_rows],
                     "blurs": [dict(b) for b in self.blurs],
                 }
@@ -356,6 +358,8 @@ def plan(
         room_h = 2 * min(cy - floor_y, ceil_y - cy)
         drawn_ids = set()
         for y in cands:
+            if x.cue.get("placement") and y.cue.get("placement"):
+                continue  # two speech texts: the later one is moved beside the earlier one below
             if y.id != x.id and _together(x, y):  # another translated line: the middle between the two centres
                 drawn_ids.add(y.line)
                 if _overlap(x.proj[0], x.proj[2], y.proj[0], y.proj[2]):
@@ -381,6 +385,35 @@ def plan(
         w, h = extent(rows, px, font)
         cx, cy = cands[i].anchor
         return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+
+    # Speech that would sit on a translation still on screen goes right next to it, the earlier one staying where it is
+    # centred (owner decisions 4 and 14): measured with the real drawn size, on the right, else on the left.
+    shifted: set[int] = set()
+    for j in sorted(sizes, key=lambda k: (cands[k].first, k)):
+        if not cands[j].cue.get("placement"):
+            continue
+        for i in sorted(sizes, key=lambda k: (cands[k].first, k)):
+            if i == j or (cands[i].first, i) > (cands[j].first, j) or not _together(cands[i], cands[j]):
+                continue
+            fi, fj = footprint(i), footprint(j)
+            if _clear(fi, fj):
+                continue
+            w = fj[2] - fj[0]
+            right, left = WIDTH - SAFE_X - (fi[2] + GAP), fi[0] - GAP - SAFE_X  # room beside the earlier text
+            side = "right" if right >= w or right >= left else "left"
+            room = right if side == "right" else left
+            if w > room:  # smaller, so that it fits beside it
+                cy = cands[j].anchor[1]
+                got = _fit(
+                    str(cands[j].cue["text"]), lang, font, floor, sizes[j][1], room, 2 * min(cy - floor_y, ceil_y - cy)
+                )
+                if got is None:
+                    continue  # no room beside it: the rule below makes the later one smaller, else leaves it out
+                sizes[j] = got
+                w = extent(got[0], got[1], font)[0]
+            cx = fi[2] + GAP + w / 2 if side == "right" else fi[0] - GAP - w / 2
+            cands[j].anchor = (cx, cands[j].anchor[1])
+            shifted.add(j)
 
     # Texts on screen together must not touch (diagonal neighbours): the later one gets smaller, else it is left out.
     for _ in range(200):
@@ -469,6 +502,7 @@ def plan(
                 regions=tuple(regions),
                 blurs=blurs,
                 person=_person(x.cue),
+                shifted=i in shifted,
             )
         )
     result.draws.sort(key=lambda d: (d.first, d.anchor[1], d.id))
