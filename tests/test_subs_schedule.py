@@ -99,7 +99,7 @@ def test_false_ocr_reads_and_unusable_translations_get_no_caption():
         {"text": "Hello", "start": 6.0, "end": 8.0, "kind": "subtitle", "box": [0.3, 0.8, 0.7, 0.85]},
     ]
     entries = plan({"blocks": blocks}, "ja")
-    assert [e["action"] for e in entries[:2]] == ["translate"] * 2  # one rule: OCR's 3 still frames, nothing else
+    assert [e["action"] for e in entries[:2]] == ["translate"] * 2  # one rule: OCR's 2 still frames, nothing else
     todo = units(entries)
     assert [u.text for u in todo] == ["RENAT", "A", "DeTW99", "Twingo", "Hello"]
     done = translated(entries, ["レナト", "エー", "D.TW99", "トゥインゴ", "Hello"], "ja")  # no Japanese / same

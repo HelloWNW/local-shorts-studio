@@ -192,8 +192,8 @@ class Template:
 
 class Surface:
     """Where the frame holds still, on a coarse grid: `appeared` gives the cells that have had many more static edges
-    than at the last look (new text) in two frames running, without looking at any box. Nothing has been looked at
-    before the first frame, so text that is there from the start counts as new."""
+    than at the last look (new text) in the frame that has just stayed still, without looking at any box. Nothing has
+    been looked at before the first frame, so text that is there from the start counts as new."""
 
     def __init__(self) -> None:
         self._previous: Any = None
@@ -217,8 +217,8 @@ class Surface:
         self._now = padded.reshape(rows, CELL, cols, CELL).sum((1, 3))
         if self._marked is None:
             self._marked = np.zeros_like(self._now)
-        before, self._new = self._new, self._now - self._marked >= NEW_EDGES
-        return self._new if before is None else self._new & before
+        self._new = self._now - self._marked >= NEW_EDGES
+        return self._new  # one frame is enough: text that stays 2 frames is stored
 
     def known(self, cells: Any, boxes: Sequence[tuple[int, int, int, int]]) -> Any:
         """`cells` without those whose middle is at text that is being followed."""

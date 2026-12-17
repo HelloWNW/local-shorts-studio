@@ -44,7 +44,7 @@ RECALL_SEC = 1.0  # text that ended this lately and shows again, moved a little,
 # A detector box this tall may hold two lines; they are read and followed one by one.
 TWO_LINES, LINE_PART, GAP_ROWS = 44, 0.3, 3
 LOST_SEC = 0.5  # text the detector no longer finds is dropped after this, even when its pixels still hold
-STABLE_FRAMES = 3  # text is stored when its pixels hold still this many consecutive frames in one place (track.py)
+STABLE_FRAMES = 2  # text is stored when its pixels hold still this many consecutive frames in one place (track.py)
 
 
 def probe(video: Path) -> tuple[int, int, float, float]:

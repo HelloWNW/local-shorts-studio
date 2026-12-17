@@ -119,7 +119,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
             continue
         box = [float(x) for x in b["box"]]
         keep = readable(b["text"], lang)
-        false_read = False  # one rule only: OCR stores a text after 3 still frames, and every stored text is a text
+        false_read = False  # one rule only: OCR stores a text after 2 still frames, and every stored text is a text
         leave = b["kind"] == "scene" and _leave_alone(str(b["text"]), box)
         states = [{"t": float(x["t"]), "source_text": str(x["text"])} for x in b.get("states") or []]
         out.append(

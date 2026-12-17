@@ -189,7 +189,7 @@ def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
 
 def test_a_short_word_gets_its_own_frames_and_a_flash_is_dropped():
     # 6 frames of 30 (0.2 s) between two runs of the detector: found, and followed back to where it appeared
-    found, _ = _blocks((14, 20, "does", 75, 300, 0), (40, 42, "hello", 75, 100, 0), seconds=2.0)
+    found, _ = _blocks((14, 20, "does", 75, 300, 0), (40, 41, "hello", 75, 100, 0), seconds=2.0)
     assert [(b["text"], b["start"], b["end"]) for b in found] == [("does", 0.467, 0.667)]
 
 
@@ -361,9 +361,9 @@ def test_run_ocr_writes_ocr_json(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fps", [30, 60])
 def test_the_rule_holds_wherever_the_text_starts(fps):
-    """At least 3 frames at any frame rate, from frame 0 and at any place between two full looks."""
+    """At least 2 frames at any frame rate, from frame 0 and at any place between two full looks."""
     need = stage.STABLE_FRAMES
-    assert need == 3
+    assert need == 2
     for start in range(round(stage.DETECT_SEC * fps) + 2):
         for n in (need - 1, need):
             found, _ = _blocks((start, start + n, "does", 75, 300, 0), seconds=1.0, fps=fps)
@@ -399,7 +399,7 @@ def test_the_same_text_shown_again_after_others_is_a_new_block():
 
 
 def test_two_short_stretches_with_a_gap_are_not_a_subtitle():
-    found, _ = _blocks((10, 12, "does", 75, 300, 0), (15, 17, "does", 75, 300, 0), seconds=1.0)
+    found, _ = _blocks((10, 11, "does", 75, 300, 0), (15, 16, "does", 75, 300, 0), seconds=1.0)
     assert found == [], found
 
 
