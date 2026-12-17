@@ -50,8 +50,31 @@ class SubsError(RuntimeError):
 
 
 def _ja_parts(text: str) -> list[str]:
-    """Japanese display parts: punctuation is a boundary but never displayed."""
-    return [p.strip() for p in re.split(r"[、。]", text) if p.strip()]
+    """Japanese display parts, retaining the punctuation which ends each part."""
+    return [p.strip() for p in re.findall(r"[^、。]*[、。]|[^、。]+$", text) if p.strip()]
+
+
+def _ja_groups(parts: list[str], cuts: list[float], minimum: float) -> list[tuple[int, int]]:
+    """Group short punctuation parts forward, folding a short tail backward."""
+    if len(parts) == 3 and cuts[3] - cuts[2] < minimum:
+        return [(0, 3)]
+    groups = [(i, i + 1) for i in range(len(parts))]
+    changed = True
+    while changed and len(groups) > 1:
+        changed = False
+        for i, (first, last) in enumerate(groups[:-1]):
+            if cuts[last] - cuts[first] < minimum:
+                groups[i : i + 2] = [(first, groups[i + 1][1])]
+                changed = True
+                break
+        if changed:
+            continue
+        first, last = groups[-1]
+        if cuts[last] - cuts[first] < minimum:
+            prev_first, _ = groups[-2]
+            groups[-2:] = [(prev_first, last)]
+            changed = True
+    return groups
 
 
 def _expand_ja(pieces, rows, assigned, texts, target):
@@ -70,22 +93,39 @@ def _expand_ja(pieces, rows, assigned, texts, target):
             out_claims[ident] = assigned.get(p.id, [])
             out_texts[ident] = answer
             continue
-        total = sum(len(x) for x in parts)
+        # Separators stay in the displayed text, but do not make one phrase
+        # receive extra source time merely because it ends in punctuation.
+        weights = [len(x.rstrip("、。")) for x in parts]
+        total = sum(weights)
         cuts = [p.start]
         acc = 0
-        for part in parts[:-1]:
-            acc += len(part)
+        for weight in weights[:-1]:
+            acc += weight
             cuts.append(p.start + (p.end - p.start) * acc / total)
         cuts.append(p.end)
-        for ordinal, (part, a, b) in enumerate(zip(parts, cuts[:-1], cuts[1:], strict=True)):
+        minimum = min(p.end - p.start, 1.0)
+        groups = _ja_groups(parts, cuts, minimum)
+        base = len(out)
+        for ordinal, (first, last) in enumerate(groups):
+            a, b = cuts[first], cuts[last]
             ident = len(out)
-            words = [w for w in p.words if min(w["end"], b) > max(w["start"], a)]
-            q = Sentence(ident, a, b, p.text, p.lang, p.voice, words, p.parent, ordinal, p.word_span, p.estimated)
-            claims = [c for c in assigned.get(p.id, []) if min(c.end, b) > max(c.start, a)]
+            q = Sentence(
+                ident,
+                a,
+                b,
+                p.text,
+                p.lang,
+                p.voice,
+                [w for w in p.words if min(w["end"], b) > max(w["start"], a)],
+                p.parent,
+                ordinal,
+                p.word_span,
+                p.estimated,
+            )
             out.append(q)
             out_rows[ident] = rows[p.id]
-            out_claims[ident] = claims
-            out_texts[ident] = part
+            out_texts[ident] = "".join(parts[first:last])
+            out_claims[ident] = [c for c in assigned.get(p.id, []) if min(c.end, b) > max(c.start, a)]
         # A printed block may straddle a proportional Japanese boundary. Keep
         # it claimed by the nearest part rather than dropping it at the strict
         # overlap check above.
@@ -94,7 +134,7 @@ def _expand_ja(pieces, rows, assigned, texts, target):
             if id(claim) in linked:
                 continue
             target_id = min(
-                (q for q in out if q.parent == p.parent and q.start >= p.start and q.end <= p.end),
+                (q for q in out[base:] if q.parent == p.parent),
                 key=lambda q: max(q.start - claim.end, claim.start - q.end, 0.0),
             ).id
             out_claims[target_id].append(claim)

@@ -295,7 +295,46 @@ def test_japanese_punctuation_parts_use_proportional_timings_and_keep_claims():
     claim = type("Claim", (), {"start": 0, "end": 3})()
     pieces, _, assigned, texts = _expand_ja([parent], rows, {0: [claim]}, {0: "一、二二"}, "ja")
     assert [(p.start, p.end) for p in pieces] == [(0, 1), (1, 3)]
-    assert texts == {0: "一", 1: "二二"} and assigned == {0: [claim], 1: [claim]}
+    assert texts == {0: "一、", 1: "二二"} and assigned == {0: [claim], 1: [claim]}
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_times", "expected_texts"),
+    [
+        ("一、二二、三三三", [(0, 1.5), (1.5, 3)], ["一、二二、", "三三三"]),
+        ("一三三、二二、三", [(0, 3)], ["一三三、二二、三"]),
+        ("一一、二二、三三", [(0, 1), (1, 2), (2, 3)], ["一一、", "二二、", "三三"]),
+    ],
+)
+def test_three_japanese_parts_apply_only_the_owner_min_a_examples(answer, expected_times, expected_texts):
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    parent = Sentence(0, 0, 3, "hello", "en", "S1")
+    rows = {0: type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()}
+    pieces, _, _, texts = _expand_ja([parent], rows, {0: []}, {0: answer}, "ja")
+    assert [(p.start, p.end) for p in pieces] == expected_times
+    assert [texts[i] for i in range(len(pieces))] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("duration", "answer", "expected"),
+    [
+        (2.0, "一、二", [(0.0, 1.0), (1.0, 2.0)]),  # equality is not short
+        (0.6, "一、二、三", [(0.0, 0.6)]),  # short A folds repeatedly forward
+        (4.0, "一、二、三、四四四四四四四", [(0.0, 1.2), (1.2, 4.0)]),  # 4+ parts
+    ],
+)
+def test_min_a_handles_two_short_source_and_arbitrary_part_counts(duration, answer, expected):
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    parent = Sentence(0, 5.0, 5.0 + duration, "hello", "en", "S1")
+    row = type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()
+    pieces, _, _, texts = _expand_ja([parent], {0: row}, {0: []}, {0: answer}, "ja")
+    assert [(p.start, p.end) for p in pieces] == [(5 + a, 5 + b) for a, b in expected]
+    assert pieces[0].start == 5.0 and pieces[-1].end == 5.0 + duration
+    assert all(texts[i].endswith(("、", "。")) or i == len(pieces) - 1 for i in range(len(pieces)))
 
 
 def test_only_foreign_sentences_are_translated(tmp_path):
@@ -317,7 +356,7 @@ def test_burned_in_text_is_translated_and_said_once(tmp_path):
     res = run_subs(d, "ja", translator=fake)
     # The spoken line the captions show is not subtitled twice. Speech and text in the picture are translated in one
     # call, in time order, so each line has its neighbours. Printed notes shown 3 s or less (rule d) are only blurred.
-    assert [c["source_text"] for c in res["cues"]] == [speech["cues"][0]["text"]] * 2 + [speech["cues"][1]["text"]] * 2
+    assert [c["source_text"] for c in res["cues"]] == [x["text"] for x in speech["cues"]]
     assert res["matched_blocks"][0]["source_text"] == REEL["blocks"][1]["text"]
     long_ones = [REEL["blocks"][0]["text"], REEL["blocks"][6]["text"]]
     assert fake.seen == [*long_ones, *[x["text"] for x in speech["cues"]]]
@@ -326,19 +365,19 @@ def test_burned_in_text_is_translated_and_said_once(tmp_path):
     assert burned[1]["action"] == "keep" and burned[1]["reason"] == "speech"
     assert [b["reason"] for b in burned[2:6]] == ["unpaired_too_short"] * 4
     assert [c.get("placement") for c in res["cues"]] == [p["id"] for p in res["placements"]]
-    assert [p["text"] for p in res["placements"]] == ["やあ", "猫さん", "やあ", "猫さん"]
+    assert [p["text"] for p in res["placements"]] == ["やあ、猫さん", "やあ、猫さん"]
     assert res["placements"][0]["boxes"][0][2] == [
         0.2,
         0.64,
         0.8,
         0.7,
     ]
-    assert [p["case"] for p in res["placements"]] == ["b", "b", "c", "c"]
+    assert [p["case"] for p in res["placements"]] == ["b", "c"]
     assert burned[1]["source_lang"] == "en" and burned[1]["frames"][0] == {"t": 0.2, "box": [0.2, 0.64, 0.8, 0.7]}
     ass = (d / "subs/subs.ass").read_text(encoding="utf-8")
     # The fake returns the same target every time. That is never evidence of duplicate speech.
-    assert ass.count("やあ、猫さん") == 2 and "blur" not in ass
-    assert len(events(ass, "Dialogue")) == 4
+    assert ass.count("やあ、猫さん") == 4 and "blur" not in ass
+    assert len(events(ass, "Dialogue")) == 2
 
 
 def test_burned_in_text_the_viewer_reads_needs_no_translator(tmp_path, monkeypatch):
