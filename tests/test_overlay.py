@@ -1,0 +1,399 @@
+"""Translations over burned-in text: one draw per line, centred on the detected box, white with a black stroke,
+and (in blur mode) the source rectangle under it softened in exactly the same frames."""
+
+from __future__ import annotations
+
+import math
+import shutil
+import subprocess
+from fractions import Fraction
+
+import pytest
+
+from lss.classes.model import Edit, SubtitleLook
+from lss.orchestrator.request import Captions, JobRequest
+from lss.render import effects as fx
+from lss.render import ffmpeg as ff
+from lss.render.stage import RenderError, burned_in_mode, colour_record
+from lss.subs import overlay as ov
+from lss.subs.ass import (
+    FAMILIES,
+    HEIGHT,
+    SPEAKER_FILLS,
+    WIDTH,
+    Layout,
+    _contrast,
+    _luminance,
+    _rgb,
+    build_ass,
+    commentary_colours,
+    dialogue_colours,
+)
+
+FULL, BANDS = Layout(), Layout(top=250, bottom=90)
+JA = FAMILIES["Noto Sans CJK JP"]["ja"]
+EN = FAMILIES["Noto Sans CJK JP"]["en"]
+FPS30 = Fraction(30)
+
+
+def cue(i, box, text="外国語です", start=0.0, end=2.0, boxes=None, beside=()):
+    return {"id": i, "start": start, "end": end, "text": text, "source": "overlay", "state": start,
+            "boxes": boxes or [(start, end, list(box))], "beside": list(beside)}  # fmt: skip
+
+
+def draws(cues, layout=FULL, fps=FPS30, mode="plain", lang="ja", **kw):
+    font = JA if lang == "ja" else EN
+    return ov.plan(cues, lang=lang, layout=layout, font=font, fps=fps, mode=mode, **kw)
+
+
+# ---------- time ----------
+
+
+def test_frames_follow_the_ocr_times_and_ass_rounds_down():
+    # Frame 524 at 30 fps is 17.4667 s: JSON has 17.467, ASS has 17.46 (never 17.47, one frame late).
+    assert ov.frame_at(17.467, FPS30) == 524 and ov.frame_cs(524, FPS30) == 1746
+    assert ov.frame_at(17.4, FPS30) == 522  # not on a boundary: the first frame at or after
+    assert ov.frame_at(0.0, FPS30) == 0 and ov.frame_cs(0, FPS30) == 0
+    ntsc = Fraction(30000, 1001)
+    assert ov.frame_at(1.001, ntsc) == 30 and ov.frame_cs(30, ntsc) == 100  # 1.001 s -> 1.00
+    assert ov.frame_cs(60, Fraction(60)) == 100 and ov.frame_at(0.5, Fraction(24)) == 12
+
+
+def test_the_stop_frame_is_not_drawn():
+    (d,) = draws([cue(1, (0.2, 0.62, 0.8, 0.67), start=1.0, end=2.0)]).draws
+    assert (d.first, d.stop) == (30, 60) and d.cs == (100, 200)
+    ass = build_ass([cue(1, (0.2, 0.62, 0.8, 0.67), start=1.0, end=2.0)], "ja", 4, overlays=[d])
+    row = next(x for x in ass.splitlines() if ",Replacement," in x and x.startswith("Dialogue"))
+    assert row.split(",")[1:3] == ["0:00:01.00", "0:00:02.00"]
+
+
+# ---------- centre ----------
+
+
+def test_the_anchor_is_the_centre_of_the_detected_box():
+    box = (0.2, 0.62, 0.8, 0.67)
+    assert draws([cue(1, box)]).draws[0].anchor == (540, 1238)  # full bleed: 1920 * 0.645
+    assert draws([cue(1, box)], BANDS).draws[0].anchor == (540, 1318)  # 250/90 bands: y = 1920 f + 80
+    wide = draws([cue(1, (0.2, 0.62, 0.8, 0.67))]).draws[0]
+    small = draws([cue(1, (0.45, 0.63, 0.55, 0.66))]).draws[0]
+    assert wide.px == small.px  # sized for reading, not for the box
+    assert small.anchor[0] == 540
+
+
+def test_a_wider_clip_is_cropped_like_the_video_graph():
+    # 1920x1080 landscape: scaled to cover 1080x1920 (x1.7778), the middle 1080 columns remain.
+    x1, y1, x2, y2 = ov.project((0.4, 0.4, 0.6, 0.5), FULL, (1920, 1080))
+    assert round((x1 + x2) / 2) == 540 and round((y1 + y2) / 2) == 864  # 45 % of 1920
+
+
+def test_text_is_white_with_a_black_stroke_and_nothing_is_covered_or_clipped():
+    d = draws([cue(1, (0.2, 0.62, 0.8, 0.67))]).draws
+    ass = build_ass([cue(1, (0.2, 0.62, 0.8, 0.67))], "ja", 4, overlays=d)
+    style = next(x for x in ass.splitlines() if x.startswith("Style: Replacement"))
+    assert style.split(",")[3:7] == ["&H00FFFFFF", "&H00FFFFFF", "&H00000000", "&H00000000"]
+    row = next(x for x in ass.splitlines() if x.startswith("Dialogue") and ",Replacement," in x)
+    assert r"\an5\pos(540,1238)" in row and r"\1c&HFFFFFF&\3c&H000000&" in row and r"\bord" in row
+    assert r"\p1" not in ass and r"\clip" not in ass and row.split(",")[4] == "ocr1"
+
+
+def test_a_class_cannot_recolour_the_translation():
+    look = SubtitleLook(primary="#102030", outline="#405060", accent="#708090")
+    d = draws([cue(1, (0.2, 0.62, 0.8, 0.67))]).draws
+    ass = build_ass([cue(1, (0.2, 0.62, 0.8, 0.67))], "ja", 4, overlays=d, look=look)
+    style = next(x for x in ass.splitlines() if x.startswith("Style: Replacement"))
+    assert style.split(",")[3:7] == ["&H00FFFFFF", "&H00FFFFFF", "&H00000000", "&H00000000"]
+
+
+# ---------- rows ----------
+
+
+def test_two_stacked_lines_get_two_centres_and_do_not_touch():
+    a, b = (0.2, 0.60, 0.8, 0.64), (0.2, 0.642, 0.8, 0.682)
+    res = draws([cue(0, a, beside=[(0.0, 2.0, b, 1)]), cue(1, b, "にぎょうめです", beside=[(0.0, 2.0, a, 0)])])
+    first, second = res.draws
+    assert (first.anchor[1], second.anchor[1]) == (1190, 1271) and {first.id, second.id} == {"ocr0", "ocr1"}
+    assert first.bounds[3] + ov.GAP <= second.bounds[1]
+    assert first.px >= ov.FLOOR_PX["ja"] and second.px >= ov.FLOOR_PX["ja"]
+
+
+def test_lines_with_no_room_between_them_are_left_out_and_reported():
+    a, b = (0.2, 0.60, 0.8, 0.64), (0.2, 0.6205, 0.8, 0.66)  # centres 38 px apart
+    res = draws([cue(0, a), cue(1, b)])
+    assert res.draws == [] and res.counts() == {"no_fit": 2}
+
+
+def test_a_kept_line_is_never_covered():
+    kept = (0.2, 0.67, 0.8, 0.71)
+    near = draws([cue(0, (0.2, 0.62, 0.8, 0.66), beside=[(0.0, 2.0, kept, 5)])]).draws[0]
+    alone = draws([cue(0, (0.2, 0.62, 0.8, 0.66))]).draws[0]
+    assert near.bounds[3] <= ov.project(kept, FULL)[1] and near.px <= alone.px
+
+
+def test_a_long_text_takes_two_rows_before_it_gets_small():
+    text = "これはとても長い翻訳の文章で一行には収まりません"
+    d = draws([cue(0, (0.2, 0.62, 0.8, 0.67), text)]).draws[0]
+    assert len(d.rows) == 2 and "".join(d.rows) == text
+    assert d.bounds[0] >= ov.SAFE_X and d.bounds[2] <= WIDTH - ov.SAFE_X
+
+
+def test_the_size_follows_the_class_within_its_limits():
+    assert ov.target_px("ja", None) == 76 and ov.target_px("en", None) == 64
+    assert ov.target_px("ja", 0.6) == 52 and ov.target_px("ja", 1.4) == 90
+    assert ov.target_px("en", 0.6) == 44 and ov.target_px("en", 1.4) == 76
+    assert ov.stroke_for(76) == 6 and ov.stroke_for(30) == 4 and ov.stroke_for(120) == 7
+
+
+def test_a_box_that_moves_makes_two_draws_and_one_that_is_cropped_none():
+    moved = cue(2, (0, 0, 0, 0), boxes=[(0.0, 1.0, [0.2, 0.62, 0.8, 0.67]), (1.0, 2.0, [0.2, 0.30, 0.8, 0.35])])
+    res = draws([moved])
+    assert [d.anchor[1] for d in res.draws] == [1238, 624]
+    assert [(d.first, d.stop) for d in res.draws] == [(0, 30), (30, 60)]
+    assert draws([cue(3, (0.2, 0.0, 0.8, 0.02))], BANDS).skipped[0]["reason"] == "cropped"  # in the title band
+    assert draws([cue(4, (0.2, 0.62, 0.8, 0.67), start=1.0, end=1.0)]).skipped[0]["reason"] == "no_time"
+
+
+def test_nothing_is_drawn_after_the_last_frame_of_the_picture():
+    res = draws([cue(1, (0.2, 0.62, 0.8, 0.67), start=0.0, end=3.0)], clip_sec=2.0)
+    assert [(d.first, d.stop) for d in res.draws] == [(0, 60)]
+
+
+# ---------- blur ----------
+
+
+def test_plain_has_no_region_and_blur_has_the_padded_source_box():
+    box = (0.2, 0.62, 0.8, 0.67)
+    assert draws([cue(1, box)]).draws[0].region is None
+    (d,) = draws([cue(1, box)], mode="blur").draws
+    x, y, w, h = d.region
+    left, top, right, bottom = ov.project(box, FULL)
+    assert x <= left - ov.SOURCE_PAD + 1 and y <= top - ov.SOURCE_PAD + 1 and x + w >= right + ov.SOURCE_PAD - 1
+    assert y + h >= bottom + ov.SOURCE_PAD - 1 and x % 2 == y % 2 == w % 2 == h % 2 == 0
+    assert d.blur["frames"] == [0, 60] and d.blur["gate"] == "gte(n,0)*lt(n,60)" and d.blur["passes"] == 2
+    assert d.anchor == draws([cue(1, box)]).draws[0].anchor  # the blur never moves the text
+
+
+def test_the_source_rectangle_stops_in_the_middle_of_the_gap_to_a_neighbour():
+    a, b = (0.2, 0.60, 0.8, 0.64), (0.2, 0.642, 0.8, 0.682)
+    pa, pb = ov.project(a, FULL), ov.project(b, FULL)
+    lone = ov.source_region(pa, FULL)
+    shared = ov.source_region(pa, FULL, [pb])
+    assert lone[1] + lone[3] >= pa[3] + ov.SOURCE_PAD - 1
+    assert shared[1] + shared[3] <= (pa[3] + pb[1]) / 2 + 2  # even rounding may add a pixel
+    assert ov.source_region((10, 1000, 100, 1040), BANDS) is not None
+    assert ov.source_region((10, 10, 100, 40), BANDS) is None  # all in the title band
+
+
+def test_blur_radii_are_bounded_by_the_region():
+    assert ov.blur_radii(320, 64) == (10, 5) and ov.blur_radii(40, 8) == (4, 2)
+    assert ov.blur_radii(300, 400) == (16, 8)
+
+
+def test_equal_regions_share_a_crop_and_ranges_join():
+    box = (0.2, 0.62, 0.8, 0.67)
+    res = draws([cue(1, box, start=0.0, end=1.0), cue(2, box, start=1.0, end=2.0)], mode="blur")
+    assert len(res.draws) == 2
+    ((region, spans),) = ov.regions_of(res.draws)
+    assert spans == [(0, 60)] and region == res.draws[0].region
+    assert ov.gate([(0, 20), (40, 50)]) == "gte(n,0)*lt(n,20)+gte(n,40)*lt(n,50)"
+
+
+def test_the_blur_graph_has_one_crop_from_the_clean_canvas_per_region():
+    parts = ov.blur_graph("canvas", "blurred", [((380, 590, 320, 64), [(30, 60)]), ((100, 700, 200, 60), [(0, 20)])])
+    assert parts[0] == "[canvas]split=3[base0][roi0][roi1]"
+    assert "crop=320:64:380:590,boxblur=10:2:5:2:enable='gte(n,30)*lt(n,60)'" in parts[1]
+    assert parts[2].startswith("[base0][soft0]overlay=x=380:y=590:enable=") and parts[2].endswith("[base1]")
+    assert parts[-1].endswith("[blurred]") and ov.blur_graph("a", "b", []) == []
+
+
+def test_without_blurs_the_video_graph_is_the_old_one():
+    plain = ff.video_filter(FPS30, 0.5, "subs.ass", BANDS, "#000000", 3.0)
+    assert plain == ff.video_filter(FPS30, 0.5, "subs.ass", BANDS, "#000000", 3.0, blurs=[])
+    assert "boxblur" not in plain and "split" not in plain
+
+
+def test_with_blurs_the_hold_comes_before_the_blur_and_the_corners_after():
+    g = ff.video_filter(FPS30, 0.5, "subs.ass", BANDS, "#000000", 3.0, blurs=[((380, 590, 320, 64), [(30, 60)])])
+    assert g.index("tpad=") < g.index("boxblur") < g.index("[corners]") < g.index("ass=subs.ass")
+    assert g.count("tpad=") == 1
+    flat = ff.video_filter(FPS30, 0.5, "subs.ass", BANDS, blurs=[((380, 590, 320, 64), [(30, 60)])])
+    assert flat.index("tpad=") < flat.index("boxblur") < flat.index("ass=subs.ass") and "[base]" not in flat
+
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+
+
+def _frames(graph: str, tmp_path, count: int) -> list[bytes]:
+    """Luma planes of the first `count` frames of the graph on a synthetic high-frequency clip (without `ass`:
+    libass is not needed to check pixels)."""
+    script = tmp_path / "g.txt"
+    script.write_text(graph.replace("ass=subs.ass,", ""))
+    out = tmp_path / "out.raw"
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=540x960:r=30:d=5"]
+    cmd += ["-filter_complex_script", str(script), "-map", "[vout]", "-frames:v", str(count)]
+    cmd += ["-pix_fmt", "gray", "-f", "rawvideo", str(out)]
+    subprocess.run(cmd, check=True, capture_output=True)
+    raw = out.read_bytes()
+    size = WIDTH * HEIGHT
+    assert len(raw) == size * count
+    return [raw[i * size : (i + 1) * size] for i in range(count)]
+
+
+def _changed(a: bytes, b: bytes, region) -> tuple[int, int]:
+    """(changed pixels inside the region, changed pixels outside it)."""
+    x, y, w, h = region
+    inside = outside = 0
+    for row in range(HEIGHT):
+        ra, rb = a[row * WIDTH : (row + 1) * WIDTH], b[row * WIDTH : (row + 1) * WIDTH]
+        if ra == rb:
+            continue
+        for col in range(WIDTH):
+            if ra[col] != rb[col]:
+                if y <= row < y + h and x <= col < x + w:
+                    inside += 1
+                else:
+                    outside += 1
+    return inside, outside
+
+
+@needs_ffmpeg
+def test_blur_changes_only_its_region_and_only_in_its_frames(tmp_path):
+    region = (380, 590, 320, 64)
+    base = ff.video_filter(FPS30, 0, "subs.ass", BANDS)
+    soft = ff.video_filter(FPS30, 0, "subs.ass", BANDS, blurs=[(region, [(30, 60)])])
+    a, b = _frames(base, tmp_path, 62), _frames(soft, tmp_path, 62)
+    for n in (0, 29, 60, 61):  # before and after the gate: the picture is untouched
+        assert a[n] == b[n], n
+    for n in (30, 45, 59):
+        inside, outside = _changed(a[n], b[n], region)
+        assert inside > 2000 and outside == 0, (n, inside, outside)
+
+
+@needs_ffmpeg
+def test_two_simultaneous_regions_and_the_hold_stay_clean(tmp_path):
+    r1, r2 = (100, 400, 200, 60), (500, 900, 300, 80)
+    base = ff.video_filter(FPS30, 0.5, "subs.ass", FULL, "#000000", 3.0)
+    soft = ff.video_filter(FPS30, 0.5, "subs.ass", FULL, "#000000", 3.0, blurs=[(r1, [(10, 118)]), (r2, [(10, 118)])])
+    a, b = _frames(base, tmp_path, 128), _frames(soft, tmp_path, 128)
+    inside1, outside1 = _changed(a[60], b[60], r1)
+    inside2, outside2 = _changed(a[60], b[60], r2)
+    assert inside1 > 1000 and inside2 > 1000
+    assert outside1 == inside2 and outside2 == inside1  # nothing changed outside the two regions
+    assert a[125] == b[125]  # the held last frames show the clean picture
+
+
+# ---------- the setting ----------
+
+
+def test_the_mode_of_the_job_beats_the_class_and_plain_is_the_default():
+    blur, plain = Edit(subtitles=SubtitleLook(burned_in_mode="blur")), Edit()
+    assert burned_in_mode({}, plain) == ("plain", "default")
+    assert burned_in_mode({}, blur) == ("blur", "class")
+    assert burned_in_mode({"captions": {"burned_in_mode": "plain"}}, blur) == ("plain", "job")
+    assert burned_in_mode({"captions": {"burned_in_mode": "blur"}}, plain) == ("blur", "job")
+    assert burned_in_mode({"captions": {"burned_in_mode": None}}, blur) == ("blur", "class")
+    with pytest.raises(RenderError) as e:
+        burned_in_mode({"captions": {"burned_in_mode": "sharp"}}, plain)
+    assert e.value.code == "bad_input"
+
+
+def test_a_child_class_inherits_the_mode_and_null_restores_it():
+    base = Edit(subtitles=SubtitleLook(burned_in_mode="blur"))
+    assert Edit().over(base).subtitles.burned_in_mode == "blur"
+    assert Edit(subtitles=SubtitleLook(burned_in_mode="plain")).over(base).subtitles.burned_in_mode == "plain"
+    with pytest.raises(ValueError):
+        SubtitleLook(burned_in_mode="sharp")
+
+
+def test_the_request_takes_plain_blur_or_null_and_nothing_else():
+    assert JobRequest().captions.burned_in_mode is None
+    for good in ("plain", "blur", None):
+        assert Captions(burned_in_mode=good).burned_in_mode == good
+    for bad in ("sharp", True, 1, ""):
+        with pytest.raises(ValueError):
+            Captions(burned_in_mode=bad)
+
+
+# ---------- picture movements near burned-in text ----------
+
+
+def test_effects_that_move_the_picture_under_a_translation_are_left_out():
+    look = fx.Settings(cut="zoom", punch=True, shake=True)
+    plan = fx.Plan(cuts=(2.0, 6.0), punches=(1.0, 8.0), shakes=(4.0,), freezes=(5.0, 9.0))
+    kept, left = fx.suppress(plan, look, [(0.9, 2.1), (4.1, 5.2)])
+    assert kept.cuts == (6.0,) and kept.punches == (8.0,) and kept.shakes == () and kept.freezes == (9.0,)
+    assert [x["effect"] for x in left] == ["zoom_cut", "punch_in", "shake", "freeze"]
+    flash, left = fx.suppress(fx.Plan(cuts=(2.0,)), fx.Settings(cut="flash"), [(0.0, 9.0)])
+    assert flash.cuts == (2.0,) and left == []  # a flash does not move anything
+    assert fx.suppress(plan, look, [])[0] == plan
+
+
+# ---------- colours ----------
+
+
+def test_commentary_has_its_own_colours_apart_from_everything_else():
+    got = commentary_colours()
+    assert (got["ink"], got["key"], got["back"]) == ("#30105C", "#861244", "#FFDC4A") and got["reason"] == "default"
+    back = _luminance(_rgb(got["back"]))
+    assert round(_contrast(_luminance(_rgb(got["ink"])), back), 2) == 11.51
+    assert round(_contrast(_luminance(_rgb(got["key"])), back), 2) == 7.14
+    for other in ("#FFFFFF", "#FFF000", *SPEAKER_FILLS):
+        assert math.dist(_rgb(got["back"]), _rgb(other)) > 25
+    # A class whose speech colour is the gold gets the next set.
+    fallback = commentary_colours(["#FFDC4A"])
+    assert fallback["back"] == "#ACEFF7" and "colours in use" in fallback["reason"]
+    assert commentary_colours(["#FFDC4A", "#ACEFF7"])["back"] == "#B5F0C0"
+    crowded = commentary_colours(["#FFDC4A", "#ACEFF7", "#B5F0C0", "#FFC9A8"])
+    assert "furthest" in crowded["reason"]
+
+
+def test_every_commentary_set_reads_on_its_box():
+    from lss.subs.ass import COMMENTARY_SETS
+
+    for ink, key, back in COMMENTARY_SETS:
+        lum = _luminance(_rgb(back))
+        assert _contrast(_luminance(_rgb(ink)), lum) >= 7 and _contrast(_luminance(_rgb(key)), lum) >= 7
+
+
+def test_commentary_is_ink_on_a_solid_box_in_every_style_file():
+    for style in ("standard", "emphasis"):
+        ass = build_ass(
+            [], "ja", 5, style=style, captions=[{"start": 0, "end": 2, "text": "すごい", "kind": "narration"}]
+        )
+        rows = {r.split(",")[0][7:]: r.split(",") for r in ass.splitlines() if r.startswith("Style: ")}
+        for name in ("Narration", "InnerVoice", "Emphasis", "Reaction", "Title1", "Title2"):
+            r = rows[name]
+            assert r[3:7] == ["&H005C1030", "&H005C1030", "&H004ADCFF", "&H004ADCFF"], (style, name)
+            assert r[15] == "3" and r[16] == "9" and r[17] == "0"
+
+
+def test_commentary_key_words_use_the_berry_and_never_the_old_colours():
+    ass = build_ass(
+        [], "ja", 5, title=["飼い主だった"], keywords=["だった"],
+        captions=[{"start": 0, "end": 2, "text": "これはすごい", "kind": "narration"}],
+    )  # fmt: skip
+    events = ass.split("[Events]")[1]
+    assert "&H441286&" in events and "&H4040FF&" not in events and "&H00F0FF&" not in events
+
+
+def test_detected_voices_never_start_with_white():
+    assert dialogue_colours(3, detected=True) == ["#69CEFF", "#FFAF86", "#70E4A0"]
+    assert dialogue_colours(2, "emphasis", detected=True) == ["#FFF000", "#69CEFF"]  # yellow is a colour
+    assert dialogue_colours(3) == ["#FFFFFF", "#69CEFF", "#FFAF86"]  # not detected: as before
+    assert dialogue_colours(0, detected=True) == []
+    assert dialogue_colours(2, look=SubtitleLook(primary="#202020"), detected=True) == ["#69CEFF", "#FFAF86"]
+    assert dialogue_colours(2, look=SubtitleLook(primary="#C00000"), detected=True)[0] == "#C00000"
+
+
+def test_the_colour_record_names_all_three_families():
+    rec = colour_record({"P1": "#69CEFF"}, commentary_colours())
+    assert rec["translation"] == {"fill": "#FFFFFF", "stroke": "#000000", "contrast": 21.0}
+    assert rec["speech"]["people"] == {"P1": "#69CEFF"} and rec["commentary"]["contrast"]["ink"] >= 7
+
+
+def test_the_class_editor_offers_inherit_plain_and_blur():
+    from pathlib import Path
+
+    static = Path(__file__).parents[1] / "src" / "lss" / "monitor" / "static"
+    html, js = (static / "editor.html").read_text(), (static / "editor.js").read_text()
+    assert 'id="f-burned"' in html and 'value="">Inherit' in html and 'value="blur"' in html and 'value="plain"' in html
+    assert '"#f-burned": "edit.subtitles.burned_in_mode"' in js and 'sub.burned_in_mode ??= ""' in js

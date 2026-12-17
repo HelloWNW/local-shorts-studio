@@ -6,12 +6,12 @@ import math
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from lss.classes.model import SubtitleLook
 from lss.subs import animate
-from lss.subs.lines import clean_text, rules_for, split_text
+from lss.subs.lines import clean_text
 
 WIDTH, HEIGHT = 1080, 1920
 STYLES = ("standard", "emphasis")
@@ -71,7 +71,17 @@ KINDS = {  # in placement order: an earlier kind keeps its place, a later one mo
     "emphasis": Kind("Emphasis", 480),
     "reaction": Kind("Reaction", 480),
 }
-REPLACE_PAD = 8  # px around the OCR box of a translation drawn over the original
+COMMENTARY = ("Narration", "InnerVoice", "Emphasis", "Reaction", "Title1", "Title2")  # our own words
+COMMENTARY_PAD = 9  # px of the solid box around commentary
+# (ink, key words, backing). Commentary is dark ink on a solid light box: a family of its own, apart from the white
+# of translated burned-in text and from every speaker fill. The first set that keeps clear of the colours in use wins.
+COMMENTARY_SETS = (
+    ("#30105C", "#861244", "#FFDC4A"),  # plum on gold
+    ("#02384D", "#431A14", "#ACEFF7"),  # deep teal on ice blue
+    ("#0B3D2E", "#5A1030", "#B5F0C0"),  # forest on mint
+    ("#1B1B4B", "#701818", "#FFC9A8"),  # indigo on apricot
+)
+COMMENTARY_CONTRAST = 7.0
 EMPHASIS_TILT = 0.105  # sin 6 degrees: how much a tilted line of the Emphasis style adds to its height, per px wide
 POP = r"\fscx40\fscy40\t(0,120,\fscx112\fscy112)\t(120,200,\fscx100\fscy100)"
 SPEAKER_COLOURS = ("&HB478FF&", "&HFFC850&", "&H78E678&", "&H50B4FF&")  # BGR: pink, blue, green, orange
@@ -232,9 +242,33 @@ def _recoloured(row: dict[str, str], look: SubtitleLook) -> dict[str, str]:
     return out
 
 
-def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[str, float], dict[str, str]]:
+def commentary_colours(taken: Iterable[str] = ()) -> dict[str, str]:
+    """{ink, key, back, reason}: the colours of our commentary and titles. The first set of COMMENTARY_SETS whose
+    backing is further than NEAR_COLOUR from white, the default yellow, every speaker swatch and every colour in
+    `taken` (the fills in use), and whose ink and key words read on it (contrast >= 7). If every set collides, the
+    one that keeps the most distance."""
+    avoid = ["#FFFFFF", "#FFF000", *SPEAKER_FILLS, *(c for c in taken if c)]
+
+    def gap(back: str) -> float:
+        return min(math.dist(_rgb(back), _rgb(a.upper())) for a in avoid)
+
+    def reads(ink: str, key: str, back: str) -> bool:
+        lum = _luminance(_rgb(back))
+        return all(_contrast(_luminance(_rgb(c)), lum) >= COMMENTARY_CONTRAST for c in (ink, key))
+
+    for n, (ink, key, back) in enumerate(COMMENTARY_SETS):
+        if reads(ink, key, back) and gap(back) > NEAR_COLOUR:
+            return {"ink": ink, "key": key, "back": back, "reason": "default" if n == 0 else f"set {n}: colours in use"}
+    ink, key, back = max(COMMENTARY_SETS, key=lambda c: gap(c[2]))
+    return {"ink": ink, "key": key, "back": back, "reason": "every set is near a colour in use: the furthest one"}
+
+
+def _load_styles(
+    style: str, font: Font, look: SubtitleLook, commentary: Mapping[str, str] | None = None
+) -> tuple[str, dict[str, float], dict[str, str]]:
     """Style file with the language's font and the class's look applied, the font size and the text colour
-    (as an override value) of each style."""
+    (as an override value) of each style. `commentary` (lss.subs.ass.commentary_colours) paints our own words."""
+    commentary = commentary or commentary_colours()
     sizes: dict[str, float] = {}
     colours: dict[str, str] = {}
     fields: list[str] = []
@@ -248,14 +282,30 @@ def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[
             scale = 1.0 if row["Name"] in FIXED_SIZE else look.size_scale or 1.0
             size = round(float(row["Fontsize"]) * font.scale * scale)
             row = _recoloured(row, look)
+            if row["Name"] in COMMENTARY:  # ink on a solid box of its own colour, whatever the class says
+                ink, back = (f"&H00{_bgr(commentary[k])}" for k in ("ink", "back"))
+                row |= {"PrimaryColour": ink, "SecondaryColour": ink, "OutlineColour": back, "BackColour": back}
+                row |= {"BorderStyle": "3", "Outline": str(COMMENTARY_PAD), "Shadow": "0"}
             row |= {"Fontname": font.family, "Fontsize": str(size)}
             sizes[row["Name"]] = size
             colours[row["Name"]] = f"&H{row['PrimaryColour'][-6:]}&"
             line = "Style: " + ",".join(row[f] for f in fields)
         out.append(line)
         if key == "Style" and row["Name"] == "Dialogue":
-            # Separate ASS style: unlike free dialogue these events are clipped to the original OCR box.
-            replacement = row | {"Name": "Replacement", "BorderStyle": "1", "Outline": "0", "Shadow": "0"}
+            # Translations of burned-in text: white with a black stroke, whatever the class says. The size and the
+            # stroke are set per event (lss.subs.overlay).
+            white, black = "&H00FFFFFF", "&H00000000"
+            replacement = row | {
+                "Name": "Replacement",
+                "PrimaryColour": white,
+                "SecondaryColour": white,
+                "OutlineColour": black,
+                "BackColour": black,
+                "Bold": "-1",
+                "BorderStyle": "1",
+                "Outline": "4",
+                "Shadow": "0",
+            }
             out.append("Style: " + ",".join(replacement[f] for f in fields))
     return "\n".join(out).rstrip(), sizes, colours
 
@@ -288,13 +338,24 @@ def _more_fills() -> list[str]:
     ]
 
 
-def dialogue_colours(n: int, style: str = "standard", lang: str = "ja", look: SubtitleLook | None = None) -> list[str]:
+def _neutral(colour: str) -> bool:
+    """White, grey or black: the spread of the channels is within what looks the same."""
+    rgb = _rgb(colour)
+    return max(rgb) - min(rgb) <= NEAR_COLOUR
+
+
+def dialogue_colours(
+    n: int, style: str = "standard", lang: str = "ja", look: SubtitleLook | None = None, *, detected: bool = False
+) -> list[str]:
     """The fills (#RRGGBB) of `n` speakers: the first keeps the Dialogue colour of the style and class, the others
-    take the next swatch that is not near one already taken or the class accent."""
+    take the next swatch that is not near one already taken or the class accent. With `detected` voices a first
+    colour that is white, grey or black is not used: the people are told apart by colour, and black and white belong
+    to burned-in text."""
     look = look or SubtitleLook()
     _, _, plain = _load_styles(style, FAMILIES[look.font or "Noto Sans CJK JP"][lang], look)
     bgr = plain["Dialogue"][2:-1]
-    chosen = [f"#{bgr[4:6]}{bgr[2:4]}{bgr[0:2]}".upper()]
+    first = f"#{bgr[4:6]}{bgr[2:4]}{bgr[0:2]}".upper()
+    chosen = [] if detected and _neutral(first) and n > 0 else [first]
     accent = [look.accent] if look.accent else []
     for colour in SPEAKER_FILLS:
         if len(chosen) >= n:
@@ -376,49 +437,17 @@ def _run_starts(text: str, runs: Sequence[Mapping]) -> list[int]:
     return out
 
 
-def _replacement(c: Mapping, lang: str, layout: Layout, font: Font, size: float) -> list[tuple[float, float, str, str]]:
-    """An opaque rectangle and fitted text, clipped to each tracked box after the frame crop."""
+def _replacements(draws: Iterable) -> list[tuple]:
+    """One event per draw (lss.subs.overlay): centred on the centre of the detected box, white with a black stroke.
+    Nothing is clipped or covered: the original is only softened by the video filter, and only in `blur` mode."""
     events = []
-    layouts = [c["text"].split("\n")]
-    if len(layouts[0]) == 1:  # a tall box takes a bigger font on two lines
-        half = (len(c["text"]) + 1) // 2 + 1
-        two = split_text(c["text"], replace(rules_for(lang), max_chars=half))
-        if len(two) == 1:
-            layouts.append(two[0].split("\n"))
-    for a, b, (left, top, right, bottom) in c["boxes"]:
-        start, end = max(a, c["start"]), min(b, c["end"])
-        # Times are of frames and ASS has centiseconds: rounded down, the box is there on the first frame of its text
-        # (17.467 as 17.47 would start a frame late) and gone on the first frame after it.
-        start, end = (math.floor(t * 100 + 1e-6) / 100 for t in (start, end))
-        x1, x2 = max(0, round(left * WIDTH)), min(WIDTH, round(right * WIDTH))
-        y1, y2 = max(layout.top, round(layout.y(top))), min(HEIGHT - layout.bottom, round(layout.y(bottom)))
-        w, h = x2 - x1, y2 - y1
-        if w > 0 and h > 0:  # a margin, so no edge of the original glyphs shows around the box
-            above, below = y1 - REPLACE_PAD, y2 + REPLACE_PAD
-            for x, y, (l2, t2, r2, b2) in c.get("beside") or []:
-                if x < b and y > a and l2 * WIDTH < x2 and r2 * WIDTH > x1:  # the line above or below: half the gap
-                    if (t2 + b2) / 2 < (top + bottom) / 2:
-                        above = max(above, min(y1, round((layout.y(b2) + y1) / 2)))
-                    else:
-                        below = min(below, max(y2, round((layout.y(t2) + y2) / 2)))
-            x1, x2 = max(0, x1 - REPLACE_PAD), min(WIDTH, x2 + REPLACE_PAD)
-            y1, y2 = max(layout.top, above), min(HEIGHT - layout.bottom, below)
-            w, h = x2 - x1, y2 - y1
-        if end <= start or w <= 0 or h <= 0:
-            continue
-        # ASS BorderStyle 3 covers just the translated glyphs, which may be much narrower than the source.
-        rect = rf"{{\an7\pos({x1},{y1})\1c&H000000&\alpha&H00&\p1}}m 0 0 l {w} 0 {w} {h} 0 {h}"
-        fits = [
-            (int(min(size, h / len(rows), w * 0.92 / max(1.0, *(text_width(r, 1, font) for r in rows)))), rows)
-            for rows in layouts
-        ]
-        px, rows = max(fits, key=lambda f: f[0])  # equal: the layout as it is
-        px = max(1, px)
-        x, y = round((x1 + x2) / 2), round((y1 + y2) / 2)
-        tags = rf"{{\an5\pos({x},{y})\clip({x1},{y1},{x2},{y2})\fs{px}\1c&HFFFFFF&\alpha&H00&}}"
-        ident = f"ocr{c['id']}" if c.get("id") is not None else ""
-        events.append((start, end, "Replacement", rect, 0, ident))  # every box under every text
-        events.append((start, end, "Replacement", tags + ass_escape("\n".join(rows)), 1, ident))
+    for d in draws:
+        tags = (
+            rf"\an5\pos({d.anchor[0]},{d.anchor[1]})\fs{d.px}\bord{d.stroke}\shad0\1c&HFFFFFF&\3c&H000000&\alpha&H00&"
+        )
+        events.append(
+            (d.cs[0] / 100, d.cs[1] / 100, "Replacement", f"{{{tags}}}" + ass_escape("\n".join(d.rows)), 1, d.id)
+        )
     return events
 
 
@@ -442,6 +471,7 @@ def build_ass(
     title_fx: str = "static",
     subjects: Sequence[TimedZone] = (),
     people: Mapping[str, str] | None = None,
+    overlays: Sequence | None = None,
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
@@ -454,7 +484,9 @@ def build_ass(
     Effects (lss.subs.animate): `text_fx` none|pop|bounce|karaoke|slide = how captions come in (emphasis always
     pops), `keyword_fx` colour|colour_scale, `title_fx` static|slide|pop. A reaction caption that would make a third
     layer of text next to a narration caption and a dialogue line is left out.
-    `subjects` = where the main subject is (captions keep off it)."""
+    `subjects` = where the main subject is (captions keep off it).
+    Cues with `boxes` are translations of burned-in text: `overlays` = their draws (lss.subs.overlay.plan, with the
+    frame grid and the blur of the final render); without it they are planned here from the cues' times."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}, not {style!r}")
     if position not in POSITIONS:
@@ -463,11 +495,16 @@ def build_ass(
         raise ValueError(f"no subtitle font for {lang!r} (have: {', '.join(sorted(FONTS))})")
     look = look or SubtitleLook()
     font, layout = FAMILIES[look.font or "Noto Sans CJK JP"][lang], layout or Layout()
-    header, sizes, plain_colours = _load_styles(style, font, look)
+    palette = commentary_colours([*(people or {}).values(), look.primary or "", look.accent or ""])
+    header, sizes, plain_colours = _load_styles(style, font, look, palette)
     speakers = _Speech(header, dialogue_colours(1, style, lang, look)[0]) if people else None
     animated = (text_fx, keyword_fx) != ("none", "colour")
     scale_kw = keyword_fx == "colour_scale"
-    accents = (f"&H{_bgr(look.accent)}&",) if look.accent else KEYWORD_COLOURS
+    accents = (f"&H{_bgr(look.accent)}&",) if look.accent else KEYWORD_COLOURS  # speech
+    key = (f"&H{_bgr(palette['key'])}&",)  # key words of commentary and titles
+
+    def accent_for(kind: str) -> Sequence[str]:
+        return accents if kind == "dialogue" else key
 
     def fit(lines: Sequence[str], name: str, grow: Sequence[str] = ()) -> tuple[float, str]:
         """Font size that keeps every line inside TEXT_WIDTH, and the override tag when it is not the style's own.
@@ -485,7 +522,7 @@ def build_ass(
     for n, line in enumerate(title[:2]):
         y = layout.top * (n + 0.5) / len(title[:2]) + (8 if n == 0 else -8) * (len(title) > 1)
         name = f"Title{n + 1}"
-        body = color_words(line, keywords, KEYWORD_COLOURS[0])
+        body = color_words(line, keywords, key[0])
         place = animate.title_entry(title_fx, WIDTH // 2, y, n)
         events.append((0.0, duration, name, f"{{{place}{fit([line], name)[1]}}}{body}"))
     if credit:
@@ -493,10 +530,14 @@ def build_ass(
         events.append((0.0, duration, "Credit", f"{{\\an1\\pos(40,{CREDIT_Y})}}{text}"))
 
     texts = []
+    boxed = [c for c in cues if c.get("boxes")]
+    if overlays is None and boxed:
+        from lss.subs import overlay
+
+        overlays = overlay.plan(boxed, lang=lang, layout=layout, font=font, size_scale=look.size_scale).draws
+    events.extend(_replacements(overlays or []))
     for c in cues:
-        if c.get("boxes"):
-            events.extend(_replacement(c, lang, layout, font, sizes["Dialogue"]))
-        else:
+        if not c.get("boxes"):
             texts.append({**c, "kind": "dialogue"})
     texts += [{**c, "kind": c.get("kind") if c.get("kind") in KINDS else "reaction"} for c in captions]
     texts = [c for c in texts if not _third_layer(c, texts)]
@@ -584,13 +625,13 @@ def build_ass(
         if animated and c["kind"] in ("narration", "dialogue", "reaction", "inner_voice"):
             plain = plain_colours.get(kind.style, "&HFFFFFF&")
             words: Sequence[str] = []
-            colour = accents[0]
+            colour = accent_for(c["kind"])[0]
             if c["kind"] == "narration":
-                colour = accents[narrated % len(accents)]
+                colour = key[0]
                 words = keywords or [w for w in [prominent(c["text"])] if w]
                 narrated += 1
             karaoke = text_fx == "karaoke" and c["kind"] in ("narration", "dialogue")
-            highlight_colour = accents[0]
+            highlight_colour = accent_for(c["kind"])[0]
             if fill:  # speech keeps its speaker's colour: the words to come are only a little fainter
                 highlight_colour = plain = f"&H{_bgr(fill)}&"
             if karaoke:
@@ -609,8 +650,7 @@ def build_ass(
                 tints=tints,
             )
         elif c["kind"] == "narration":
-            colour = accents[narrated % len(accents)]
-            body = color_words(c["text"], keywords, colour) if keywords else highlight(c["text"], narrated, accents)
+            body = color_words(c["text"], keywords, key[0]) if keywords else highlight(c["text"], narrated, key)
             narrated += 1
         elif tints:
             body = animate.styled(c["text"], [], "", escape=ass_escape, tints=tints)

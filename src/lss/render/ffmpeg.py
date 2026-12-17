@@ -62,6 +62,8 @@ class Media:
     duration: float
     fps: Fraction
     has_audio: bool
+    width: int = 0
+    height: int = 0
 
 
 def stretch(path: str | Path, factor: float) -> float:
@@ -80,7 +82,7 @@ def stretch(path: str | Path, factor: float) -> float:
 
 
 def probe(path: Path) -> Media:
-    fields = "format=duration:stream=codec_type,avg_frame_rate,duration"
+    fields = "format=duration:stream=codec_type,avg_frame_rate,duration,width,height"
     p = _run(["ffprobe", "-v", "error", "-show_entries", fields, "-of", "json", str(path)], cwd=None, timeout=60)
     data = json.loads(p.stdout or "{}")
     streams = data.get("streams") or []
@@ -92,7 +94,13 @@ def probe(path: Path) -> Media:
     duration = float(video.get("duration") or (data.get("format") or {}).get("duration") or 0)
     if duration <= 0:
         raise FfmpegError(f"{path.name} has no duration")
-    return Media(duration, min(fps, Fraction(MAX_FPS)), any(s.get("codec_type") == "audio" for s in streams))
+    return Media(
+        duration,
+        min(fps, Fraction(MAX_FPS)),
+        any(s.get("codec_type") == "audio" for s in streams),
+        int(video.get("width") or 0),
+        int(video.get("height") or 0),
+    )
 
 
 def detect_cuts(path: Path, threshold: float) -> list[float]:
@@ -199,6 +207,7 @@ def video_filter(
     *,
     picture: Sequence[str] = (),
     freeze: Sequence[str] = (),
+    blurs: Sequence = (),
 ) -> str:
     """Crop the 9:16 clip to the video area, put it on the background colour (bands and rounded corners), hold the
     last frame, burn the text. A filter graph: input [0:v:0], output [vout].
@@ -207,7 +216,11 @@ def video_filter(
     drawn once (one frame of geq, looped) and laid over the video, so they cost one overlay per frame.
 
     Effects (lss.render.effects): `picture` = filters on the video area (zoom, blur, flash), `freeze` = graph parts
-    from [fps] to [frozen] that hold frames."""
+    from [fps] to [frozen] that hold frames.
+
+    `blurs` = [((x, y, w, h), [(first, stop), ...])] on the 1080x1920 canvas (lss.subs.overlay.regions_of): the
+    source text under a translation, softened in exactly those frames. Without any, the graph is the one without
+    them. With them a hold is added first, so it repeats the clean last frame and no blur outlives the picture."""
     hexa = background.lstrip("#").upper()
     colour = f"0x{hexa}"
     rate = f"fps={fps.numerator}/{fps.denominator}"
@@ -221,11 +234,16 @@ def video_filter(
     ]
     pre = [f"[0:v:0]{rate}[fps]", *freeze] if freeze else []
     src = "[frozen]" if freeze else "[0:v:0]"
-    tail = []
-    if hold > 0:
-        tail.append(f"tpad=stop_mode=clone:stop_duration={hold:.3f}")
+    hold_filter = f"tpad=stop_mode=clone:stop_duration={hold:.3f}"
+    tail = [hold_filter] if hold > 0 and not blurs else []
     tail += [f"ass={ass_file}", "format=yuv420p"]
     radius = corner_radius(corner_pct, layout)
+    if blurs:
+        from lss.subs.overlay import blur_graph
+
+        pre = [*pre, f"{src}{','.join([*head, *([hold_filter] if hold > 0 else [])])}[canvas]"]
+        pre += blur_graph("canvas", "blurred", blurs)
+        head, src = [], "[blurred]"
     if radius <= 0:
         return ";".join([*pre, f"{src}{','.join([*head, *tail])}[vout]"])
     w, h = WIDTH, layout.video_height
@@ -233,7 +251,7 @@ def video_filter(
     return ";".join(
         [
             *pre,
-            f"{src}{','.join(head)}[base]",
+            f"{src}{','.join(head) or 'null'}[base]",
             f"color=c={colour}:s={w}x{h}:d=1,format=rgba,"
             f"geq=r={r}:g={g}:b={b}:a='{corner_alpha(w, h, radius)}',"
             "trim=end_frame=1,loop=loop=-1:size=1[corners]",

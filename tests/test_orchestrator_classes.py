@@ -260,3 +260,31 @@ def test_voiceover_option_on_submit_and_rerun(orch, jobs_dir):
     assert orch.store.require("j1")["request"]["voiceover"] == "once"
     code, res = orch.route("POST", "/jobs", {"url": url, "voiceover": "full"})
     assert code == 202 and orch.store.require(res["job_id"])["request"]["voiceover"] == "full"
+
+
+def test_burned_in_mode_on_submit_and_rerun(orch, jobs_dir):
+    url = "https://example.com/v"
+    assert orch.route("POST", "/jobs", {"url": url, "captions": {"burned_in_mode": "sharp"}})[0] == 400
+    run_job(orch.runner, class_id="cats")
+    wrong = [
+        {"burned_in_mode": "sharp"},
+        {"burned_in_mode": True},
+        {"style": "emphasis"},
+        "blur",
+        {"burned_in_mode": 1},
+    ]
+    for bad in ({"captions": c} for c in wrong):
+        assert orch.route("POST", "/jobs/j1/rerun", bad)[0] == 400, bad
+    before = orch.store.require("j1")["request"].get("captions") or {}
+    assert orch.route("POST", "/jobs/j1/rerun", {"captions": {"burned_in_mode": "blur"}})[0] == 202
+    assert orch.store.require("j1")["request"]["captions"] == {**before, "burned_in_mode": "blur"}
+    orch.scheduler.drain(orch.store.claim_next)
+    # Left out: the earlier choice stays. null: the class decides again. Other caption options stay either way.
+    assert orch.route("POST", "/jobs/j1/rerun", {"voiceover": "once"})[0] == 202
+    assert orch.store.require("j1")["request"]["captions"]["burned_in_mode"] == "blur"
+    orch.scheduler.drain(orch.store.claim_next)
+    assert orch.route("POST", "/jobs/j1/rerun", {"captions": {"burned_in_mode": None}})[0] == 202
+    kept = orch.store.require("j1")["request"]["captions"]
+    assert kept == {**before, "burned_in_mode": None}
+    code, res = orch.route("POST", "/jobs", {"url": url, "captions": {"burned_in_mode": "blur"}})
+    assert code == 202 and orch.store.require(res["job_id"])["request"]["captions"]["burned_in_mode"] == "blur"

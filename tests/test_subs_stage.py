@@ -220,7 +220,7 @@ def test_keywords():
     assert color_words("飼い主だった", ["だった"], "&H1&") == "飼い主{\\c&H1&}だった{\\c}"
     assert color_words("a{b}", [], "&H1&") == "a｛b｝"
     ass = build_ass([], "ja", 5, title=["飼い主だった"], keywords=["だった"])
-    assert "飼い主{\\c&H4040FF&}だった" in events(ass.replace("Title1", "T"), "T")[0][1]
+    assert "飼い主{\\c&H441286&}だった" in events(ass.replace("Title1", "T"), "T")[0][1]
 
 
 def test_highlight():

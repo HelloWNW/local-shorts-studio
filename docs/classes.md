@@ -49,7 +49,7 @@ When a job is held and its `expected_class` does not exist yet, the text model w
   },
   "edit": {
     "voice": {"en": {"voice_caption": "A cheerful man in his thirties.", "speed": 1.2}},
-    "subtitles": {"accent": "#38C6F4", "size_scale": 1.1},
+    "subtitles": {"accent": "#38C6F4", "size_scale": 1.1, "burned_in_mode": "plain"},
     "sound": {"sfx": {"funny": "all", "pop": ["pop"]}, "sfx_max": 3, "duck_db": -10},
     "music": {"bgm": {"upbeat": "all", "calm": "all"}, "volume": 0.2, "duck_db": -12, "fade_sec": 1.5},
     "frame": {"background": "#1B1F3A", "corner_radius_pct": 6},
@@ -130,6 +130,9 @@ narrative" are not monetised. So effects underline the commentary; they never st
 - Cost: the picture moves by scaling the video area for a moment and cropping it back (`scale` with `eval=frame`,
   `crop`), flashes are `drawbox`, the whip blur is `avgblur`, freezes are `freezeframes`, the text is libass
   (`\t`, `\fscx`, `\move`, `\fad`, `\k`). All on the CPU, outside the effects nothing is scaled.
+- A zoom or whip cut, punch-in, shake or freeze that would move or hold the picture while a translation of burned-in
+  text is on it is left out (flash and the rest stay), in `plain` and `blur` alike: the translation and the blur are
+  placed on the picture as it is. `render.json` `overlay.suppressed_effects` lists them.
 - Proposed classes pick effects too (`lss.brain.propose`), from the same lists, but never a zoom: neither `cut: zoom` nor a punch-in. The built-in `cats` has none either. Both stay available for a class made by hand (editor, MCP).
 
 ### Where our text goes
@@ -137,9 +140,19 @@ narrative" are not monetised. So effects underline the commentary; they never st
 - Our captions keep off the main subject. The locate step asks the vision model, on up to 6 frames, for the subject's
   box (`scene.json` `subjects`: `[{"t", "left", "top", "right", "bottom"}]`, 0-1 of the frame). A text is placed where
   it covers none of our other texts, then not the subject, then no burned-in text, closest to its usual place.
-- Burned-in text is never hidden (owner, 2026-12-16): the ocr stage finds each subtitle and title with its exact box
-  and time ([ocr.md](ocr.md)), our texts keep clear of it while it is shown, and when the viewer cannot read it, its
-  translation is a dialogue caption for the same time. Speech the burned-in text already says is not subtitled again.
+- Burned-in text that the viewer cannot read gets a translation drawn over it ([ocr.md](ocr.md#translation-over-burned-in-text)):
+  the ocr stage finds each line with its exact box and time, our texts keep clear of it while it is shown, and the
+  translation is centred on the centre of the line's box. Speech the burned-in text already says is not subtitled again.
+- **Plain or blur** (`edit.subtitles.burned_in_mode`, request `captions.burned_in_mode`): `plain` leaves the picture
+  alone, `blur` softens the source text under each translation, in exactly the frames the translation is shown. The
+  job's own request wins, then the class as it was when the job chose it, then `plain`. A child class inherits the
+  value of `cats`; `null` in a PATCH restores the inheritance. The text, its place and its colours are the same in both.
+- **Three colour families, never mixed:** translations of burned-in text are white with a black stroke (a class cannot
+  recolour them); speaker subtitles use one colour per detected voice (a detected voice never starts with white, grey
+  or black: its first colour is the next swatch, sky blue `#69CEFF` first); our commentary (narration, reactions,
+  emphasis, headline) is dark ink on a solid light box, plum `#30105C` (key words berry `#861244`) on gold `#FFDC4A`,
+  or, when the gold is near a colour in use, deep teal on ice blue, forest on mint, indigo on apricot. A class's
+  `primary`, `outline` and `accent` change speech only. `render.json` `colours` records what was used and why.
 - A reaction caption shown for 0.3 s or more together with a narration caption and a dialogue line is left out:
   three layers of text at once are too much.
 
@@ -160,7 +173,7 @@ classes the pipeline proposed. It uses the routes below through the monitor.
 | `POST /classes` `{"id", "name", "fit", "status"?, "edit"?}` | 201 with the class and `rechecking` (held jobs that run again); 409 if the id exists |
 | `PATCH /classes/<id>` with any of `name`, `status`, `fit`, `edit` | JSON merge patch: parts you leave out stay, `null` removes a value. A selection (`sound.sfx`, `music.bgm`) is merged per category: send `{"funny": null}` to drop one |
 | `GET /held` | `{"held": [{"job_id", "url", "title", "uploader", "target_lang", "reason", "expected_class", "confidence", "candidates", "created_at", "held_since"}]}` |
-| `POST /jobs/<id>/rerun` `{"class_id"?, "voiceover"?}` | 202; runs a finished job again from `classify` on. `class_id` forces a class, `null` lets the model decide again. 409 while it runs, after a cancel and after an approval |
+| `POST /jobs/<id>/rerun` `{"class_id"?, "voiceover"?, "captions"?: {"burned_in_mode"}}` | 202; runs a finished job again from `classify` on. `class_id` forces a class, `null` lets the model decide again. `captions.burned_in_mode` (`plain`, `blur` or `null` = the class decides) is the only caption option a rerun can change; the other options of the request stay. 409 while it runs, after a cancel and after an approval |
 
 ## Adding a class
 
@@ -187,7 +200,7 @@ Proposed classes get such a premise from the model. Don't put a premise into the
 ## Where each text goes
 
 - **Our commentary** (narration captions, headline) is in the top zone; **what speakers say** is in the bottom zone. A job's `captions.position` does not swap them.
-- **Burned-in text that is not speech** (signs, labels, on-screen jokes) is translated on top of the original: an opaque box at the OCR box, the text fitted into it, following the box. No blur.
+- **Burned-in text that is not speech** (signs, labels, on-screen jokes) is translated on top of the original: one text per line of source text, centred on the centre of that line's box (the size is for reading, not the size of the box), white with a black stroke, no covering box. `blur` softens the source text underneath; `plain` does not. Texts that are on screen together never touch: where there is no room, the translation is left out and `render.json` says why.
 - **Burned-in subtitles of the speech** (same words at the same time in the source language, small OCR errors allowed) get no overlay and no second translation: only the speaker subtitle. `render.json` `matched_blocks` lists them.
 - A speaker subtitle stands on its bottom line at about 77 % of the frame height, above the Shorts title and buttons, in every layout, and always leaves at least one subtitle line (at its real font size) clear down to the bottom of the video area; more lines grow upwards, and a block too tall for the space under the centre zone gets a smaller font. A burned-in translation stays on its own box.
 - A speaker subtitle whose place is full of source text moves further down (still leaving that line clear) rather than to the top. Only when it would sit on that text even there does it use the margin below.

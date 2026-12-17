@@ -6,7 +6,8 @@
     GET  /jobs/<id>/timings {"job_id", "status", "timings": finished stages, "live": stages that wait or run now}
     GET  /jobs/<id>/result  result.json; 409 while the job is not finished
     POST /jobs/<id>/cancel  {"job_id", "status"}
-    POST /jobs/<id>/rerun   {"class_id"?, "voiceover"?}   run a finished job again from the choice of the class on
+    POST /jobs/<id>/rerun   {"class_id"?, "voiceover"?, "captions"?: {"burned_in_mode": plain|blur|null}}
+                            run a finished job again from the choice of the class on
     GET  /held              jobs that wait because no class fits their video
     GET  /classes           all classes; POST adds one (docs/classes.md)
     GET  /classes/<id>      one class with `samples` (job ids); PATCH changes it (JSON merge patch)
@@ -35,10 +36,12 @@ import threading
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import get_args
 
 from pydantic import ValidationError
 
 from lss.classes import ClassError, ClassStore
+from lss.classes.model import BurnedInMode
 from lss.config import load_config
 from lss.gpu.client import URL_ENV, BrokerClient
 from lss.orchestrator import store as st
@@ -234,8 +237,15 @@ class Orchestrator:
         return queued
 
     def rerun(self, job_id: str, body: object) -> tuple[int, dict]:
-        if not isinstance(body, dict) or set(body) - {"class_id", "voiceover"}:
-            return 400, error("bad_request", BAD_INPUT, "the body may only have class_id and voiceover")
+        if not isinstance(body, dict) or set(body) - {"class_id", "voiceover", "captions"}:
+            return 400, error("bad_request", BAD_INPUT, "the body may only have class_id, voiceover and captions")
+        captions = body.get("captions", UNCHANGED)
+        if captions is not UNCHANGED and (
+            not isinstance(captions, dict)
+            or set(captions) - {"burned_in_mode"}
+            or captions.get("burned_in_mode") not in (None, *get_args(BurnedInMode))
+        ):
+            return 400, error("bad_request", BAD_INPUT, "captions may only have burned_in_mode: plain, blur or null")
         voiceover = body.get("voiceover", UNCHANGED)
         if voiceover not in (UNCHANGED, "full", "once"):
             return 400, error("bad_request", BAD_INPUT, "voiceover must be full or once")
@@ -243,7 +253,7 @@ class Orchestrator:
         if class_id not in (None, UNCHANGED) and (problem := self._unusable(class_id)):
             return 400, error("unknown_class", BAD_INPUT, problem)
         try:
-            job = rerun(self.store, self.runner.jobs_dir, job_id, class_id, voiceover=voiceover)
+            job = rerun(self.store, self.runner.jobs_dir, job_id, class_id, voiceover=voiceover, captions=captions)
         except KeyError:
             return 404, error("job_not_found", BAD_INPUT, f"no job {job_id}")
         except NotPossible as e:

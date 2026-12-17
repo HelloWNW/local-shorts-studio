@@ -272,14 +272,12 @@ def test_a_translation_box_keeps_off_the_line_next_to_it():
     entries = translated(entries, ["いちぎょうめ", "にぎょうめです"], "ja")
     ass = build_ass(overlay_texts(entries, "ja", 3.0), "ja", 3.0)
     events = [x.split(",", 9) for x in ass.splitlines() if x.startswith("Dialogue") and "Replacement" in x]
-    assert sorted({e[4] for e in events}) == ["ocr0", "ocr1"]  # each drawn box says whose it is
-    spans = {}
-    for e in events:
-        if m := re.search(r"pos\((\d+),(\d+)\).*m 0 0 l (\d+) 0 \d+ (\d+)", e[9]):
-            spans[e[4]] = (int(m[2]), int(m[2]) + int(m[4]))
-    assert spans["ocr0"][0] <= 1152 and spans["ocr1"][1] >= 1309  # each covers its line: 1152-1229, 1233-1309
-    assert spans["ocr0"][1] <= spans["ocr1"][0]  # and neither box reaches over the other
-    assert {e[0] for e in events} == {"Dialogue: 0", "Dialogue: 1"}  # every box under every text
+    assert sorted({e[4] for e in events}) == ["ocr0", "ocr1"]  # each drawn text says whose it is
+    at = {e[4]: tuple(int(v) for v in re.search(r"pos\((\d+),(\d+)\).*\\fs(\d+)", e[9]).groups()) for e in events}
+    # Each text is centred on the centre of its own line (1152-1229 and 1233-1309), whatever the size of the line.
+    assert at["ocr0"][:2] == (540, 1190) and at["ocr1"][:2] == (540, 1271)
+    assert at["ocr0"][1] + at["ocr0"][2] / 2 <= at["ocr1"][1] - at["ocr1"][2] / 2  # and neither reaches over the other
+    assert {e[0] for e in events} == {"Dialogue: 1"} and r"\p1" not in ass and r"\clip" not in ass  # no plate
 
 
 def test_a_line_is_a_part_of_another_only_where_it_is():

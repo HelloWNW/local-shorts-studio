@@ -105,6 +105,7 @@ function baseOf(snap) {
   const sub = (e.subtitles ??= {});
   sub.font ??= name(options.fonts[0]) || DEFAULT_FONTS[0];
   sub.size_scale ??= 1;
+  sub.burned_in_mode ??= ""; // "" = inherit: sent as null
   sub.primary = hex(sub.primary, "#FFFFFF");
   sub.outline = hex(sub.outline, "#000000");
   sub.accent = hex(sub.accent, "#FFD400");
@@ -224,7 +225,7 @@ const BIND = {
   "#f-voiceover": "edit.voiceover",
   "#f-id": "id", "#f-name": "name", "#f-desc": "fit.description",
   "#f-font": "edit.subtitles.font", "#f-primary": "edit.subtitles.primary", "#f-outline": "edit.subtitles.outline",
-  "#f-accent": "edit.subtitles.accent", "#f-background": "edit.frame.background", "#f-layout": "edit.frame.layout",
+  "#f-burned": "edit.subtitles.burned_in_mode", "#f-accent": "edit.subtitles.accent", "#f-background": "edit.frame.background", "#f-layout": "edit.frame.layout",
   "#p-focus": "edit.prompts.focus", "#p-persona": "edit.prompts.persona", "#p-highlight": "edit.prompts.highlight",
   "#p-script": "edit.prompts.script", "#p-metadata": "edit.prompts.metadata",
 };

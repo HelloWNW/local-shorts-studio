@@ -276,7 +276,7 @@ def test_karaoke_lights_the_words_one_by_one():
     (narration,) = rows(ass, "Narration")
     ks = [int(k) for k in re.findall(r"\\k(\d+)", narration)]
     assert len(ks) == 4 and sum(ks) == round(2.0 * animate.KARAOKE_SHARE * 100)
-    assert r"\2c&HFFFFFF&" in narration and r"\pos(" in narration
+    assert r"\2c&H5C1030&" in narration and r"\pos(" in narration  # ink of the commentary box
     (reaction,) = rows(ass, "Reaction")
     assert r"\fscx80" in reaction and r"\k" not in reaction  # other captions pop
 
@@ -409,7 +409,8 @@ def test_the_translation_is_a_caption_for_the_same_time():
             "source_text": "foreign words",
             "source": "overlay",
             "id": None,
-            "boxes": [(0, 3, [0.2, 0.62, 0.8, 0.67]), (3, 6, [0.2, 0.52, 0.8, 0.57])],
+            "state": 0.0,
+            "boxes": [(0.0, 3.1, [0.2, 0.62, 0.8, 0.67]), (3.1, 6.0, [0.2, 0.52, 0.8, 0.57])],
         }
     ]
     assert on_screen(entries, "ja", 1.2)[0]["end"] == 1.2 and on_screen(None, "ja", 8) == []
@@ -433,7 +434,7 @@ def test_our_texts_keep_clear_of_the_burned_in_text():
     shown = sorted([*CUES, *on_screen(entries, "ja", 8)], key=lambda c: c["start"])
     ass = build_ass(shown, "ja", 8, layout=BANDS, captions=CAPS, zones=found)
     spans = [r.split(",")[1:4] for r in ass.splitlines() if "外国語です" in r]
-    assert spans == [["0:00:00.00", "0:00:03.00", "Replacement"], ["0:00:03.00", "0:00:06.00", "Replacement"]]
+    assert spans == [["0:00:00.00", "0:00:03.10", "Replacement"], ["0:00:03.10", "0:00:06.00", "Replacement"]]
     assert "\\N" not in "".join(r for r in ass.splitlines() if "外国語です" in r)
     for row in ass.splitlines():
         fields = row.split(",", 9)

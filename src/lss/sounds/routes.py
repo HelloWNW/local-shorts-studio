@@ -62,6 +62,7 @@ def render_options() -> dict:
     return {
         "fonts": _choices(FontName),
         "voiceover": _choices(Voiceover),
+        "burned_in_mode": _choices(SubtitleLook.model_fields["burned_in_mode"].annotation),
         "voice_references": _choices(TtsVoice.model_fields["reference"].annotation),
         "effects": {
             **{k: _choices(Effects.model_fields[k].annotation) for k in ("cut", "text", "keywords", "title")},

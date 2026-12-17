@@ -312,7 +312,7 @@ def test_the_script_records_people_and_colours(tmp_path, reply, persons, status)
         r = write_script(job, slots, "ja", voiceover="none")
     said = r["unplaced"]["dialogue"]
     assert [d["person"] for d in said] == persons and r["speaker_check"] == status
-    assert [p["colour"] for p in r["people"]] == ["#FFFFFF", "#69CEFF", "#FFAF86"][: len(set(persons))]
+    assert [p["colour"] for p in r["people"]] == ["#69CEFF", "#FFAF86", "#70E4A0"][: len(set(persons))]
     assert said[2]["voice"] == "S3" and all(d["speaker"] is None for d in said)
     assert [d["dialogue_id"] for d in said] == [1, 2, 3, 4, 5, 6]
     assert [v["id"] for v in r["voices"]] == ["S1", "S2", "S3"] and r["characters"] == ["男性"]

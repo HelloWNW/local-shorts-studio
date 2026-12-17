@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from lss.qa import feedback
-from lss.qa.content import check_schedule, check_shown, check_story, check_translation, check_voices
+from lss.qa.content import check_overlay, check_schedule, check_shown, check_story, check_translation, check_voices
 from lss.qa.finding import CODE, FAIL, LLM
 from lss.qa.media import check_media
 from lss.qa.report import PATH
@@ -48,6 +48,7 @@ def check_job(job_dir: Path, *, media: Callable[[Path, dict], list[dict]] = chec
         *check_translation(cues),
         *check_shown(render, cues),
         *check_schedule(render, cues),
+        *check_overlay(render),
     ]
 
 
