@@ -30,7 +30,6 @@ LATIN_LANGS = {"en", "es", "fr", "de", "it", "pt", "nl", "tr", "pl", "sv", "id",
 
 # A read this short or this brief is more often a false read (a logo, a texture, a cut-off word) than text a viewer
 # needs (pilot 2026-12-16): it stays in the picture, untranslated, and our texts keep clear of it.
-MIN_LETTERS, MIN_TEXT_SEC = 2, 0.6
 
 ZONE_PAD_Y = 0.012  # of the frame: room above and below a text box (outline, shadow)
 SAME_BOX = 0.001  # of the frame: boxes closer than this are the same
@@ -77,8 +76,6 @@ def match_speech(entries: Sequence[dict], speech: Sequence[Unit]) -> list[dict]:
             if same_text(" ".join(heard), src) or any(same_text(line, src) for line in heard):
                 matched = True
                 part.update(action="keep", reason="speech", text=None)
-            elif b - a < MIN_TEXT_SEC - 1e-6 or len(_letters(src)) < MIN_LETTERS:
-                part.update(action="keep", reason="false_read", text=None)
             parts.append(part)
         if matched:
             for part in parts:
@@ -122,7 +119,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
             continue
         box = [float(x) for x in b["box"]]
         keep = readable(b["text"], lang)
-        false_read = len(_letters(b["text"])) < MIN_LETTERS or float(b["end"]) - float(b["start"]) < MIN_TEXT_SEC - 1e-6
+        false_read = False  # one rule only: the OCR minimum of still frames
         leave = b["kind"] == "scene" and _leave_alone(str(b["text"]), box)
         states = [{"t": float(x["t"]), "source_text": str(x["text"])} for x in b.get("states") or []]
         out.append(
@@ -216,7 +213,7 @@ def usable(source: str, text: str, lang: str) -> bool:
     """Whether a translation is worth a caption: real words, not the original again, in the output language's
     script (a licence plate "translated" into the same letters is not)."""
     letters = _letters(text)
-    return len(letters) >= MIN_LETTERS and letters != _letters(source) and (lang not in READS or readable(text, lang))
+    return bool(letters) and letters != _letters(source) and (lang not in READS or readable(text, lang))
 
 
 def translated(entries: Sequence[dict], texts: Sequence[str], lang: str | None = None) -> list[dict]:
@@ -227,7 +224,7 @@ def translated(entries: Sequence[dict], texts: Sequence[str], lang: str | None =
         e = dict(e)
         if e["action"] == "translate" and e.get("speech"):
             text = next(it)
-            if len(_letters(text)) >= MIN_LETTERS:
+            if _letters(text):
                 e["text"] = text
             else:  # nothing usable came back: the printed subtitle stays and the speech goes to the bottom
                 e["action"], e["reason"] = "keep", "speech"

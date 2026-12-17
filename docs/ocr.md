@@ -41,12 +41,12 @@ time in which its box stays the same. The same draws are written to the ASS file
 
 | Part | Rule |
 |---|---|
-| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `blur`. Resolved once per render from the job folder. Captions off: no overlay and no blur. |
+| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `blur`. Resolved once per render from the job folder. Captions off: no overlay. In `blur` the original text is still softened (below). |
 | Centre | The average of the projected left/right and top/bottom edges of the line's box (the clip is scaled to cover 1080x1920 and cropped to the video area): `y = 1920 f + 80` with the 250/90 bands, `1920 f` full screen. Rounded once. Padding, even rounding and clipping the blur never move it. |
 | Text | Bold, white fill, black 4-7 px stroke (8 % of the size), no shadow, no covering box and no clip. 76 px (ja) or 64 px (en) line height times the class's text size, within 52-90 / 44-76. One row, else two balanced rows, else smaller down to 44 / 38 px, else the translation is left out. At most 980 px wide and 12 px from the sides. |
 | Neighbours | Texts on screen together keep 4 px apart: between two translations the room is split at the middle of their centres, a line that stays (kept, speech, false read) is never covered. Diagonal neighbours shrink the later one. Where nothing fits the draw is skipped with the reason `no_fit`; the speaker subtitle at the bottom still appears. |
 | Time | Frames of the clip: a boundary within 0.5 ms of a frame is that frame, otherwise the first frame at or after it. `[first, stop)` everywhere. ASS times are the floor in centiseconds of the frame time (frame 524 at 30 fps is 17.467 s in the JSON and `17.46` in ASS). Nothing is drawn after the last frame of the clip. |
-| Blur | The box plus 4 px, cut back to the middle of the gap to any neighbour, inside the picture, even edges. `crop` -> `boxblur` (two passes, radius 16 % of the height, 4-16, chroma half) -> `overlay` at the same place, gated by `gte(n,first)*lt(n,stop)` on both. All crops come from the clean canvas. A hold is added first, so no blur outlives the picture; rounded corners and libass come after. |
+| Blur | In `blur` mode every line the OCR stored is softened for its whole time, whether or not a translation is drawn on it: no exceptions (handles, addresses, corner marks, cut-off text and text in the output language too). The plan is `overlay.plan_blur`, recorded as `overlay.blur_plan` in render.json (lines, rectangles, gates); the quality check fails an unsoftened line (`overlay_blur`). The rectangle is the box plus 4 px, cut back to the middle of the gap to any neighbour, inside the picture, even edges. `crop` -> `boxblur` (two passes, radius 16 % of the height, 4-16, chroma half) -> `overlay` at the same place, gated by `gte(n,first)*lt(n,stop)` on both. All crops come from the clean canvas. A hold is added first, so no blur outlives the picture; rounded corners and libass come after. |
 | Moving picture | A zoom or whip cut, punch-in, shake or freeze whose whole time meets a translation is left out (flash and everything else stay), in both modes: `render.json` `overlay.suppressed_effects`. |
 
 ### One caption, one translation
@@ -109,7 +109,7 @@ A line is stored only if it stands still. Measured in px of the frame scaled to 
 
 | Test | Limit |
 |---|---|
-| Frames in a row with the same pixels | at least 0.15 s: 5 at 30 fps, 9 at 60 |
+| Frames in a row with the same pixels | at least 3 frames of the source, at its own fps (`MIN_STILL_FRAMES` in `ocr/stage.py`, env `LSS_OCR_MIN_FRAMES` overrides it, 1 or more); the one minimum for storing, softening and translating a text |
 | Centre of the line, across and down (largest minus smallest) | 3 px |
 | Width and height (difference from the line's median) | 6 px |
 
@@ -170,7 +170,7 @@ long clips with much changing text.
 
 - Text that moves is not stored, so an animated caption (flying in, bouncing, scaling) is covered only while it holds
   still, and one that never does is not translated.
-- A thing held within the limits above for 0.15 s with text on it (a label, a cover lying still) passes as still text.
+- A thing held within the limits above for the minimum of still frames with text on it (a label, a cover lying still) passes as still text.
 - A moving word crossing a caption can be read into it for the time they overlap.
 - Small single words are not seen by the detector on the whole frame; they are found only where the pixel tests notice
   something new or changed.

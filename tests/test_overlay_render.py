@@ -79,6 +79,9 @@ def job(tmp_path, monkeypatch):
     burned = [entry(0, "first line here", BOX, "一行目です"), entry(1, "second", LOW, "二行目です")]
     cues = {"lang": "ja", "source_lang": "en", "cues": [], "burned_in": burned, "matched_blocks": []}
     (tmp_path / "subs/cues.json").write_text(json.dumps(cues))
+    (tmp_path / "ocr").mkdir()
+    blocks = [{k: e[k] for k in ("id", "start", "end", "box", "frames")} for e in burned]
+    (tmp_path / "ocr/ocr.json").write_text(json.dumps({"blocks": blocks}))  # every stored line is softened
     tmp_path.rec = rec
     return tmp_path
 
@@ -99,8 +102,9 @@ def test_plain_and_blur_draw_the_same_text_and_only_blur_softens_the_source(job)
     assert [d["id"] for d in p["draws"]] == [d["id"] for d in b["draws"]] == ["ocr0", "ocr1"]
     keys = ("text", "anchor", "font_px", "stroke_px", "first_frame", "stop_frame", "ass_cs", "text_bounds")
     assert [{k: d[k] for k in keys} for d in p["draws"]] == [{k: d[k] for k in keys} for d in b["draws"]]
-    assert all(d["blur"] is None for d in p["draws"])
-    assert all(d["blur"]["gate"] == "gte(n,0)*lt(n,60)" for d in b["draws"])
+    assert all(d["blur"] is None for d in p["draws"] + b["draws"])  # the blur plan softens, not the draws
+    assert b["blur_plan"]["blurred_lines"] == b["blur_plan"]["stored_lines"] == 2 and p["blur_plan"] is None
+    assert all(r["gate"] == "gte(n,0)*lt(n,60)" for r in b["blur_plan"]["regions"])
     assert p["fps"] == [30, 1] and p["canvas"] == [1080, 1920] and p["suppressed_effects"] == []
     assert [d["anchor"] for d in p["draws"]] == [[540, 1238], [540, 1325]]  # centres of the two boxes
     assert plain["shown"] == blur["shown"] and [s["draws"] for s in plain["shown"]] == [["ocr0@0"], ["ocr1@0"]]
@@ -117,21 +121,21 @@ def test_the_class_decides_when_the_job_does_not_and_a_job_can_override_it(job):
     assert "boxblur" not in job.rec.graphs[-1]
 
 
-def test_captions_off_means_no_overlay_and_no_blur_in_either_mode(job):
+def test_captions_off_means_no_overlay_but_blur_mode_still_softens_every_line(job):
     cues = json.loads((job / "subs/cues.json").read_text())
     (job / "job.json").write_text(json.dumps({"request": {"captions": {"enabled": False, "burned_in_mode": "blur"}}}))
     assert cues["burned_in"]
     got = run_render(job)["overlay"]
-    assert got["draws"] == [] and got["enabled"] is False and "boxblur" not in job.rec.graphs[-1]
+    assert got["draws"] == [] and got["enabled"] is False and job.rec.graphs[-1].count("boxblur") == 2
 
 
-def test_a_line_that_is_only_kept_is_listed_with_its_reason_and_not_blurred(job):
+def test_a_line_that_is_only_kept_is_listed_with_its_reason_and_still_blurred(job):
     cues = json.loads((job / "subs/cues.json").read_text())
     cues["burned_in"][1].update(action="keep", reason="false_read", text=None)
     (job / "subs/cues.json").write_text(json.dumps(cues))
     got = render(job, "blur")["overlay"]
     assert [d["id"] for d in got["draws"]] == ["ocr0"] and got["skipped_counts"] == {"false_read": 1}
-    assert job.rec.graphs[-1].count("boxblur") == 1
+    assert job.rec.graphs[-1].count("boxblur") == 2  # every stored line, drawn over or not
 
 
 def test_a_bad_mode_in_a_hand_written_job_is_bad_input(job):

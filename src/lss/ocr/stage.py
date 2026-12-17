@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import time
 from collections import deque
@@ -44,7 +45,15 @@ RECALL_SEC = 1.0  # text that ended this lately and shows again, moved a little,
 # A detector box this tall may hold two lines; they are read and followed one by one.
 TWO_LINES, LINE_PART, GAP_ROWS = 44, 0.3, 3
 LOST_SEC = 0.5  # text the detector no longer finds is dropped after this, even when its pixels still hold
-STABLE_SEC = 0.15  # text is stored when its pixels hold still this long in one place (change.Template, track.py)
+MIN_STILL_FRAMES = 3  # the one minimum: a text is stored (and so blurred and translated) after this many still frames
+MIN_STILL_ENV = "LSS_OCR_MIN_FRAMES"  # overrides MIN_STILL_FRAMES (a whole number, 1 or more); docs/ocr.md
+
+
+def min_still_frames() -> int:
+    """Consecutive frames a text must hold still in one place to be stored: MIN_STILL_FRAMES, or the environment's
+    LSS_OCR_MIN_FRAMES when that is a whole number of 1 or more (anything else is ignored). Read on every call."""
+    raw = os.environ.get(MIN_STILL_ENV, "").strip()
+    return int(raw) if raw.isdigit() and int(raw) >= 1 else MIN_STILL_FRAMES
 
 
 def probe(video: Path) -> tuple[int, int, float, float]:
@@ -303,7 +312,7 @@ def read_frames(
         full = t - full_t >= DETECT_SEC - 1e-6
         parts: list[tuple[int, int, int, int]] = []
         boxes: list[tuple[int, int, int, int]] = []
-        if not full and (dirty or new) and t - scan_t >= GAP_SEC - 1e-6:
+        if not full and (dirty or new) and t - scan_t >= min(GAP_SEC, (min_still_frames() - 1) / fps) - 1e-6:
             parts = _parts([*dirty, *new], [s.box for s in alive], w, h)
             area = sum((p[2] - p[0]) * (p[3] - p[1]) for p in parts)
             full = len(parts) > MAX_PARTS or area > WIDE_SHARE * w * h
@@ -473,8 +482,7 @@ def run_ocr(job_dir: str | Path, *, reader: Reader | None = None, fps: float | N
     load_sec = time.monotonic() - load
     seen, stats = read_frames((frames or (lambda v: sample(v, fps)))(clip), reader, fps)
     aspect = stats["height"] / max(1, stats["width"])
-    stable = math.ceil(STABLE_SEC * fps - 1e-6)
-    found = blocks(seen, 1 / fps, duration, aspect, stable)
+    found = blocks(seen, 1 / fps, duration, aspect, min_still_frames())
     result = {
         "video": "reframe/clip.mp4",
         "duration_sec": round(duration, 3),

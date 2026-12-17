@@ -223,6 +223,13 @@ def test_same_language_speech_is_used_as_completed_with_no_translator(tmp_path, 
 # ---------- the render ----------
 
 
+def write_ocr(job_dir, blocks):
+    """The stored lines of the clip: blur mode softens every one of them."""
+    (job_dir / "ocr").mkdir(exist_ok=True)
+    full = [{**b, "frames": [{"t": b["start"], "box": b["box"]}]} for b in blocks]
+    (job_dir / "ocr/ocr.json").write_text(json.dumps({"blocks": full}))
+
+
 def matched_cues(job_dir, *, at=BOX, text="体重計に乗って、走らないで"):
     cues = json.loads((job_dir / "subs/cues.json").read_text())
     cues["burned_in"] = []
@@ -236,6 +243,7 @@ def matched_cues(job_dir, *, at=BOX, text="体重計に乗って、走らない�
         "voice": "S1", "text": text, "boxes": [[0.0, 2.0, at, [at]]], "beside": [],
     }]  # fmt: skip
     (job_dir / "subs/cues.json").write_text(json.dumps(cues))
+    write_ocr(job_dir, [{"id": 4, "start": 0.0, "end": 2.0, "box": at}])
     script = {"lang": "ja", "people": [{"id": "A", "colour": "#38C6F4", "lines": [1]}],
               "unplaced": {"dialogue": [{**cue, "person": "A", "dialogue_id": 1, "key": True}],
                            "captions": []}}  # fmt: skip
@@ -248,7 +256,10 @@ def test_the_speech_is_drawn_on_its_subtitle_in_the_colour_of_its_person_and_not
     assert (got["overlay"]["mode"], got["overlay"]["mode_source"]) == ("blur", "default")
     [draw] = got["overlay"]["draws"]
     assert draw["placement"] == "p4@200" and draw["person"] == "A" and draw["fill"] == "#38C6F4"
-    assert draw["anchor"][1] == round((BOX[1] + BOX[3]) / 2 * 1920) and draw["blur"]["frames"][0] == 6
+    assert (
+        draw["anchor"][1] == round((BOX[1] + BOX[3]) / 2 * 1920)
+        and got["overlay"]["blur_plan"]["lines"][0]["first"] == 0
+    )
     assert [(p["status"], p["person"]) for p in got["placements"]] == [("in_place", "A")]
     assert job.rec.graphs[-1].count("boxblur") == 1
     assert len(got["shown"]) == 1 and got["shown"][0]["placement"] == "p4@200"  # not once more at the bottom
@@ -268,7 +279,7 @@ def test_speech_that_cannot_be_drawn_on_its_subtitle_goes_back_to_the_bottom(job
     matched_cues(job, at=[0.2, 0.0, 0.8, 0.01])  # cut off by the top of the picture
     got = render(job)
     assert [(p["status"], p["reason"]) for p in got["placements"]] == [("bottom", "no_fit")]
-    assert got["overlay"]["draws"] == [] and "boxblur" not in job.rec.graphs[-1]
+    assert got["overlay"]["draws"] == [] and job.rec.graphs[-1].count("boxblur") == 1  # the line is stored: blurred
     assert len(got["shown"]) == 1 and "placement" not in got["shown"][0]
     assert any("speech at the bottom" in w for w in got["warnings"])
 
@@ -288,10 +299,13 @@ def test_a_caption_of_two_rows_gets_one_text_and_a_blur_per_row(job, mode):
     cues = json.loads((job / "subs/cues.json").read_text())
     cues["burned_in"] = [{**group, "text": "この視点で味わう最高のアウディ"}]
     (job / "subs/cues.json").write_text(json.dumps(cues))
+    write_ocr(
+        job, [{"id": r["id"], "start": group["start"], "end": group["end"], "box": r["box"]} for r in group["rows"]]
+    )
     got = render(job, mode)["overlay"]
     [draw] = got["draws"]
     assert draw["text"].replace("\n", "") == "この視点で味わう最高のアウディ" and len(draw["source_rows"]) == 2
-    assert (len(draw["blurs"]), job.rec.graphs[-1].count("boxblur")) == ((2, 2) if mode == "blur" else (0, 0))
+    assert job.rec.graphs[-1].count("boxblur") == (2 if mode == "blur" else 0)
     assert abs((draw["projected"][1] + draw["projected"][3]) / 2 - draw["anchor"][1]) <= 1  # centred on the union
 
 

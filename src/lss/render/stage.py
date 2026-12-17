@@ -230,6 +230,14 @@ def run_render(job_dir: str | Path, *, cfg: Config | None = None) -> dict:
         raise RenderError("bad_input", f"{type(e).__name__}: {e}") from e
 
 
+def _busy(draws: list, blur_plan: ov.BlurPlan | None, fps) -> list[tuple[float, float]]:
+    """Times in which the picture must not be cut, zoomed or shaken: our drawn texts and every softened line."""
+    spans = [(d.start, d.end) for d in draws]
+    if blur_plan:
+        spans += [(a / fps, b / fps) for _, frames in blur_plan.regions for a, b in frames]
+    return spans
+
+
 def _render(job_dir: Path, cfg: Config | None) -> dict:
     t0 = time.monotonic()
     timings: dict[str, float] = {}
@@ -314,7 +322,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             size_scale=edit.subtitles.size_scale,
             fps=media.fps,
             clip_sec=media.duration,
-            mode=mode if enabled else "plain",
+            mode="plain",  # what is softened is the blur plan's job (every stored line), not the draw's
             src_size=(media.width, media.height),
         )
         failed = failed_placements(heard, speech, drawn)
@@ -323,8 +331,15 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         demoted |= {k: v for k, v in failed.items() if k not in demoted}
     warnings += timetable["warnings"]
     warnings += [f"speech at the bottom, not on its subtitle ({why}): {k}" for k, why in demoted.items()]
+    blur_plan = None
+    if mode == "blur":
+        ocr = read_json(job_dir / "ocr" / "ocr.json")
+        if ocr:
+            blur_plan = ov.plan_blur(ocr, subs, media, layout)
+        else:
+            warnings.append("no ocr.json: the original text is not softened (coverage unverified)")
     drawn.draws = [replace(d, fill=(fills or {}).get(d.person) if d.placement else None) for d in drawn.draws]
-    plan, suppressed = fx.suppress(plan, look, [(d.start, d.end) for d in drawn.draws])
+    plan, suppressed = fx.suppress(plan, look, _busy(drawn.draws, blur_plan, media.fps))
     effects, sfx_warnings = pick_sfx(
         fx.align_sfx((script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches),
         chooser(clips, "sfx", job_dir.name),
@@ -333,7 +348,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     )
     warnings += sfx_warnings
     plan = with_sound(plan, look, script, effects, media.duration)
-    plan, more = fx.suppress(plan, look, [(d.start, d.end) for d in drawn.draws])
+    plan, more = fx.suppress(plan, look, _busy(drawn.draws, blur_plan, media.fps))
     suppressed += [x for x in more if x not in suppressed]
     music = choose_music(script, clips, edit, job_dir.name, warnings)
     if voices and voices[0].start > 0.3 and script.get("voiceover_at") != "end":
@@ -400,7 +415,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         moves = {
             "picture": fx.picture_filters(plan, look, ff.WIDTH, layout.video_height),
             "freeze": fx.freeze_graph(plan.freezes, media.fps, "fps", "frozen"),
-            "blurs": ov.regions_of(drawn.draws),  # empty in plain mode: the graph is the one without blur
+            "blurs": blur_plan.regions if blur_plan else [],  # empty in plain mode: the graph is the one without blur
         }
 
         def encode(video: enc.Encoder) -> str:
@@ -481,6 +496,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             "canvas": [ff.WIDTH, ff.HEIGHT],
             "picture": [0, layout.top, ff.WIDTH, ff.HEIGHT - layout.bottom],
             "draws": [d.record() for d in drawn.draws],
+            "blur_plan": blur_plan.record() if blur_plan else None,
             "skipped": [*skipped_sources(burned), *drawn.skipped],
             "skipped_counts": _counts([*skipped_sources(burned), *drawn.skipped]),
             "suppressed_effects": suppressed,

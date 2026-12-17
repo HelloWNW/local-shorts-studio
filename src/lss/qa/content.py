@@ -188,6 +188,49 @@ def check_schedule(render: dict, cues: dict) -> list[dict]:
     return found
 
 
+def _covered(line: dict, regions: list[dict]) -> bool:
+    """Every frame of the line is inside a softened rectangle that holds its (padded) box."""
+    x, y, w, h = line["region"]
+    need = [(line["first"], line["stop"])]
+    for r in regions:
+        rx, ry, rw, rh = r["region"]
+        if not (rx <= x and ry <= y and rx + rw >= x + w and ry + rh >= y + h):
+            continue
+        left = []
+        for a, b in need:
+            for c, d in r["spans"]:
+                if c < b and d > a:
+                    if a < c:
+                        left.append((a, c))
+                    if d < b:
+                        left.append((d, b))
+                    break
+            else:
+                left.append((a, b))
+        need = left
+        if not need:
+            return True
+    return not need
+
+
+def _check_blur_plan(mode: str | None, plan: dict | None) -> list[dict]:
+    """Blur mode softens every stored line for its whole time (no exceptions); plain mode softens nothing."""
+    if plan is None:
+        return []
+    if mode != "blur":
+        return [finding("overlay_blur", f"blur plan in {mode} mode", cause=CODE)] if plan.get("regions") else []
+    return [
+        finding(
+            "overlay_blur",
+            f"line {x['id']} is not softened in frames {x['first']}-{x['stop']}",
+            time=None,
+            cause=CODE,
+        )
+        for x in plan.get("lines") or []
+        if not _covered(x, plan.get("regions") or [])
+    ]
+
+
 def check_overlay(render: dict) -> list[dict]:
     """The draws of translations over burned-in text (render.json `overlay`, absent in older records): each is
     inside the picture, the picture's own texts do not touch, blur agrees with the draw, and a text that could not be
@@ -198,6 +241,8 @@ def check_overlay(render: dict) -> list[dict]:
     found = []
     draws = record.get("draws") or []
     mode = record.get("mode")
+    plan = record.get("blur_plan")
+    found += _check_blur_plan(mode, plan)
     left, top, right, bottom = record.get("picture") or [0, 0, 1080, 1920]
     for d in draws:
         x1, y1, x2, y2 = d.get("text_bounds") or d.get("projected")
@@ -206,20 +251,22 @@ def check_overlay(render: dict) -> list[dict]:
                 finding("overlay_geometry", f"translation {d['id']} reaches outside the picture", time=d["start"])
             )
         blur = d.get("blur")
-        if (mode == "blur") != bool(blur):
+        if plan is not None:  # the blur plan softens every stored line: the draws carry no blur of their own
+            pass
+        elif (mode == "blur") != bool(blur):
             found.append(finding("overlay_blur", f"{d['id']}: blur does not match mode {mode}", time=d["start"]))
         elif blur and blur.get("frames") != [d["first_frame"], d["stop_frame"]]:
             found.append(
                 finding("overlay_blur", f"{d['id']}: blur and text are not on the same frames", time=d["start"])
             )
         rows = d.get("source_rows") or []
-        if mode == "blur" and len(rows) > 1 and len(d.get("blurs") or []) != len(rows):
+        if plan is None and mode == "blur" and len(rows) > 1 and len(d.get("blurs") or []) != len(rows):
             found.append(
                 finding(
                     "overlay_blur", f"{d['id']}: a softened rectangle for each printed row is missing", time=d["start"]
                 )
             )
-        if any(x.get("frames") != [d["first_frame"], d["stop_frame"]] for x in d.get("blurs") or []):
+        if plan is None and any(x.get("frames") != [d["first_frame"], d["stop_frame"]] for x in d.get("blurs") or []):
             found.append(
                 finding("overlay_blur", f"{d['id']}: blur and text are not on the same frames", time=d["start"])
             )
