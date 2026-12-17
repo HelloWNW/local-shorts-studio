@@ -1,8 +1,8 @@
 # Text in the picture (ocr stage)
 
 Burned-in subtitles and titles are found by OCR, not by the vision model. The vision model saw 3-12 frames, so it
-had to guess when a text came and went, and its boxes were up to 0.2 of the frame height off. The ocr stage reads the
-clip at 5 frames per second and knows where every text is in each of them.
+had to guess when a text came and went, and its boxes were up to 0.2 of the frame height off. The ocr stage looks at
+every frame of the clip and knows where every text is, and from which frame to which.
 
 Burned-in text is never blurred (owner decision 2026-12-16). A translation of text that is not the speech is drawn on
 top of it in an opaque box; subtitles of the speech and text the viewer reads stay as they are, and our other texts
@@ -14,12 +14,12 @@ keep clear of them.
 reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --render--> zones + translations in place
 ```
 
-- **ocr** (orchestrator process, CPU, lane `ocr`; after reframe, next to scene). `lss.ocr.run_ocr` samples the clip
-  at 5 fps (540 px wide), finds text boxes in every frame and recognises a line again only when its box changed or
-  2 s have passed. `lss.ocr.track` joins lines under each other into blocks, follows a block from frame to frame
-  (a caption shown word by word, or wiped off, stays one block) and sorts it: `subtitle` / `title` (overlay text an
-  editor put on the video: it stays where it is, near the middle, not cut off by the frame edge) or `scene` (signs,
-  labels, a watermark in a corner). A failure is a warning: the video is made, with the burned-in text left as it is.
+- **ocr** (orchestrator process, CPU, lane `ocr`; after reframe, next to scene). `lss.ocr.run_ocr` decodes the clip
+  at its own frame rate (at most 60 fps, 540 px wide) and follows the text found so far with cheap pixel tests
+  (`lss.ocr.change`, below). `lss.ocr.track` follows each line from frame to frame (a caption shown word by word, or
+  wiped off, stays one block), drops what does not stand still, and sorts the rest: `subtitle` / `title` (overlay text
+  an editor put on the video) or `scene` (still text that is part of the picture: signs, labels, a watermark in a
+  corner). A failure is a warning: the video is made, with the burned-in text left as it is.
 - **subs** reads ocr.json. Overlay text in a script the viewer of the output language reads needs nothing (`keep`);
   the rest is translated (`translate`) in the same call as the speech, in time order, through the localized
   translation of issue #50 (`translate_lines` -> LocalLlmTranslator with the situation, or DeepL when configured).
@@ -32,16 +32,50 @@ reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --re
 
 The vision model only says roughly where the main subject is (`locate` stage, scene.json `subjects`).
 
+## Change detection
+
+A burned-in subtitle is drawn on the same pixels in every frame it is shown, while the picture behind it moves.
+
+| Step | What happens |
+|---|---|
+| Template | Of each found line: its strong edges (the glyph outlines, weaker ones for faint text) inside the detector's box, without those of a line lying across it, that also hold still in the next frame. If only a small part of the box holds still (something moving was read with it), that part is read again. |
+| Every frame | The share of those pixels whose grey changed, and where the left, right, top and bottom parts of the text are now (searched 8 px around). Text that can't be found ends, even in the same box. |
+| New content | A grid of the frame's still edges notices something that newly holds still where no text is followed, from the first frame. |
+| Detector | On the whole frame every 0.4 s. On just the changed part (16 px around it, at the decoded size) when one of the two tests fires, at most every 0.1 s. Many or large changes: the whole frame. A box around two lines is split at the gap between them. |
+| Reader | Only for a new or changed line; a safety re-read every 2 s. |
+| Runs | Pixels that hold are one run. Other pixels start a new one, and two runs are one text only when the letters are the same or words were added at the end. |
+| Times | A new line is followed back to the frame where its pixels appeared. A block is on screen from the start of its first frame to the end of its last. |
+
+## The stillness rule
+
+A line is stored only if it stands still. Measured in px of the frame scaled to 540x960, on every frame of the text:
+
+| Test | Limit |
+|---|---|
+| Frames in a row with the same pixels | at least 0.15 s: 5 at 30 fps, 9 at 60 |
+| Centre of the line, across and down (largest minus smallest) | 3 px |
+| Width and height (difference from the line's median) | 6 px |
+
+Text that fails is **not stored at all**, not even as `scene`: a book title on a filmed cover moves with the hand and
+the camera. A quiet moment of such a thing is left out too (same template, or a reading like it off the rows of the
+video's captions). A caption that adds words is judged state by state.
+
+There is one block per line (`lines` is always 1): a two-line caption is two blocks, each with its own text, box and
+times, and a translation is drawn over each line without covering the next one. The stored box is the extent of the
+glyph pixels plus a few px, inside the detector's box.
+
 ## ocr/ocr.json
 
+`fps` is the rate the clip was looked at; `frames` lists a box where it changes and every 0.2 s.
+
 ```json
-{"video": "reframe/clip.mp4", "duration_sec": 17.5, "fps": 5.0,
+{"video": "reframe/clip.mp4", "duration_sec": 17.5, "fps": 30.0,
  "blocks": [{"id": 1, "start": 0.1, "end": 1.7, "text": "hey guys, do you have room for one more?",
              "script": "Latn", "lang": null, "confidence": 0.99, "kind": "subtitle", "lines": 1,
              "line_height": 0.044, "box": [0.26, 0.64, 0.74, 0.70],
              "frames": [{"t": 0.2, "box": [0.26, 0.64, 0.38, 0.70]}, "..."]}],
  "models": {"det": "PP-OCRv6_det_tiny.onnx", "rec": "PP-OCRv6_rec_small.onnx", "rec_ko": "korean_PP-OCRv5_rec_mobile.onnx"},
- "stats": {"frames": 88, "boxes": 159, "recognised": 55}, "timings": {"load_sec": 1.2, "total_sec": 9.0}}
+ "stats": {"frames": 524, "boxes": 272, "recognised": 103, "detections": 90}, "timings": {"load_sec": 1.2, "total_sec": 12.4}}
 ```
 
 Times are clip seconds, boxes fractions (0-1) of the frame: left, top, right, bottom. `lang` is a guess from the
@@ -70,12 +104,18 @@ Local use: `uv pip install -p .venv -e '.[ocr]'`, then `python services/orchestr
 
 ## Cost
 
-Detector input at most 480 px (640 found the same lines, slower), recognition only for new or moved lines.
-Measured in the orchestrator image limited to 2 CPUs: 64.5 s clip in 30-31 s (about 28-29 s per minute), 17.5 s reel in
-9-12 s. The budget is 30 s for a 60 s clip.
+Detector input at most 480 px (640 found the same subtitle lines, slower); a changed part is looked at at the decoded
+size. Median of three runs in the orchestrator image limited to 2 CPUs: 8-18 s clips in 5-12 s, a 56 s clip in 41 s
+(sampling at 5 fps, as before, took 25 s and missed short words). The budget of 30 s for a 60 s clip is **not met** for
+long clips with much changing text.
 
 ## Limits
 
-- Text that moves with the camera is taken for part of the scene and stays; so is a single letter.
+- Text that moves is not stored, so an animated caption (flying in, bouncing, scaling) is covered only while it holds
+  still, and one that never does is not translated.
+- A thing held within the limits above for 0.15 s with text on it (a label, a cover lying still) passes as still text.
+- A moving word crossing a caption can be read into it for the time they overlap.
+- Small single words are not seen by the detector on the whole frame; they are found only where the pixel tests notice
+  something new or changed.
 - Picture effects (punch-ins, shakes) move the burned-in text a little; the zones are those of the unmoved frame.
 - A title shown for the whole clip keeps its translation on it for the whole clip.
