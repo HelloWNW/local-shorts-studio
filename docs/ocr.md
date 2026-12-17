@@ -6,7 +6,7 @@ every frame of the clip and knows where every text is, and from which frame to w
 
 A translation of text that is not the speech is drawn over it, centred on the centre of the detected line, in white
 with a black stroke (see [Translation over burned-in text](#translation-over-burned-in-text)); the source text is left
-as it is (`plain`, the default) or softened under the translation (`blur`). Subtitles of the speech and text the
+as it is (`plain`) or softened under the translation (`blur`, the default). Subtitles of the speech and text the
 viewer reads stay as they are, and our other texts keep clear of them.
 
 ## Pipeline
@@ -41,13 +41,45 @@ time in which its box stays the same. The same draws are written to the ASS file
 
 | Part | Rule |
 |---|---|
-| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `plain`. Resolved once per render from the job folder. Captions off: no overlay and no blur. |
+| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `blur`. Resolved once per render from the job folder. Captions off: no overlay and no blur. |
 | Centre | The average of the projected left/right and top/bottom edges of the line's box (the clip is scaled to cover 1080x1920 and cropped to the video area): `y = 1920 f + 80` with the 250/90 bands, `1920 f` full screen. Rounded once. Padding, even rounding and clipping the blur never move it. |
 | Text | Bold, white fill, black 4-7 px stroke (8 % of the size), no shadow, no covering box and no clip. 76 px (ja) or 64 px (en) line height times the class's text size, within 52-90 / 44-76. One row, else two balanced rows, else smaller down to 44 / 38 px, else the translation is left out. At most 980 px wide and 12 px from the sides. |
 | Neighbours | Texts on screen together keep 4 px apart: between two translations the room is split at the middle of their centres, a line that stays (kept, speech, false read) is never covered. Diagonal neighbours shrink the later one. Where nothing fits the draw is skipped with the reason `no_fit`; the speaker subtitle at the bottom still appears. |
 | Time | Frames of the clip: a boundary within 0.5 ms of a frame is that frame, otherwise the first frame at or after it. `[first, stop)` everywhere. ASS times are the floor in centiseconds of the frame time (frame 524 at 30 fps is 17.467 s in the JSON and `17.46` in ASS). Nothing is drawn after the last frame of the clip. |
 | Blur | The box plus 4 px, cut back to the middle of the gap to any neighbour, inside the picture, even edges. `crop` -> `boxblur` (two passes, radius 16 % of the height, 4-16, chroma half) -> `overlay` at the same place, gated by `gte(n,first)*lt(n,stop)` on both. All crops come from the clean canvas. A hold is added first, so no blur outlives the picture; rounded corners and libass come after. |
 | Moving picture | A zoom or whip cut, punch-in, shake or freeze whose whole time meets a translation is left out (flash and everything else stay), in both modes: `render.json` `overlay.suppressed_effects`. |
+
+### One caption, one translation
+
+Rows of one caption (a title of two lines) are one text to translate (`lss.subs.place.group_captions`, before any
+translation). Two rows belong together when they have the same kind (`title` or `subtitle`, never `scene`), are on screen
+together (start and end within 0.12 s, 90 % common time), are about as tall (height ratio at most 1.8) and as wide
+(60 % shared width, centres within 8 % of the frame or left edges within 4 %), sit on top of each other (vertical gap
+from -0.45 x the shorter to +0.6 x the taller row) with no other text between them, and every row fits every other.
+The text is sent as one id with `kind: caption` and comes back as one caption. It is centred on the union of the rows'
+active boxes and drawn once; in `blur` each row is softened on its own rectangle (never the gap between them), all
+rectangles of a caption or none. A row that is there a moment longer stays untouched for that moment
+(`group_tail`). Texts that change over time are not joined.
+
+### Speech on its printed subtitle
+
+When a burned-in subtitle says what the speech says (`match_speech`), `lss.subs.place.attach_speech` completes it:
+
+- A is the speech of that moment (one voice, one stretch without a pause longer than 0.45 s), B the printed text. They
+  are aligned word by word (character by character for Japanese and the like). What B lacks and A has is added;
+  what A lacks stays; a hesitation (en: ah, oh, eh, uh, um, er, hmm; ja: んー, えー, あー, えっと...; other languages in
+  the table in the code) is never added; where they disagree about something (a name, a number, a negation) nothing
+  is guessed and the subtitle stays as it is, the speech at the bottom. A title or scene text needs a near word-for-word
+  match (0.9) and the same time.
+- The result is one *matched speech* message (`kind: matched_speech`, one id, the voice of its speaker). Speech the
+  printed text does not say stays for the bottom. Speech already in the output language needs no translation.
+- `subs/cues.json` `placements[]` holds each message (boxes over time, printed, heard, added, ignored, coverage); its
+  cues carry `placement`. The script keeps that link, and the render draws the cue on the printed subtitle: centred on
+  its box, in the colour of its person (stroke black or white, whichever reads better), with the original softened in
+  `blur` (the default) and left as it is in `plain`. It is not shown at the bottom as well.
+- A message that cannot be drawn there (box cut off by the picture, no room, no time to read it) goes back to the
+  bottom with the rest of the speech and the printed subtitle stays visible and untouched. `render.json` `placements[]`
+  says `in_place` or `bottom` with the reason.
 
 `render.json` `overlay`: `mode`, `mode_source` (`job`, `class`, `default`), `enabled`, `fps` as `[num, den]`, `canvas`,
 `picture`, `draws[]` (id, line, state, piece key, source interval, clip start/end, first/stop frame, ASS centiseconds,

@@ -57,8 +57,14 @@ class Draw:
     px: int
     stroke: int
     bounds: Rect  # outlined text, canvas px (estimated)
-    region: Region | None = None  # the source rectangle to soften
+    region: Region | None = None  # the source rectangle to soften (the first row's, see `regions`)
     blur: Mapping | None = None
+    placement: str | None = None  # a subtitle completed with the speech (lss.subs.place): the id of its placement
+    source_rows: tuple[Rect, ...] = ()  # normalized boxes of the printed rows (several: a caption of several rows)
+    regions: tuple[Region, ...] = ()  # one rectangle to soften per printed row
+    blurs: tuple[Mapping, ...] = ()
+    person: str | None = None  # whose speech it is (a placement); `fill` is that person's colour
+    fill: str | None = None
 
     def record(self) -> dict:
         return {
@@ -81,6 +87,17 @@ class Draw:
             "stroke_px": self.stroke,
             "text_bounds": [round(x, 1) for x in self.bounds],
             "blur": dict(self.blur) if self.blur else None,
+            **(
+                {
+                    "placement": self.placement,
+                    "person": self.person,
+                    "fill": self.fill,
+                    "source_rows": [[round(x, 4) for x in r] for r in self.source_rows],
+                    "blurs": [dict(b) for b in self.blurs],
+                }
+                if self.placement or len(self.source_rows) > 1
+                else {}
+            ),
         }
 
 
@@ -257,9 +274,19 @@ class _Cand:
     proj: Rect
     anchor: tuple[float, float]
 
+    rows: tuple = ()  # normalized boxes of the printed rows
+
     def skip(self, reason: str) -> dict:
-        return {"id": self.id, "line": self.line, "start": round(self.start, 3), "end": round(self.end, 3),
-                "reason": reason}  # fmt: skip
+        found = {"id": self.id, "line": self.line, "start": round(self.start, 3), "end": round(self.end, 3),
+                 "reason": reason}  # fmt: skip
+        if self.cue.get("placement"):
+            found["placement"] = self.cue["placement"]
+        return found
+
+
+def _person(cue: Mapping) -> str | None:
+    runs = cue.get("runs")
+    return (runs[0].get("person") if runs else None) or cue.get("person")
 
 
 def _together(x: _Cand, y: _Cand) -> bool:
@@ -291,7 +318,9 @@ def plan(
     end_frame = frame_at(clip_sec, fps) if fps is not None and clip_sec is not None else None
     for n, c in enumerate(cues):
         ident = f"ocr{c['id']}" if c.get("id") is not None else f"ocr-n{n}"
-        for a, b, box in c.get("boxes") or []:
+        for item in c.get("boxes") or []:
+            a, b, box = item[:3]
+            rows = tuple(tuple(r) for r in item[3]) if len(item) > 3 else (tuple(box),)
             s, e = max(float(a), float(c["start"])), min(float(b), float(c["end"]))
             if clip_sec is not None:
                 e = min(e, clip_sec)
@@ -303,7 +332,9 @@ def plan(
                 first, stop = time_cs(s), time_cs(e)
             proj = project(box, layout, src_size)
             cx, cy = (proj[0] + proj[2]) / 2, (proj[1] + proj[3]) / 2
-            cand = _Cand(c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy))
+            cand = _Cand(
+                c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy), rows
+            )
             if stop <= first:
                 result.skipped.append(cand.skip("no_time"))
             elif not (0 <= cx <= WIDTH and floor_y <= cy <= ceil_y):
@@ -371,27 +402,37 @@ def plan(
         else:
             sizes[j] = smaller
 
-    regions: set[Region] = set()
+    known: set[Region] = set()
     for i in sorted(sizes):
         x = cands[i]
         rows, px = sizes[i]
-        region, blur = None, None
+        regions: list[Region] = []
+        regions_ok = False
         if mode == "blur" and fps is not None:
             near = [y.proj for y in cands if y.id != x.id and _together(x, y)]
             near += [
                 project(nb, layout, src_size)
-                for bs, be, nb, _ in x.cue.get("beside") or []
+                for bs, be, nb, nb_id in x.cue.get("beside") or []
                 if bs < x.end and be > x.start
             ]
-            region = source_region(x.proj, layout, near)
-            if region is None:
-                result.skipped.append(x.skip("cropped"))
+            projected = [project(r, layout, src_size) for r in x.rows]
+            for k, row in enumerate(projected):  # each printed row apart, never the gap between rows
+                got = source_region(row, layout, [*near, *(r for n, r in enumerate(projected) if n != k)])
+                if got is None:
+                    result.skipped.append(x.skip("cropped"))
+                    break
+                if got not in regions:
+                    regions.append(got)
+            else:
+                if len(known | set(regions)) > MAX_REGIONS:  # a text takes all its rectangles or none
+                    result.skipped.append(x.skip("too_many_regions"))
+                    continue
+                known.update(regions)
+                regions_ok = True
+            if not regions_ok:
                 continue
-            if region not in regions and len(regions) >= MAX_REGIONS:
-                result.skipped.append(x.skip("too_many_regions"))
-                continue
-            regions.add(region)
-            blur = blur_record(region, x.first, x.stop)
+        blurs = tuple(blur_record(r, x.first, x.stop) for r in regions)
+        region, blur = (regions[0], blurs[0]) if regions else (None, None)
         cs = (frame_cs(x.first, fps), frame_cs(x.stop, fps)) if fps is not None else (x.first, x.stop)
         if cs[1] <= cs[0]:
             result.skipped.append(x.skip("no_time"))
@@ -418,6 +459,11 @@ def plan(
                 bounds=footprint(i),
                 region=region,
                 blur=blur,
+                placement=x.cue.get("placement"),
+                source_rows=x.rows,
+                regions=tuple(regions),
+                blurs=blurs,
+                person=_person(x.cue),
             )
         )
     result.draws.sort(key=lambda d: (d.first, d.anchor[1], d.id))
@@ -432,8 +478,8 @@ def regions_of(draws: Sequence[Draw]) -> list[tuple[Region, list[tuple[int, int]
     one range."""
     by_region: dict[Region, list[tuple[int, int]]] = {}
     for d in draws:
-        if d.region is not None:
-            by_region.setdefault(d.region, []).append((d.first, d.stop))
+        for region in d.regions or ((d.region,) if d.region is not None else ()):
+            by_region.setdefault(region, []).append((d.first, d.stop))
     out = []
     for region, spans in by_region.items():
         merged: list[tuple[int, int]] = []

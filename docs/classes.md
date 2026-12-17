@@ -145,7 +145,7 @@ narrative" are not monetised. So effects underline the commentary; they never st
   translation is centred on the centre of the line's box. Speech the burned-in text already says is not subtitled again.
 - **Plain or blur** (`edit.subtitles.burned_in_mode`, request `captions.burned_in_mode`): `plain` leaves the picture
   alone, `blur` softens the source text under each translation, in exactly the frames the translation is shown. The
-  job's own request wins, then the class as it was when the job chose it, then `plain`. A child class inherits the
+  job's own request wins, then the class as it was when the job chose it, then `blur`. A child class inherits the
   value of `cats`; `null` in a PATCH restores the inheritance. The text, its place and its colours are the same in both.
 - **Three colour families, never mixed:** translations of burned-in text are white with a black stroke (a class cannot
   recolour them); speaker subtitles use one colour per detected voice (a detected voice never starts with white, grey
@@ -201,8 +201,9 @@ Proposed classes get such a premise from the model. Don't put a premise into the
 
 - **Our commentary** (narration captions, headline) is in the top zone; **what speakers say** is in the bottom zone. A job's `captions.position` does not swap them.
 - **Burned-in text that is not speech** (signs, labels, on-screen jokes) is translated on top of the original: one text per line of source text, centred on the centre of that line's box (the size is for reading, not the size of the box), white with a black stroke, no covering box. `blur` softens the source text underneath; `plain` does not. Texts that are on screen together never touch: where there is no room, the translation is left out and `render.json` says why.
-- **Burned-in subtitles of the speech** (same words at the same time in the source language, small OCR errors allowed) get no overlay and no second translation: only the speaker subtitle. `render.json` `matched_blocks` lists them.
-- A speaker subtitle stands on its bottom line at about 77 % of the frame height, above the Shorts title and buttons, in every layout, and always leaves at least one subtitle line (at its real font size) clear down to the bottom of the video area; more lines grow upwards, and a block too tall for the space under the centre zone gets a smaller font. A burned-in translation stays on its own box.
+- **Burned-in subtitles of the speech** (same words at the same time in the source language, small OCR errors allowed) get no second translation: the speech, completed with the words the printed subtitle left out (hesitations ignored), is translated once and drawn on the printed subtitle in its speaker's colour, with the original softened in `blur` (the default). If it cannot be drawn there it goes to the bottom and the original stays untouched. See [ocr.md](ocr.md#speech-on-its-printed-subtitle). `render.json` `matched_blocks` and `placements` list them.
+- **Rows of one caption** (a title of two lines) are translated as one text and drawn once, centred on both rows; `blur` softens each row apart.
+- A speaker subtitle stands on its bottom line at about 77 % of the frame height, above the Shorts title and buttons, in every layout, and always leaves at least one subtitle line (at its real font size) clear down to the bottom of the video area; more lines grow upwards, and a block too tall for the space under the centre zone gets a smaller font. A burned-in translation, and speech drawn on its printed subtitle, stays on its own box.
 - A speaker subtitle whose place is full of source text moves further down (still leaving that line clear) rather than to the top. Only when it would sit on that text even there does it use the margin below.
 
 ## Who is talking

@@ -442,13 +442,24 @@ def _replacements(draws: Iterable) -> list[tuple]:
     Nothing is clipped or covered: the original is only softened by the video filter, and only in `blur` mode."""
     events = []
     for d in draws:
-        tags = (
-            rf"\an5\pos({d.anchor[0]},{d.anchor[1]})\fs{d.px}\bord{d.stroke}\shad0\1c&HFFFFFF&\3c&H000000&\alpha&H00&"
-        )
+        fill = getattr(d, "fill", None)  # speech on its printed subtitle: the colour of the person who says it
+        ink, edge = ("FFFFFF", "000000") if not fill else (_bgr_of(fill), _edge_for(fill))
+        tags = rf"\an5\pos({d.anchor[0]},{d.anchor[1]})\fs{d.px}\bord{d.stroke}\shad0\1c&H{ink}&\3c&H{edge}&\alpha&H00&"
         events.append(
             (d.cs[0] / 100, d.cs[1] / 100, "Replacement", f"{{{tags}}}" + ass_escape("\n".join(d.rows)), 1, d.id)
         )
     return events
+
+
+def _bgr_of(colour: str) -> str:
+    return _bgr(colour)
+
+
+def _edge_for(fill: str) -> str:
+    """Black or white stroke, whichever reads better on the fill (BGR hex)."""
+    lum = _luminance(_rgb(fill))
+    on_black, on_white = _contrast(lum, 0.0), _contrast(lum, 1.0)
+    return "000000" if on_black >= on_white else "FFFFFF"
 
 
 def build_ass(

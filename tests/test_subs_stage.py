@@ -311,7 +311,18 @@ def test_burned_in_text_is_translated_and_said_once(tmp_path):
     assert sorted(fake.seen) == sorted([b["text"] for b in on_screen] + [x["text"] for x in speech["cues"]])
     assert fake.seen.index("Something only said") == 1 + sum(b["start"] < 7.0 for b in on_screen)
     burned = res["burned_in"]
-    assert burned[1]["action"] == "keep" and burned[1]["reason"] == "speech" and burned[1]["text"] is None
+    # It says what the speech says: one speech message, translated once, drawn on the printed subtitle later.
+    assert (
+        burned[1]["action"] == "translate" and burned[1]["reason"] == "speech" and burned[1]["text"] == "やあ、猫さん"
+    )
+    assert burned[1]["speech"]["text"].lower() == REEL["blocks"][1]["text"].lower()
+    assert [c.get("placement") for c in res["cues"]] == [res["placements"][0]["id"], None]
+    assert res["placements"][0]["text"] == "やあ、猫さん" and res["placements"][0]["boxes"][0][2] == [
+        0.2,
+        0.64,
+        0.8,
+        0.7,
+    ]
     assert burned[1]["source_lang"] == "en" and burned[1]["frames"][0] == {"t": 0.2, "box": [0.2, 0.64, 0.8, 0.7]}
     ass = (d / "subs/subs.ass").read_text(encoding="utf-8")
     # The fake returns the same target every time. That is never evidence of duplicate speech.

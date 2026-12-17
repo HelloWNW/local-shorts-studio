@@ -34,7 +34,7 @@ class Captions(_Strict):
     style: Literal["standard", "emphasis"] = "standard"
     position: Literal["auto", "top", "bottom"] = "auto"
     burned_in_mode: BurnedInMode | None = Field(
-        default=None, description="translation over burned-in text: plain or blur; null: the class decides"
+        default=None, description="translation over burned-in text: plain or blur; null: the class decides, else blur"
     )
 
 

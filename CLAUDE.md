@@ -126,6 +126,7 @@ third_party/openshorts/    vendored OpenShorts TRACK modules (MIT, pinned commit
                            per-language line rules, ASS layout and styles/ (root `styles` links here),
                            burned.py (burned-in text zones, subject zones, repeated subtitles), animate.py (text effects)
                            schedule.py (all text placed together after TTS, readability limits; docs/classes.md)
+  subs/place.py            rows of one caption -> one text; printed subtitle completed with the speech -> one matched message drawn on it (docs/ocr.md)
   render/                  final mix and encode: audio.py (plan), ffmpeg.py (graphs), effects.py (cuts, punch-ins, shakes,
                            freezes: times + filters), stage.py, service.py (POST /render)
 services/render/           render image (ffmpeg, libass, Noto fonts); sounds/ = CC0 effects + music loops + LICENSES.csv

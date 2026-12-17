@@ -388,3 +388,19 @@ def test_overlay_records_are_checked_when_present():
     assert [f["check"] for f in check_overlay({"overlay": outside})] == ["overlay_geometry"]
     moved = {**ok, "draws": [_draw(0, [100, 100, 500, 180], blur={"frames": [0, 29]})]}
     assert [f["check"] for f in check_overlay({"overlay": moved})] == ["overlay_blur"]
+
+
+def test_speech_on_its_subtitle_must_be_drawn_once_and_each_row_softened():
+    draw = {"id": "ocr4", "start": 0.2, "end": 1.8, "first_frame": 6, "stop_frame": 54,
+            "projected": [0, 500, 1000, 600], "text_bounds": [10, 510, 900, 590], "placement": "p4@200",
+            "blur": {"frames": [6, 54]},
+            "source_rows": [[0, 0, 1, 1], [0, 0, 1, 1]], "blurs": [{"frames": [6, 54]}]}  # fmt: skip
+    base = {"mode": "blur", "picture": [0, 0, 1080, 1920], "draws": [draw], "skipped": []}
+    got = check_overlay({"overlay": base, "placements": [{"id": "p4@200", "status": "in_place"}]})
+    assert [f["check"] for f in got] == ["overlay_blur"]  # two printed rows, one rectangle
+    ok = {**base, "draws": [{**draw, "blurs": [{"frames": [6, 54]}] * 2}]}
+    assert check_overlay({"overlay": ok, "placements": [{"id": "p4@200", "status": "in_place"}]}) == []
+    gone = check_overlay({"overlay": ok, "placements": [{"id": "p9@0", "status": "in_place"}]})
+    assert [f["check"] for f in gone] == ["overlay_placement"]
+    twice = check_overlay({"overlay": ok, "placements": [{"id": "p4@200", "status": "bottom"}]})
+    assert [f["check"] for f in twice] == ["overlay_placement"]

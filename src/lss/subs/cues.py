@@ -22,6 +22,7 @@ class Unit:
     lang: str | None = None
     words: list[dict] = field(default_factory=list)
     voice: str | None = None  # which voice says it (lss.asr.voices)
+    kind: str = "speech"  # speech | matched_speech (speech completed with a printed subtitle) | caption
 
     def time_at(self, fraction: float) -> float:
         """Time when `fraction` of the source text has been spoken. Follows word times, so pauses are kept."""
