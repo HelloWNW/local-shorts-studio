@@ -441,8 +441,9 @@ def test_localized_cues_are_the_dialogue(tmp_path):
     with fake_slots([PLAN, DIALOGUE, _written(FULL_JA), JOKE, NOFACT]) as (slots, fake):
         r = write_script(job, slots, "ja")
     assert r["dialogue"] == [
-        {"start": 1, "end": 2, "text": "どうも", "speaker": None, "key": True, "source_text": "hey"}
-    ]
+        {"start": 1, "end": 2, "text": "どうも", "speaker": None, "key": True, "source_text": "hey",
+         "dialogue_id": 1, "person": "P1"}
+    ]  # fmt: skip
     assert "1. [1.0-2.0 s] hey  (subtitle: どうも)" in fake.prompts()[1] and r["characters"] == ["猫"]
     assert "[1.0-2.0] どうも (original: hey)" in fake.prompts()[0]
 

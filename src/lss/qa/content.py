@@ -46,7 +46,15 @@ def check_story(script: dict) -> list[dict]:
 
 
 def check_voices(script: dict) -> list[dict]:
-    """Two voices under one speaker label: the viewer cannot tell who says what. A warning only."""
+    """Doubt about who speaks (lss.brain.speakers): voices kept apart, or none detected. In older scripts, two
+    voices under one speaker label. A warning only."""
+    if "people" in script:
+        status = script.get("speaker_check")
+        if status not in ("uncertain", "fallback", "undetected") or not script["people"]:
+            return []
+        detail = f"speakers: {script['people'][0].get('reason') or status}"
+        cause = CODE if status == "undetected" else LLM
+        return [finding("speakers", detail, severity=WARN, cause=cause, stage="script")]
     names = [v.get("label") for v in script.get("voices") or [] if v.get("label")]
     twice = sorted({x for x in names if names.count(x) > 1})
     if not twice:

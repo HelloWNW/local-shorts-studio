@@ -21,7 +21,6 @@ UI_BOTTOM = 1540  # the Shorts title and buttons cover the picture below this
 UI_TOP = 130
 # Speaker subtitles end here (owner 2026-12-16: they sat too low): the text's bottom is at about 77 % of the frame.
 SPEECH_BOTTOM = 1488
-LABEL_SCALE = 0.6  # the speaker label over a subtitle, of the subtitle's size: two lines and a label have to fit
 # Our text stays out of the middle of the picture, where the subject is (owner 2026-12-16). As fractions of the video
 # area: a little under half of it, placed so that two lines fit above the Shorts buttons as well as at the top.
 CENTRE = (0.22, 0.68)
@@ -77,6 +76,11 @@ EMPHASIS_TILT = 0.105  # sin 6 degrees: how much a tilted line of the Emphasis s
 POP = r"\fscx40\fscy40\t(0,120,\fscx112\fscy112)\t(120,200,\fscx100\fscy100)"
 SPEAKER_COLOURS = ("&HB478FF&", "&HFFC850&", "&H78E678&", "&H50B4FF&")  # BGR: pink, blue, green, orange
 KEYWORD_COLOURS = ("&H4040FF&", "&H00F0FF&", "&HFFFF00&")  # red, yellow, cyan
+# Fills of the second and later speakers (the first keeps the subtitle's own colour): sky, peach, mint, lavender,
+# rose, and two reserves for class colours. All read on black; none is the red, yellow or cyan of key words.
+SPEAKER_FILLS = ("#69CEFF", "#FFAF86", "#70E4A0", "#C6A0FF", "#FF86BC", "#A7DB56", "#57E0D3")
+NEAR_COLOUR = 25  # RGB distance: closer than this looks the same
+MIN_CONTRAST = 4.5
 
 
 @dataclass(frozen=True)
@@ -256,6 +260,122 @@ def _load_styles(style: str, font: Font, look: SubtitleLook) -> tuple[str, dict[
     return "\n".join(out).rstrip(), sizes, colours
 
 
+def _rgb(colour: str) -> tuple[int, int, int]:
+    """#RRGGBB -> (r, g, b)."""
+    return int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16)
+
+
+def _luminance(rgb: Sequence[float]) -> float:
+    linear = [c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(a: float, b: float) -> float:
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def _more_fills() -> list[str]:
+    """A fixed grid of further fills: light enough to read on black, and none near a key word colour."""
+    keywords = [_rgb(f"#{k[6:8]}{k[4:6]}{k[2:4]}") for k in KEYWORD_COLOURS]
+    levels = range(96, 225, 32)
+    return [
+        f"#{r:02X}{g:02X}{b:02X}"
+        for r in levels
+        for g in levels
+        for b in levels
+        if _contrast(_luminance((r, g, b)), 0.0) >= MIN_CONTRAST
+        and all(math.dist((r, g, b), k) > NEAR_COLOUR for k in keywords)
+    ]
+
+
+def dialogue_colours(n: int, style: str = "standard", lang: str = "ja", look: SubtitleLook | None = None) -> list[str]:
+    """The fills (#RRGGBB) of `n` speakers: the first keeps the Dialogue colour of the style and class, the others
+    take the next swatch that is not near one already taken or the class accent."""
+    look = look or SubtitleLook()
+    _, _, plain = _load_styles(style, FAMILIES[look.font or "Noto Sans CJK JP"][lang], look)
+    bgr = plain["Dialogue"][2:-1]
+    chosen = [f"#{bgr[4:6]}{bgr[2:4]}{bgr[0:2]}".upper()]
+    accent = [look.accent] if look.accent else []
+    for colour in SPEAKER_FILLS:
+        if len(chosen) >= n:
+            break
+        if all(math.dist(_rgb(colour), _rgb(x)) > NEAR_COLOUR for x in [*chosen, *accent]):
+            chosen.append(colour)
+    for colour in _more_fills():  # more voices than swatches
+        if len(chosen) >= n:
+            break
+        if all(math.dist(_rgb(colour), _rgb(x)) > NEAR_COLOUR for x in [*chosen, *accent]):
+            chosen.append(colour)
+    while len(chosen) < n:  # even those ran out: colours come round again
+        chosen.append(chosen[len(chosen) % len(set(chosen))])
+    return chosen[:n]
+
+
+class _Speech:
+    """Override tags that draw speech in a speaker's fill, keeping it readable on the box or outline of the style."""
+
+    def __init__(self, header: str, default: str):
+        names = [f.strip() for f in re.search(r"^Format: (Name,.*)$", header, re.M)[1].split(",")]
+        row = re.search(r"^Style: (Dialogue,.*)$", header, re.M)[1].split(",")
+        self.row, self.default = dict(zip(names, row, strict=True)), default
+        self.boxed = self.row["BorderStyle"] == "3"
+
+    def _backing_luminance(self) -> list[float]:
+        value = self.row["OutlineColour"][2:].rjust(8, "0")
+        alpha, colour = int(value[:2], 16) / 255, _rgb(f"#{value[6:8]}{value[4:6]}{value[2:4]}")
+        under = (0, 255) if self.boxed else (None,)  # a box lets the picture through: over black and over white
+        return [_luminance([c if u is None else (1 - alpha) * c + alpha * u for c in colour]) for u in under]
+
+    def contrast(self, fill: str) -> float:
+        own, back = _luminance(_rgb(fill)), self._backing_luminance()
+        if min(back) < own < max(back):
+            return 1.0
+        return min(_contrast(own, x) for x in back)
+
+    def backing(self, fill: str) -> str | None:
+        """The black or white to back `fill` with when the style's own backing makes it unreadable, else None."""
+        if self.contrast(fill) >= MIN_CONTRAST:
+            return None
+        own = _luminance(_rgb(fill))
+        return "#000000" if _contrast(own, 0.0) >= _contrast(own, 1.0) else "#FFFFFF"
+
+    def _edge(self, colour: str, alpha: str, back: tuple[str, str]) -> str:
+        tags = f"\\3c&H{colour}&\\3a&H{alpha}&"
+        return tags + (f"\\4c&H{back[0]}&\\4a&H{back[1]}&" if self.boxed else "")
+
+    def tags(self, fill: str) -> str:
+        """For a whole event. The style's own colour keeps its look, but it too needs a backing it can be read on."""
+        out = "" if fill.upper() == self.default else f"\\1c&H{_bgr(fill)}&"
+        if backing := self.backing(fill):
+            out += self._edge(_bgr(backing), "00", (_bgr(backing), "00"))
+        return out
+
+    def run_tags(self, fills: Sequence[str]) -> list[str]:
+        """For the parts of one event said by different people: every part names all its colours."""
+        fixed = any(self.backing(f) for f in fills)
+        out = []
+        for fill in fills:
+            tags = f"\\1c&H{_bgr(fill)}&\\2c&H{_bgr(fill)}&"
+            if fixed:
+                if backing := self.backing(fill):
+                    tags += self._edge(_bgr(backing), "00", (_bgr(backing), "00"))
+                else:
+                    edge, shade = self.row["OutlineColour"], self.row["BackColour"]
+                    tags += self._edge(edge[-6:], edge[2:4], (shade[-6:], shade[2:4]))
+            out.append(tags)
+        return out
+
+
+def _run_starts(text: str, runs: Sequence[Mapping]) -> list[int]:
+    """Where each run begins in the wrapped `text` (runs are counted in characters that are not spaces)."""
+    at = [i for i, c in enumerate(text) if not c.isspace()]
+    out, done = [], 0
+    for r in runs:
+        out.append(0 if not done else at[done] if done < len(at) else len(text))
+        done += sum(not c.isspace() for c in r["text"])
+    return out
+
+
 def _replacement(c: Mapping, lang: str, layout: Layout, font: Font, size: float) -> list[tuple[float, float, str, str]]:
     """An opaque rectangle and fitted text, clipped to each tracked box after the frame crop."""
     events = []
@@ -321,10 +441,13 @@ def build_ass(
     keyword_fx: str = "colour",
     title_fx: str = "static",
     subjects: Sequence[TimedZone] = (),
+    people: Mapping[str, str] | None = None,
 ) -> str:
     """`cues` = translated speech, `captions` = commentary ({start, end, text, kind, speaker}), both already split into
     lines. `title` = up to two lines for the top band, `credit` = uploader name; both stay for the whole `duration`.
-    A `speaker` on a cue or caption becomes a coloured label above it; `characters` fixes the colour of each speaker.
+    Speech has no speaker label: its `person` (or `runs` [{person, text}] of a cue two people share) picks its fill
+    from `people` {id: #RRGGBB}. A `speaker` on a caption becomes a coloured label above it; `characters` fixes the
+    colour of each.
     `keywords` are coloured in the title and in the narration captions. `zones` = burned-in text to keep clear of.
     Each kind of text gets one place for the whole clip; only a text that would cover something there moves.
     `look` = fonts, colours and size of the job's class; without it, everything is as in the style file.
@@ -341,6 +464,7 @@ def build_ass(
     look = look or SubtitleLook()
     font, layout = FAMILIES[look.font or "Noto Sans CJK JP"][lang], layout or Layout()
     header, sizes, plain_colours = _load_styles(style, font, look)
+    speakers = _Speech(header, dialogue_colours(1, style, lang, look)[0]) if people else None
     animated = (text_fx, keyword_fx) != ("none", "colour")
     scale_kw = keyword_fx == "colour_scale"
     accents = (f"&H{_bgr(look.accent)}&",) if look.accent else KEYWORD_COLOURS
@@ -381,11 +505,11 @@ def build_ass(
     # At least one subtitle line stays clear below a speaker subtitle, down to the bottom of the video area.
     speech_floor = HEIGHT - layout.bottom - sizes["Dialogue"]
     for c in texts:
-        c["label"] = "" if c.get("continued") else clean_text(str(c.get("speaker") or ""))[:20]
+        unlabelled = c["kind"] == "dialogue" or c.get("continued")
+        c["label"] = "" if unlabelled else clean_text(str(c.get("speaker") or ""))[:20]
         style_name = KINDS[c["kind"]].style
         rows = c["text"].split("\n")
-        label_rows = (LABEL_SCALE if c["kind"] == "dialogue" else 1.0) * bool(c["label"])
-        height = (len(rows) + label_rows) * sizes[style_name] + 24
+        height = (len(rows) + bool(c["label"])) * sizes[style_name] + 24
         if style_name == "Emphasis":
             height += EMPHASIS_TILT * min(TEXT_WIDTH, max(text_width(x, sizes[style_name], font) for x in rows))
         # The old position hint must never swap speakers and commentary. If the preferred area is
@@ -449,6 +573,14 @@ def build_ass(
             effect = "pop" if text_fx == "karaoke" and c["kind"] not in ("narration", "dialogue") else text_fx
             karaoke = text_fx == "karaoke" and c["kind"] in ("narration", "dialogue")
             tags = f"\\an5{animate.entry('none' if karaoke else effect, WIDTH // 2, y)}{size_tag}"
+        fill, tints = None, None
+        if speakers and c["kind"] == "dialogue" and c.get("source") != "overlay" and c.get("source_y") is None:
+            if runs := c.get("runs"):
+                fills = [people.get(r.get("person"), speakers.default) for r in runs]
+                tints = dict(zip(_run_starts(c["text"], runs), speakers.run_tags(fills), strict=True))
+                fill = fills[0]
+            elif fill := people.get(c.get("person")):
+                tags += speakers.tags(fill)
         if animated and c["kind"] in ("narration", "dialogue", "reaction", "inner_voice"):
             plain = plain_colours.get(kind.style, "&HFFFFFF&")
             words: Sequence[str] = []
@@ -459,8 +591,13 @@ def build_ass(
                 narrated += 1
             karaoke = text_fx == "karaoke" and c["kind"] in ("narration", "dialogue")
             highlight_colour = accents[0]
+            if fill:  # speech keeps its speaker's colour: the words to come are only a little fainter
+                highlight_colour = plain = f"&H{_bgr(fill)}&"
             if karaoke:
                 tags += animate.karaoke_head(highlight_colour, plain)
+                # Not where two people share the line: the fainter words to come could be unreadable for one of them.
+                if fill and not tints and speakers.contrast(fill) >= 7:
+                    tags += r"\2a&H50&"
             body = animate.styled(
                 c["text"],
                 words,
@@ -469,19 +606,19 @@ def build_ass(
                 effect="none" if karaoke else ("pop" if text_fx == "karaoke" else text_fx),
                 scale_keywords=scale_kw and c["kind"] == "narration",
                 karaoke=(c["end"] - c["start"], highlight_colour, plain) if karaoke else None,
+                tints=tints,
             )
         elif c["kind"] == "narration":
             colour = accents[narrated % len(accents)]
             body = color_words(c["text"], keywords, colour) if keywords else highlight(c["text"], narrated, accents)
             narrated += 1
+        elif tints:
+            body = animate.styled(c["text"], [], "", escape=ass_escape, tints=tints)
         else:
             body = ass_escape(c["text"])
         if label:
             colour = colours.setdefault(label, SPEAKER_COLOURS[len(colours) % len(SPEAKER_COLOURS)])
-            small = back = ""
-            if c["kind"] == "dialogue":
-                small, back = f"\\fs{size * LABEL_SCALE:.0f}", f"\\fs{size:.0f}"
-            body = f"{{\\c{colour}{small}}}{ass_escape(label)}:{{\\c{back}}}\\N{body}"
+            body = f"{{\\c{colour}}}{ass_escape(label)}:{{\\c}}\\N{body}"
         events.append((c["start"], c["end"], kind.style, f"{{{tags}}}{body}"))
 
     rows = []
@@ -508,10 +645,8 @@ def centred_texts(ass: str, layout: Layout) -> list[str]:
         if style not in OUR_STYLES or not place:
             continue
         y = float(place[1] or place[2])
-        size = re.search(r"\\fs(\d+)", text.split("}", 1)[0])  # the event's own size, not the label's
+        size = re.search(r"\\fs(\d+)", text.split("}", 1)[0])  # the event's own size
         rows = text.count("\\N") + 1
-        if style == "Dialogue" and ":{\\c\\fs" in text:  # the speaker label is smaller than its line
-            rows -= 1 - LABEL_SCALE
         half = rows * float(size[1] if size else sizes[style]) / 2
         if y + half > top + 1 and y - half < bottom - 1:
             out.append(f"{style} at {start}")

@@ -462,6 +462,30 @@ def test_render_keeps_speech_and_hides_wordless_subtitles(tmp_path, monkeypatch)
     assert seen["cues"] == ["Look at that cat", "It sleeps all day"]
 
 
+@needs_ffmpeg
+def test_render_draws_each_persons_colour(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    seen = []
+
+    def spy(cues, *args, **kw):
+        seen.append(build_ass(cues, *args, **kw))
+        return seen[-1]
+
+    monkeypatch.setattr("lss.render.stage.build_ass", spy)
+    d = make_job(tmp_path)
+    dialogue = [
+        {"start": 0.2, "end": 1.2, "text": "Look at that", "speaker": None, "person": "P1"},
+        {"start": 1.4, "end": 2.8, "text": "I am looking", "speaker": None, "person": "P2"},
+    ]
+    people = [{"id": "P1", "colour": "#FFFFFF"}, {"id": "P2", "colour": "#69CEFF"}]
+    (d / "narration/script.json").write_text(json.dumps({"lang": "en", "dialogue": dialogue, "people": people}))
+    shown = run_render(d)["shown"]
+    assert [(c["person"], c["colour"]) for c in shown] == [("P1", "#FFFFFF"), ("P2", "#69CEFF")]
+    rows = [r for r in seen[0].splitlines() if ",Dialogue,," in r]
+    assert "\\1c" not in rows[0] and "\\1c&HFFCE69&" in rows[1]
+
+
 def test_render_without_a_gpu_is_retryable(tmp_path, monkeypatch):
     def no_gpu(*a, **k):
         raise encoder.GpuUnavailable("no GPU for NVENC")
