@@ -255,22 +255,24 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     scene = read_json(job_dir / "scene" / "scene.json")
     request = (read_json(job_dir / "job.json") or {}).get("request") or {}
     off = commentary_off(request, script)
+    subtitles_only = bool(request.get("subtitles_only", False))
+    narration_off = off or subtitles_only
     edit = job_edit(job_dir)
     options, sfx_options = request.get("captions") or {}, request.get("sfx") or {}
     full_bleed = edit.frame.layout == "full_bleed"  # the video over the whole canvas: no headline band
-    title = [] if full_bleed or off else [t for t in map(clean_text, script.get("hook_title") or []) if t][:2]
+    title = [] if full_bleed or narration_off else [t for t in map(clean_text, script.get("hook_title") or []) if t][:2]
     layout = Layout(top=TITLE_BAND, bottom=BOTTOM_BAND) if title else Layout()
     uploader = clean_text(str((read_json(job_dir / "src" / "meta.json") or {}).get("uploader") or ""))
     lang = subs["lang"]
 
     media = ff.probe(clip)
-    lines = [] if off else narration.get("lines") or []
+    lines = [] if narration_off else narration.get("lines") or []
     wavs = {str(x["wav"]): _narration_wav(job_dir, str(x["wav"])) for x in lines}
-    hold_requested = 0.0 if off else float(script.get("end_hold_sec") or 0.0)
+    hold_requested = 0.0 if narration_off else float(script.get("end_hold_sec") or 0.0)
     voices, hold, warnings = schedule_voice(lines, media.duration, hold_requested)
     # The script's own checks (joke, fact): a check that did not run or did not pass is never silent.
     checks = script.get("checks") or {}
-    if off:
+    if narration_off:
         checks = {**checks, "joke": "not_needed"}
     warnings += [
         f"{name} check {status}: {'it could not run' if status == 'unverified' else 'problems left'}"
@@ -279,9 +281,13 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     ]
     total = media.duration + hold
     clips = job_clips(job_dir, edit)
-    look = fx.Settings.of(edit.effects)
-    effect_script = {**script, "captions": [], "keywords": [], "hook_title": []} if off else script
-    plan = plan_effects(job_dir, clip, look, effect_script, voices, media.duration, timings)
+    look = fx.Settings() if subtitles_only else fx.Settings.of(edit.effects)
+    effect_script = {**script, "captions": [], "keywords": [], "hook_title": []} if off or subtitles_only else script
+    plan = (
+        fx.Plan()
+        if subtitles_only
+        else plan_effects(job_dir, clip, look, effect_script, voices, media.duration, timings)
+    )
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one; all of it,
     # as it was before the script's draft layering (the schedule below places it with the recorded voice).
@@ -298,7 +304,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             Unit(c["start"], c["end"], c.get("source_text") or (c["text"] if same_language else "")) for c in shown
         ]
         burned = match_speech(burned, sources)
-    if off:
+    if narration_off:
         narration_text, others = [], []
     else:
         narration_text, others = in_step({**script, "captions": script.get("captions") or []}, voices)
@@ -328,7 +334,12 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             else []
         )
         speech, captions, timetable = schedule(
-            narration_text, heard, others, caption_lang, total, once=not off and bool(script.get("voiceover_at"))
+            narration_text,
+            heard,
+            others,
+            caption_lang,
+            total,
+            once=not narration_off and bool(script.get("voiceover_at")),
         )
         drawn = ov.plan(
             [c for c in speech if c.get("boxes")],
@@ -359,18 +370,24 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             warnings.append("no ocr.json: the original text is not softened (coverage unverified)")
     drawn.draws = [replace(d, fill=(fills or {}).get(d.person) if d.placement else None) for d in drawn.draws]
     plan, suppressed = fx.suppress(plan, look, _busy(drawn.draws, blur_plan, media.fps))
-    effects, sfx_warnings = pick_sfx(
-        fx.align_sfx((script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches),
-        chooser(clips, "sfx", job_dir.name),
-        total,
-        max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
+    effects, sfx_warnings = (
+        ([], [])
+        if subtitles_only
+        else pick_sfx(
+            fx.align_sfx(
+                (script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches
+            ),
+            chooser(clips, "sfx", job_dir.name),
+            total,
+            max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
+        )
     )
     warnings += sfx_warnings
     plan = with_sound(plan, look, effect_script, effects, media.duration)
     plan, more = fx.suppress(plan, look, _busy(drawn.draws, blur_plan, media.fps))
     suppressed += [x for x in more if x not in suppressed]
-    music = choose_music(script, clips, edit, job_dir.name, warnings)
-    if voices and voices[0].start > 0.3 and script.get("voiceover_at") != "end":
+    music = None if subtitles_only else choose_music(script, clips, edit, job_dir.name, warnings)
+    if voices and voices[0].start > 0.3 and not narration_off and script.get("voiceover_at") != "end":
         warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     warnings += [f"readability: {x}" for x in problems([*speech, *captions], caption_lang, total)]
     palette = commentary_colours([*(fills or {}).values(), edit.subtitles.primary or "", edit.subtitles.accent or ""])
@@ -386,7 +403,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         title=title,
         credit=uploader,
         characters=script.get("characters") or [],
-        keywords=[] if off else [w for w in map(clean_text, script.get("keywords") or []) if w],
+        keywords=[] if narration_off else [w for w in map(clean_text, script.get("keywords") or []) if w],
         people=fills,
         look=edit.subtitles,
         text_fx=look.text,
@@ -527,8 +544,8 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "placements": placement_record(
             subs.get("placements") or [], placements, demoted, drawn, fills, restored=restored_job, enabled=enabled
         ),
-        "voiceover": "none" if off else script.get("voiceover"),
-        "voiceover_at": None if off else script.get("voiceover_at"),
+        "voiceover": "none" if narration_off else script.get("voiceover"),
+        "voiceover_at": None if narration_off else script.get("voiceover_at"),
         "hook_title": title,
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "schedule": {k: timetable[k] for k in ("left_out", "merged", "shortened", "fast", "narration_hidden")},

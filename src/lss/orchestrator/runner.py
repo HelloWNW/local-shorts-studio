@@ -71,6 +71,8 @@ def plan_for(req: JobRequest) -> list[tuple[str, ...]]:
     skip = set() if req.narration.scene_description else {"scene", "locate"}
     if not req.captions.enabled:
         skip.add("ocr")  # without captions there is no text to translate or to keep clear of
+    if not req.qa_enabled:
+        skip.add("qa")
     groups = (tuple(s for s in g if s not in skip) for g in PLAN)
     return [g for g in groups if g]
 

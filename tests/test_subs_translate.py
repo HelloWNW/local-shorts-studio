@@ -64,6 +64,8 @@ def test_llm_one_call_for_a_short_video_then_batches_with_neighbour_context():
     assert schema["minItems"] == schema["maxItems"] == 5
     assert chat.calls[0][2]["chat_template_kwargs"] == {"enable_thinking": False}
     assert "Japanese" in chat.calls[0][3]
+    assert all("max_chars" not in line for line in chat.calls[0][0]["lines"])
+    assert "max_chars" not in chat.calls[0][3]
     assert len(chat.checks) == 2  # one check pass per batch
 
 
@@ -71,8 +73,36 @@ def test_llm_prompt_asks_for_complete_natural_lines():
     chat = FakeChat()
     LocalLlmTranslator(chat).translate(units(1), "ja", JA)
     system = chat.calls[0][3]
-    assert "no word left in the source language" in system and "fillers" in system
-    assert "no spaces between phrases" in system
+    assert "Translate short-video subtitles into natural Japanese" in system
+    assert "Do not end lines with 。" in system and "max_chars" not in system
+
+
+def test_translation_thinking_is_per_job_and_records_the_reply(tmp_path):
+    requests = []
+    traced = []
+
+    def chat(messages, *, json_schema, **kwargs):
+        requests.append(kwargs)
+        result = SimpleNamespace(
+            content='{"lines":[{"id":0,"text":"T0"}]}',
+            model="gemma-translation",
+            usage={"completion_tokens": 3},
+            finish_reason="stop",
+            reasoning="short internal note" if kwargs["chat_template_kwargs"]["enable_thinking"] else None,
+            json=lambda: {"lines": [{"id": 0, "text": "T0"}]},
+        )
+        callback = kwargs.get("trace_callback")
+        if callback:
+            callback(result)
+        return result
+
+    for enabled in (False, True):
+        LocalLlmTranslator(chat, review=False, translation_thinking=enabled, trace_callback=traced.append).translate(
+            units(1), "ja", JA
+        )
+
+    assert [x["chat_template_kwargs"] for x in requests] == [{"enable_thinking": False}, {"enable_thinking": True}]
+    assert [x.reasoning for x in traced] == [None, "short internal note"]
 
 
 def test_llm_retries_once_for_untranslated_words():
@@ -189,7 +219,7 @@ def test_request_carries_situation_and_frame_notes():
     assert body["situation"].startswith("A woman strokes") and body["video_title"] == "my cat"
     assert body["top_viewer_comments"] == ["the face lol"]
     assert body["lines"][0]["seen"].startswith("She strokes the cat") and body["lines"][0]["time"] == "2.0-3.0 s"
-    assert "ダブルなでなで" in system and "teenager" in system
+    assert "teenager" in system and "max_chars" not in system
     assert chat.checks and chat.checks[0][0]["situation"].startswith("A woman")
 
 
@@ -285,4 +315,5 @@ def test_shorter_versions_of_subtitles():
 
     rows = [("look at that car", "やばい、あの車見て！最高じゃん！", 9), ("hi", "どうもこんにちは", 6)]
     assert shorten_lines(chat, rows, "ja") == ["あの車最高！", None]  # a longer "short" version is not taken
-    assert asked["lines"][0]["max_chars"] == 9 and "shorten" in asked["system"]
+    assert "max_chars" not in asked["lines"][0] and "shorten" in asked["system"]
+    assert "max_chars" not in asked["system"]

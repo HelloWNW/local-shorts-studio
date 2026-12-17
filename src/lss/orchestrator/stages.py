@@ -368,10 +368,19 @@ class PipelineStages:
             return {}
 
         def chat(messages: list[dict], **kwargs: Any) -> Any:
-            return self.slots.acquire("text_llm").chat(messages, **kwargs)  # loads the model only if it is needed
+            lease = self.slots.acquire("text_llm")  # loads the model only if it is needed
+            if ctx.request.translation_thinking and "gemma" not in lease.model.casefold():
+                raise SlotError("translation thinking requires a Gemma text model")
+            return lease.chat(messages, **kwargs)
 
         return self.libs.use("subs")(
-            ctx.dir, lang, cfg=self.cfg, chat=chat, style=captions.style, position=captions.position
+            ctx.dir,
+            lang,
+            cfg=self.cfg,
+            chat=chat,
+            style=captions.style,
+            position=captions.position,
+            translation_thinking=ctx.request.translation_thinking,
         )
 
     def _script(self, ctx: JobContext) -> dict:

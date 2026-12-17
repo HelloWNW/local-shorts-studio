@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from lss.classes.model import ID_PATTERN, BurnedInMode, Voiceover
 
@@ -69,6 +69,9 @@ class JobRequest(_Strict):
     )
     narration: Narration = Narration()
     sfx: Sfx = Sfx()
+    qa_enabled: StrictBool = True
+    subtitles_only: StrictBool = False
+    translation_thinking: StrictBool = False
     priority: Literal["fast", "batch"] = "fast"
 
     @field_validator("url")

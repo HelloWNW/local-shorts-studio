@@ -9,7 +9,7 @@ import pytest
 from lss.subs.anchor import place_sentences, worth_translating
 from lss.subs.burned import plan
 from lss.subs.place import group_captions
-from lss.subs.restore import Row, pair, restore, sentences_in_clip, validate_row, views_of
+from lss.subs.restore import SYSTEM, USER, Row, pair, restore, sentences_in_clip, validate_row, views_of
 
 
 def word(w, a, b, p=0.9):
@@ -45,6 +45,31 @@ def test_restore_rejects_reordered_heard_words():
         {"id": 0, "text": "second first", "fixes": []}, "first second", [{"id": 1, "text": "first second"}]
     )
     assert row is None and reason == "heard words out of order"
+
+
+def test_sentence_restore_uses_the_reviewed_prompt_contract():
+    assert SYSTEM.startswith("Restore each sentence from the supplied text and timing data.")
+    assert "Start with heard." in SYSTEM
+    assert "Use printed wording only when timing and surrounding words clearly support" in SYSTEM
+    assert 'winner: "asr" or "ocr"' in SYSTEM
+    assert USER == "Restore every sentence in this batch.\n{video}"
+    assert "stuffing his face" not in SYSTEM
+
+
+def test_validator_accepts_supported_snuffing_to_stuffing_ocr_correction():
+    fix = {"asr": "snuffing", "ocr": "stuffing", "lines": [5], "winner": "ocr"}
+    row, reason = validate_row(
+        {"id": 0, "text": "stuffing his face", "fixes": [fix]},
+        "snuffing his face",
+        [{"id": 5, "text": "stuffing his face"}],
+    )
+    assert reason is None and row is not None and row.text == "stuffing his face"
+    row, reason = validate_row(
+        {"id": 0, "text": "stuffing his face", "fixes": []},
+        "snuffing his face",
+        [{"id": 5, "text": "stuffing his face"}],
+    )
+    assert row is None and reason == "dropped: snuffing"
 
 
 def test_shared_unspaced_caption_is_partitioned_by_token_offsets():

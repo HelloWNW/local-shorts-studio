@@ -161,6 +161,28 @@ def write_atomic(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
+def translation_trace(job_dir: Path, thinking: bool):
+    """Return a local-only callback for model responses; absent reasoning stays explicitly unavailable."""
+    path = job_dir / "subs" / "translation-trace.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def record(result) -> None:
+        row = {
+            "phase": "translation",
+            "mode": "thinking" if thinking else "standard",
+            "model": getattr(result, "model", None),
+            "usage": getattr(result, "usage", {}) or {},
+            "finish_reason": getattr(result, "finish_reason", None),
+            "content": getattr(result, "content", ""),
+            "reasoning": getattr(result, "reasoning", None),
+            "reasoning_status": "returned" if getattr(result, "reasoning", None) else "unavailable",
+        }
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    return record
+
+
 def clip_range(job_dir: Path, transcript: dict) -> tuple[float, float]:
     """Source-time range of the clip: the chosen highlight, or everything when there is no highlight stage output."""
     segments = (read_json(job_dir / "highlight" / "segments.json") or {}).get("segments") or []
@@ -187,6 +209,8 @@ def make_translator(
     chat: Chat | None,
     topic: str | None,
     situation: Situation | None = None,
+    translation_thinking: bool = False,
+    trace_callback=None,
 ) -> Translator:
     settings = cfg.translate if cfg else None
     if settings and settings.backend == "deepl":
@@ -197,7 +221,9 @@ def make_translator(
             raise TranslateError("no text LLM: pass `chat` or set LSS_LLM_TEXT_URL")
         chat = found[0]
     glossary = load_glossary(settings.glossary_file if settings else None, target)
-    return LocalLlmTranslator(chat, glossary, topic, situation)
+    return LocalLlmTranslator(
+        chat, glossary, topic, situation, translation_thinking=translation_thinking, trace_callback=trace_callback
+    )
 
 
 def translate_lines(
@@ -237,6 +263,7 @@ def run_subs(
     translator: Translator | None = None,
     style: str = "standard",
     position: str = "auto",
+    translation_thinking: bool = False,
 ) -> dict:
     """Write <job>/subs/ and return the content of cues.json.
 
@@ -252,7 +279,20 @@ def run_subs(
     start, end = clip_range(job_dir, transcript)
     ocr = read_json(job_dir / "ocr" / "ocr.json")
     if ocr is not None:
-        return _run_restored(job_dir, lang, cfg, chat, translator, style, position, t0, transcript, (start, end), ocr)
+        return _run_restored(
+            job_dir,
+            lang,
+            cfg,
+            chat,
+            translator,
+            style,
+            position,
+            t0,
+            transcript,
+            (start, end),
+            ocr,
+            translation_thinking,
+        )
     units = units_in_clip(transcript, start, end)
     burned = None
     if ocr is not None:
@@ -269,7 +309,15 @@ def run_subs(
     asked = [k for k, u in enumerate(read_units) if not (u.kind == "matched_speech" and u.lang == lang)]
     if foreign or asked:
         situation = job_situation(job_dir)
-        translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
+        translator = translator or make_translator(
+            cfg,
+            lang,
+            chat=chat,
+            topic=situation.title,
+            situation=situation,
+            translation_thinking=translation_thinking,
+            trace_callback=translation_trace(job_dir, translation_thinking),
+        )
         if isinstance(translator, LocalLlmTranslator):
             translator.feedback = qa_note(job_dir, "subs")
         t1 = time.monotonic()
@@ -430,6 +478,7 @@ def _run_restored(
     transcript: dict,
     clip: tuple[float, float],
     ocr: dict,
+    translation_thinking: bool = False,
 ) -> dict:
     """The subs stage for a job with OCR (docs/restore.md): the spoken sentences are restored once (the speech says the
     words, the printed subtitle fixes misheard ones), each is translated once and placed by rules a-d; printed text
@@ -494,7 +543,15 @@ def _run_restored(
     translate_sec, backend = 0.0, "none"
     if ask or read_units:
         situation = job_situation(job_dir)
-        translator = translator or make_translator(cfg, lang, chat=chat, topic=situation.title, situation=situation)
+        translator = translator or make_translator(
+            cfg,
+            lang,
+            chat=chat,
+            topic=situation.title,
+            situation=situation,
+            translation_thinking=translation_thinking,
+            trace_callback=translation_trace(job_dir, translation_thinking),
+        )
         if isinstance(translator, LocalLlmTranslator):
             translator.feedback = qa_note(job_dir, "subs")
         t1 = time.monotonic()

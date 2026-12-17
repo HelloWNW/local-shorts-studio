@@ -81,8 +81,8 @@ def test_each_caption_gets_one_id_and_its_kind_in_the_request():
     messages, schema = translator.request(u, 0, 1, "ja", rules_for("ja"))
     body = json.loads(messages[1]["content"])
     assert [(x["id"], x["kind"], x["text"]) for x in body["lines"]] == [(0, "caption", "POV Peak Audi Experience")]
-    assert body["lines"][0]["max_chars"] <= 32 and schema["properties"]["lines"]["maxItems"] == 1
-    assert "never borrow a subject from another id" in messages[0]["content"]
+    assert "max_chars" not in body["lines"][0] and schema["properties"]["lines"]["maxItems"] == 1
+    assert "Never complete a fragment from context" in messages[0]["content"]
 
 
 # ---------- the speech completes the printed subtitle ----------

@@ -34,6 +34,7 @@ class ChatResult:
     timings: dict[str, Any] = field(default_factory=dict)
     usage: dict[str, Any] = field(default_factory=dict)
     finish_reason: str | None = None  # "stop", or "length" for a reply cut off at max_tokens
+    reasoning: str | None = None
 
     def json(self) -> Any:
         """Parse the reply as JSON (raises json.JSONDecodeError if it isn't)."""
@@ -164,6 +165,7 @@ class LlamaClient:
             "stream": False,
             **extra,
         }
+        trace_callback = body.pop("trace_callback", None)
         if model:
             body["model"] = model
         if json_schema is not None:
@@ -174,10 +176,23 @@ class LlamaClient:
         data = self._request("POST", "/v1/chat/completions", body)
         try:
             content = data["choices"][0]["message"]["content"] or ""
-            finish = data["choices"][0].get("finish_reason")
+            choice = data["choices"][0]
+            message = choice["message"]
+            finish = choice.get("finish_reason")
         except (KeyError, IndexError, TypeError) as e:
             raise SlotError(f"unexpected chat response from {self.base_url}: {str(data)[:200]}") from e
-        return ChatResult(content, data.get("model"), data.get("timings") or {}, data.get("usage") or {}, finish)
+        reasoning = message.get("reasoning_content") or message.get("reasoning")
+        result = ChatResult(
+            content,
+            data.get("model"),
+            data.get("timings") or {},
+            data.get("usage") or {},
+            finish,
+            reasoning if isinstance(reasoning, str) else None,
+        )
+        if trace_callback is not None:
+            trace_callback(result)
+        return result
 
 
 def _error_message(raw: bytes) -> str:

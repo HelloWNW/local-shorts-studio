@@ -1126,9 +1126,11 @@ def test_long_dialogue_gets_a_shorter_version_for_the_schedule(tmp_path):
     short = {"lines": [{"id": 0, "text": "相席いい？"}]}
     with fake_slots([PLAN, *LOC, DIALOGUE, _written(FULL_JA), JOKE, NOFACT, short]) as (slots, fake):
         r = write_script(job, slots, "ja")
-    assert r["unplaced"]["dialogue"][0]["short"] == "相席いい？"
+    request = json.loads(fake.prompts()[-1])
+    assert "max_chars" not in request
+    assert request["lines"] == [{"id": 0, "source": "hey", "translation": "どうも、相席いいですか"}]
     assert r["unplaced"]["dialogue"][0]["text"] == "どうも、相席いいですか"
-    assert '"max_chars": 7' in fake.prompts()[-1]
+    assert r["unplaced"]["dialogue"][0]["short"] == "相席いい？"
 
 
 @pytest.mark.parametrize(("slot", "at", "kind"), [(1, "start", "intro"), (2, "end", "outro")])
