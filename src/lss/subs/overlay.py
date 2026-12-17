@@ -155,6 +155,11 @@ def project(box: Sequence[float], layout: Layout, src: tuple[int, int] | None = 
     )
 
 
+def centre(proj: Sequence[float]) -> tuple[float, float]:
+    """The middle of a projected box: where a translation of it is drawn, and where the blur-check markers go."""
+    return (proj[0] + proj[2]) / 2, (proj[1] + proj[3]) / 2
+
+
 def stroke_for(px: int) -> int:
     return max(STROKE_MIN, min(STROKE_MAX, round(STROKE_SHARE * px)))
 
@@ -331,7 +336,7 @@ def plan(
             else:
                 first, stop = time_cs(s), time_cs(e)
             proj = project(box, layout, src_size)
-            cx, cy = (proj[0] + proj[2]) / 2, (proj[1] + proj[3]) / 2
+            cx, cy = centre(proj)
             cand = _Cand(
                 c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy), rows
             )
@@ -512,3 +517,142 @@ def blur_graph(src: str, dst: str, rects: Sequence[tuple[Region, Sequence[tuple[
         parts.append(f"[roi{i}]crop={w}:{h}:{x}:{y},boxblur={luma}:2:{chroma}:2:enable='{on}'[soft{i}]")
         parts.append(f"[base{i}][soft{i}]overlay=x={x}:y={y}:enable='{on}':eof_action=pass:repeatlast=0{out}")
     return parts
+
+
+# --- blur of every stored line ----------------------------------------------------------------------------------------
+
+REUSE_EDGE, REUSE_AREA = 16, 1.25  # a rectangle may be reused for a later line if it grows at most this much
+
+
+@dataclass
+class BlurPlan:
+    """What blur mode softens: every line the OCR stored, for its whole time, whether or not anything is drawn on it.
+    No exceptions: handles, addresses, watermarks, cut-off text and text in the output language are softened too."""
+
+    fps: Fraction
+    size: tuple[int, int]
+    clip_sec: float
+    regions: list[tuple[Region, list[tuple[int, int]]]] = field(default_factory=list)
+    lines: list[dict] = field(default_factory=list)  # one per stored line and box interval
+    groups: list[dict] = field(default_factory=list)  # one per caption of several rows and slice
+    skipped: list[dict] = field(default_factory=list)  # nothing of it visible, or no frame
+    stored: int = 0
+
+    def record(self) -> dict:
+        return {
+            "fps": [self.fps.numerator, self.fps.denominator],
+            "source_size": list(self.size),
+            "clip_sec": round(self.clip_sec, 3),
+            "stored_lines": self.stored,
+            "blurred_lines": len({x["id"] for x in self.lines}),
+            "exceptions": [],
+            "lines": self.lines,
+            "skipped": self.skipped,
+            "regions": [
+                {**blur_record(r, spans[0][0], spans[-1][1]), "gate": gate(spans), "spans": [list(s) for s in spans]}
+                for r, spans in self.regions
+            ],
+        }
+
+    def markers(self) -> list[dict]:
+        """Crosses at the anchors, for the check videos: cyan = one line, magenta = the centre of a joined caption."""
+        return [
+            {"x": a["anchor"][0], "y": a["anchor"][1], "first": a["first"], "stop": a["stop"], "colour": c}
+            for items, c in ((self.lines, "00FFFF"), (self.groups, "FF00FF"))
+            for a in items
+        ]
+
+    def anchor_record(self) -> dict:
+        keep = ("kind", "ids", "first", "stop", "anchor")
+        lines = [
+            {"kind": "line", "ids": [x["id"]], **{k: x[k] for k in ("first", "stop", "anchor")}} for x in self.lines
+        ]
+        return {
+            "fps": [self.fps.numerator, self.fps.denominator],
+            "canvas": [WIDTH, HEIGHT],
+            "anchors": [*lines, *({k: g[k] for k in keep} for g in self.groups)],
+        }
+
+
+def _frames(a: float, b: float, fps: Fraction, end: int) -> tuple[int, int]:
+    return frame_at(a, fps), min(frame_at(b, fps), end)
+
+
+def _reuse(items: list[tuple[Region, list[tuple[int, int]]]]) -> list[tuple[Region, list[tuple[int, int]]]]:
+    """Fewer rectangles when there are too many: a later line takes an earlier, non-concurrent rectangle that grows
+    little (at most REUSE_EDGE px per edge and a quarter of the area)."""
+    out: list[tuple[Region, list[tuple[int, int]]]] = []
+    for (x, y, w, h), spans in sorted(items, key=lambda r: r[1][0][0]):
+        for k, ((ox, oy, ow, oh), ospans) in enumerate(out):
+            ux, uy = min(x, ox), min(y, oy)
+            uw, uh = max(x + w, ox + ow) - ux, max(y + h, oy + oh) - uy
+            grow = max(ox - ux, oy - uy, ux + uw - ox - ow, uy + uh - oy - oh)
+            if (
+                not any(_overlap(a, b, c, d) for a, b in spans for c, d in ospans)
+                and grow <= REUSE_EDGE
+                and uw * uh <= REUSE_AREA * max(w * h, ow * oh)
+            ):
+                out[k] = ((ux, uy, uw, uh), sorted([*ospans, *spans]))
+                break
+        else:
+            out.append(((x, y, w, h), list(spans)))
+    return out
+
+
+def plan_blur(ocr: Mapping, cues: Mapping | None, media, layout: Layout) -> BlurPlan:
+    """Rectangles to soften for every line in ocr.json `blocks`, and the anchors of the lines and captions.
+
+    `media`: duration, fps, width, height of the clip (lss.render.ffmpeg.Media). Anchors are the centres of the
+    unpadded projected boxes, the same ones `plan` draws a translation on."""
+    from lss.subs.burned import active_boxes, box_slices
+
+    fps, size = media.fps, (media.width, media.height)
+    end = frame_at(media.duration, fps)
+    result = BlurPlan(fps, size, float(media.duration))
+    by_region: dict[Region, list[tuple[int, int]]] = {}
+    for block in ocr.get("blocks") or []:
+        result.stored += 1
+        for a, b, box in active_boxes(block):
+            first, stop = _frames(a, min(b, media.duration), fps, end)
+            proj = project(box, layout, size)
+            item = {"id": block["id"], "first": first, "stop": stop}
+            region = source_region(proj, layout)
+            if stop <= first:
+                result.skipped.append({**item, "reason": "no_time"})
+            elif region is None:
+                result.skipped.append({**item, "reason": "cropped"})
+            else:
+                cx, cy = centre(proj)
+                by_region.setdefault(region, []).append((first, stop))
+                result.lines.append(
+                    {
+                        **item,
+                        "box": [round(x, 4) for x in box],
+                        "anchor": [round(cx), round(cy)],
+                        "region": list(region),
+                    }
+                )
+    items = []
+    for region, spans in by_region.items():
+        merged: list[tuple[int, int]] = []
+        for a, b in sorted(spans):
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        items.append((region, merged))
+    if len(items) > MAX_REGIONS:
+        items = _reuse(items)
+    result.regions = sorted(items, key=lambda r: (r[1][0][0], r[0]))
+    for entry in (cues or {}).get("burned_in") or []:
+        if not entry.get("rows") or not entry.get("box"):
+            continue
+        for a, b, box, _ in box_slices(entry):
+            first, stop = _frames(a, min(b, media.duration), fps, end)
+            if stop > first:
+                cx, cy = centre(project(box, layout, size))
+                ids = [r.get("id") for r in entry["rows"]]
+                result.groups.append(
+                    {"kind": "group", "ids": ids, "first": first, "stop": stop, "anchor": [round(cx), round(cy)]}
+                )
+    return result

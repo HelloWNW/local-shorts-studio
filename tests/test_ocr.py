@@ -2,7 +2,6 @@
 
 import importlib.util
 import json
-import math
 import re
 import shutil
 import subprocess
@@ -110,7 +109,7 @@ def test_what_is_overlay_text():
     assert kind_of("POV: making friends", still, 0.0, 11.0, 12.0) == "title"
     assert kind_of("tiny print", [(0.4, 0.5, 0.6, 0.51)] * 3, 0.0, 2.0, 12.0) == "scene"
     assert kind_of("@someone", [(0.03, 0.9, 0.3, 0.94)] * 3, 0.0, 2.0, 12.0) == "scene"  # off to the side
-    assert kind_of("寺", [(0.5, 0.9, 0.7, 0.95)] * 3, 0.0, 2.0, 12.0) == "scene"  # one letter
+    assert kind_of("寺", [(0.5, 0.4, 0.7, 0.45)] * 3, 0.0, 2.0, 12.0) == "subtitle"  # one rule: no letter count
     assert kind_of("cut off sign", [(0.3, 0.95, 0.7, 0.999)] * 3, 0.0, 2.0, 12.0) == "scene"  # at the edge
 
 
@@ -174,7 +173,7 @@ def _blocks(*shown, seconds, fps=FPS, reader=None):
     pytest.importorskip("numpy")
     reader = reader or FakeReader()
     seen, stats = stage.read_frames(_video(*shown, seconds=seconds, fps=fps), reader, fps)
-    return blocks(seen, 1 / fps, seconds, 480 / 270, math.ceil(stage.STABLE_SEC * fps - 1e-6)), stats
+    return blocks(seen, 1 / fps, seconds, 480 / 270, stage.STABLE_FRAMES), stats
 
 
 def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
@@ -190,7 +189,7 @@ def test_a_new_word_in_the_same_box_ends_the_old_one_at_its_frame():
 
 def test_a_short_word_gets_its_own_frames_and_a_flash_is_dropped():
     # 6 frames of 30 (0.2 s) between two runs of the detector: found, and followed back to where it appeared
-    found, _ = _blocks((14, 20, "does", 75, 300, 0), (40, 43, "hello", 75, 100, 0), seconds=2.0)
+    found, _ = _blocks((14, 20, "does", 75, 300, 0), (40, 42, "hello", 75, 100, 0), seconds=2.0)
     assert [(b["text"], b["start"], b["end"]) for b in found] == [("does", 0.467, 0.667)]
 
 
@@ -238,10 +237,10 @@ def test_a_part_of_a_line_read_on_its_own_is_not_stored_twice():
 
 def test_a_quiet_read_of_a_piece_of_a_moving_thing_is_not_stored():
     cover = [(i / 30, [Line((0.3 + i / 200, 0.3, 0.6 + i / 200, 0.36), "XEATZ NTE", 0.9, run=1)]) for i in range(20)]
-    piece = [(i / 30, [Line((0.5, 0.42, 0.56, 0.45), "水", 0.9, run=1)]) for i in range(26, 32)]
+    piece = [(i / 30, [Line((0.5, 0.42, 0.56, 0.425), "tiny print", 0.9, run=1)]) for i in range(26, 32)]
     assert blocks(cover + piece, 1 / 30, 2.0, min_frames=5) == []
     other = [(t, [Line(x.box, x.text, x.score, run=2) for x in lines]) for t, lines in piece]
-    assert [b["text"] for b in blocks(cover + other, 1 / 30, 2.0, min_frames=5)] == ["水"]
+    assert [b["text"] for b in blocks(cover + other, 1 / 30, 2.0, min_frames=5)] == ["tiny print"]
 
 
 def test_rows_and_props_that_overlap():
@@ -362,9 +361,9 @@ def test_run_ocr_writes_ocr_json(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fps", [30, 60])
 def test_the_rule_holds_wherever_the_text_starts(fps):
-    """At least 0.15 s: 5 frames at 30 fps, 9 at 60, from frame 0 and at any place between two full looks."""
-    need = math.ceil(stage.STABLE_SEC * fps - 1e-6)
-    assert need == {30: 5, 60: 9}[fps]
+    """At least 3 frames at any frame rate, from frame 0 and at any place between two full looks."""
+    need = stage.STABLE_FRAMES
+    assert need == 3
     for start in range(round(stage.DETECT_SEC * fps) + 2):
         for n in (need - 1, need):
             found, _ = _blocks((start, start + n, "does", 75, 300, 0), seconds=1.0, fps=fps)
@@ -400,7 +399,7 @@ def test_the_same_text_shown_again_after_others_is_a_new_block():
 
 
 def test_two_short_stretches_with_a_gap_are_not_a_subtitle():
-    found, _ = _blocks((10, 13, "does", 75, 300, 0), (15, 18, "does", 75, 300, 0), seconds=1.0)
+    found, _ = _blocks((10, 12, "does", 75, 300, 0), (15, 17, "does", 75, 300, 0), seconds=1.0)
     assert found == [], found
 
 
@@ -414,8 +413,8 @@ def test_a_faint_flash_ends_with_its_pixels():
     assert not Template(flat, (10, 30, 90, 70)).holds(flat)  # nothing to tell by: no evidence, no hold
 
 
-@pytest.mark.parametrize(("seconds", "translate"), [(0.15, False), (0.599, False), (0.6, True)])
-def test_short_texts_keep_their_zone_and_speech_wins_over_the_length(seconds, translate):
+@pytest.mark.parametrize(("seconds", "translate"), [(0.1, True), (0.599, True), (0.6, True)])
+def test_short_texts_are_translated_like_long_ones_and_speech_wins_over_the_length(seconds, translate):
     ocr = {"blocks": [{"id": 0, "start": 1.3, "end": 1.3 + seconds, "text": "hello there", "kind": "subtitle",
                        "script": "Latn", "lang": None, "box": [0.3, 0.6, 0.7, 0.66], "frames": []}]}  # fmt: skip
     (entry,) = plan(ocr, "ja")

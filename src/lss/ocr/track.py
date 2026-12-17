@@ -45,7 +45,6 @@ ALMOST, ALMOST_LETTERS = 0.85, 10  # two readings of one long text whose pixels 
 MIN_HEIGHT = 0.018  # of the frame height: one line of overlay text is at least this tall
 MAX_OFF_CENTRE = 0.3  # of the frame width: the centre of overlay text is at most this far from the middle
 EDGE = 0.02  # of the frame: text that touches the edge is cut off by the frame, so it is part of the picture
-MIN_LETTERS = 2  # a single letter is a sign or a logo
 TITLE_SHARE, TITLE_SEC = 0.6, 3.0  # overlay text shown for this much of the clip (and this long) is a title
 SCRIPT_LANG = {"Hang": "ko", "Jpan": "ja", "Hani": "zh", "Hira": "ja", "Kana": "ja", "Thai": "th", "Cyrl": "ru"}
 
@@ -345,8 +344,6 @@ def lang_of(text: str) -> tuple[str | None, str | None]:
 def kind_of(text: str, boxes: Sequence[Box], start: float, end: float, duration: float) -> str:
     """subtitle | title | scene: overlay text an editor put on the video, or (still) text that is part of the
     picture."""
-    if len(letters(text)) < MIN_LETTERS:
-        return "scene"
     box = [statistics.median(b[i] for b in boxes) for i in range(4)]
     if box[0] < EDGE or box[1] < EDGE or box[2] > 1 - EDGE or box[3] > 1 - EDGE:
         return "scene"

@@ -44,7 +44,7 @@ RECALL_SEC = 1.0  # text that ended this lately and shows again, moved a little,
 # A detector box this tall may hold two lines; they are read and followed one by one.
 TWO_LINES, LINE_PART, GAP_ROWS = 44, 0.3, 3
 LOST_SEC = 0.5  # text the detector no longer finds is dropped after this, even when its pixels still hold
-STABLE_SEC = 0.15  # text is stored when its pixels hold still this long in one place (change.Template, track.py)
+STABLE_FRAMES = 3  # text is stored when its pixels hold still this many consecutive frames in one place (track.py)
 
 
 def probe(video: Path) -> tuple[int, int, float, float]:
@@ -303,7 +303,7 @@ def read_frames(
         full = t - full_t >= DETECT_SEC - 1e-6
         parts: list[tuple[int, int, int, int]] = []
         boxes: list[tuple[int, int, int, int]] = []
-        if not full and (dirty or new) and t - scan_t >= GAP_SEC - 1e-6:
+        if not full and (dirty or new) and t - scan_t >= min(GAP_SEC, (STABLE_FRAMES - 1) / fps) - 1e-6:
             parts = _parts([*dirty, *new], [s.box for s in alive], w, h)
             area = sum((p[2] - p[0]) * (p[3] - p[1]) for p in parts)
             full = len(parts) > MAX_PARTS or area > WIDE_SHARE * w * h
@@ -473,8 +473,7 @@ def run_ocr(job_dir: str | Path, *, reader: Reader | None = None, fps: float | N
     load_sec = time.monotonic() - load
     seen, stats = read_frames((frames or (lambda v: sample(v, fps)))(clip), reader, fps)
     aspect = stats["height"] / max(1, stats["width"])
-    stable = math.ceil(STABLE_SEC * fps - 1e-6)
-    found = blocks(seen, 1 / fps, duration, aspect, stable)
+    found = blocks(seen, 1 / fps, duration, aspect, STABLE_FRAMES)
     result = {
         "video": "reframe/clip.mp4",
         "duration_sec": round(duration, 3),

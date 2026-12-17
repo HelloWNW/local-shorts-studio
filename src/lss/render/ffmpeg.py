@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import wave
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -197,10 +197,26 @@ def corner_alpha(width: int, height: int, radius: int) -> str:
     return f"255-255*clip({radius}+1-hypot(X-{cx},Y-{cy}),0,1)"
 
 
+def marker_filters(markers: Sequence[Mapping], arm: int = 14) -> list[str]:
+    """drawbox filters for crosses (black outline under a coloured bar), each on its own frames. Numbers and
+    hex colours only."""
+    out = []
+    for m in markers:
+        x, y, on = int(m["x"]), int(m["y"]), f"gte(n,{int(m['first'])})*lt(n,{int(m['stop'])})"
+        colour = "".join(c for c in str(m["colour"]) if c in "0123456789abcdefABCDEF")[:6]
+        for pad, name in ((2, "black"), (0, f"0x{colour}")):
+            for bx, by, bw, bh in (
+                (x - arm - pad, y - 2 - pad, 2 * arm + 1 + 2 * pad, 5 + 2 * pad),
+                (x - 2 - pad, y - arm - pad, 5 + 2 * pad, 2 * arm + 1 + 2 * pad),
+            ):
+                out.append(f"drawbox=x={bx}:y={by}:w={bw}:h={bh}:color={name}:t=fill:enable='{on}'")
+    return out
+
+
 def video_filter(
     fps: Fraction,
     hold: float,
-    ass_file: str,
+    ass_file: str | None,
     layout: Layout,
     background: str = "#000000",
     corner_pct: float = 0.0,
@@ -208,6 +224,7 @@ def video_filter(
     picture: Sequence[str] = (),
     freeze: Sequence[str] = (),
     blurs: Sequence = (),
+    markers: Sequence[Mapping] = (),
 ) -> str:
     """Crop the 9:16 clip to the video area, put it on the background colour (bands and rounded corners), hold the
     last frame, burn the text. A filter graph: input [0:v:0], output [vout].
@@ -220,7 +237,10 @@ def video_filter(
 
     `blurs` = [((x, y, w, h), [(first, stop), ...])] on the 1080x1920 canvas (lss.subs.overlay.regions_of): the
     source text under a translation, softened in exactly those frames. Without any, the graph is the one without
-    them. With them a hold is added first, so it repeats the clean last frame and no blur outlives the picture."""
+    them. With them a hold is added first, so it repeats the clean last frame and no blur outlives the picture.
+
+    `markers` (blur-check videos only): small crosses {x, y, first, stop, colour} drawn after the blur, in their
+    frames. `ass_file` None: no subtitles."""
     hexa = background.lstrip("#").upper()
     colour = f"0x{hexa}"
     rate = f"fps={fps.numerator}/{fps.denominator}"
@@ -236,7 +256,7 @@ def video_filter(
     src = "[frozen]" if freeze else "[0:v:0]"
     hold_filter = f"tpad=stop_mode=clone:stop_duration={hold:.3f}"
     tail = [hold_filter] if hold > 0 and not blurs else []
-    tail += [f"ass={ass_file}", "format=yuv420p"]
+    tail += [*marker_filters(markers), *([f"ass={ass_file}"] if ass_file else []), "format=yuv420p"]
     radius = corner_radius(corner_pct, layout)
     if blurs:
         from lss.subs.overlay import blur_graph

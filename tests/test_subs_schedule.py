@@ -99,14 +99,17 @@ def test_false_ocr_reads_and_unusable_translations_get_no_caption():
         {"text": "Hello", "start": 6.0, "end": 8.0, "kind": "subtitle", "box": [0.3, 0.8, 0.7, 0.85]},
     ]
     entries = plan({"blocks": blocks}, "ja")
-    assert [(e["action"], e.get("reason")) for e in entries[:2]] == [("keep", "false_read")] * 2
+    assert [e["action"] for e in entries[:2]] == ["translate"] * 2  # one rule: OCR's 3 still frames, nothing else
     todo = units(entries)
-    assert [u.text for u in todo] == ["DeTW99", "Twingo", "Hello"]
-    done = translated(entries, ["D.TW99", "トゥインゴ", "Hello"], "ja")  # no Japanese / same as the source
+    assert [u.text for u in todo] == ["RENAT", "A", "DeTW99", "Twingo", "Hello"]
+    done = translated(entries, ["レナト", "エー", "D.TW99", "トゥインゴ", "Hello"], "ja")  # no Japanese / same
     assert [(e["source_text"], e["action"]) for e in done[2:]] == [
         ("DeTW99", "keep"), ("Twingo", "translate"), ("Hello", "keep")
     ]  # fmt: skip
-    assert [c["text"] for c in overlay_texts(done, "ja", 20.0)] == ["トゥインゴ"]
+    assert [c["text"] for c in overlay_texts(done, "ja", 20.0)] == [
+        "エー",
+        "トゥインゴ",
+    ]  # RENAT: 0.4 s is under the language caption minimum
 
 
 def test_a_list_item_read_apart_is_not_translated_twice():
