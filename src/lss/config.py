@@ -78,6 +78,12 @@ class Models(_Strict):
 class Translate(_Strict):
     backend: Literal["deepl", "local_llm"] = "local_llm"  # deepl needs DEEPL_API_KEY and internet access
     glossary_file: str | None = None  # local_llm: YAML/JSON, `term: translation` or `term: {ja: ..., en: ...}`
+    # Printed text with no spoken sentence (a note, narration, a title) is translated only if it is shown longer than
+    # this many seconds; a shorter one is only blurred (docs/restore.md, rule d).
+    unpaired_min_sec: float = Field(default=3.0, ge=0, allow_inf_nan=False)
+    # A spoken sentence with no printed subtitle anywhere in the clip is drawn centred at this height (fraction of the
+    # frame height): today's speaker subtitle height.
+    speech_default_y: float = Field(default=0.72, gt=0, lt=1, allow_inf_nan=False)
 
 
 class Limits(_Strict):

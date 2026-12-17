@@ -104,6 +104,8 @@ services/polystrata/       image of the Gemma 4 text engine, built from a pinned
                            the top 5; falls back to yt-dlp with warning comments_anonymous; compose/fetch-sessions.yaml)
   mcp_gateway/             MCP server (README §6): service.py (Streamable HTTP /mcp, :8096), server.py (tools), media.py (signed /m/ links), auth.py
                            (Access JWT / bearer); compose/mcp.yaml, services/mcp-gateway/, docs/mcp.md
+  subs/restore.py          restore the spoken sentence (docs/restore.md): sentences, pairing with printed lines, one validated text-model call
+  subs/anchor.py           rules a-d: window + anchor of each translation (mean of lines / caption / same-voice donors / unpaired > 3 s)
   subs/overlay.py          translations over burned-in text: draws (centre of each line, fit, frames, blur region), ffmpeg blur graph (docs/ocr.md)
   qa/                      last stage: checks the video and its texts, sends model faults back to subs/script (docs/qa.md)
   review/                  approve (answers at once, copies in the background) -> library (verified copy, then the job folder is deleted), reject with a reason: service.py,

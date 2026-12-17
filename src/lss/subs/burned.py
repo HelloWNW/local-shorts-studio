@@ -166,6 +166,16 @@ def versions(entry: Mapping) -> list[tuple[float, float, str, str | None]]:
     return [(float(x["t"]), end, str(x["source_text"]), x.get("text")) for x, end in zip(states, ends, strict=True)]
 
 
+def live(entry: Mapping) -> list[bool]:
+    """For each of `versions(entry)`: whether it is translated. Printed text without a spoken sentence (rule d) is
+    translated only when it is shown longer than the entry's `min_sec` (strictly); shorter text is only blurred."""
+    vs = versions(entry)
+    gate = entry.get("min_sec")
+    if gate is None:
+        return [True] * len(vs)
+    return [round((b - a) * 1000) > round(float(gate) * 1000) for a, b, _, _ in vs]
+
+
 def _drop_parts(entries: list[dict]) -> list[dict]:
     """A text the OCR also read on its own while it is a part of a larger text to translate (a list item tracked
     apart for a moment) is not translated twice: it is kept."""
@@ -201,12 +211,23 @@ def units(entries: Sequence[Mapping]) -> list[Unit]:
                 Unit(sp["start"], sp["end"], sp["text"], sp.get("lang"), voice=sp.get("voice"), kind="matched_speech")
             )
             continue
-        out += [Unit(a, b, src, e.get("source_lang"), kind="caption") for a, b, src, _ in versions(e)]
+        out += [
+            Unit(a, b, src, e.get("source_lang"), kind="caption")
+            for (a, b, src, _), ok in zip(versions(e), live(e), strict=True)
+            if ok
+        ]
     return out
 
 
-def needs_translation(ocr: Mapping | None, lang: str) -> bool:
-    return any(e["action"] == "translate" for e in plan(ocr, lang))
+def needs_translation(ocr: Mapping | None, lang: str, min_sec: float = 3.0, speech: bool = False) -> bool:
+    """Whether the overlay text needs the text model: a text to translate that is shown longer than `min_sec`
+    (rule d: a shorter one is only blurred), or, when there is speech (`speech`), any printed subtitle, which may
+    show a sentence that is restored (lss.subs.restore)."""
+    return any(
+        e["action"] == "translate"
+        and ((speech and e["kind"] == "subtitle") or round((e["end"] - e["start"]) * 1000) > round(min_sec * 1000))
+        for e in plan(ocr, lang)
+    )
 
 
 def usable(source: str, text: str, lang: str) -> bool:
@@ -230,8 +251,8 @@ def translated(entries: Sequence[dict], texts: Sequence[str], lang: str | None =
                 e["action"], e["reason"] = "keep", "speech"
                 e.pop("speech", None)
         elif e["action"] == "translate":
-            got = [(src, next(it)) for _, _, src, _ in versions(e)]
-            ok = [text if usable(src, text, lang or "") else None for src, text in got]
+            got = [(src, next(it) if on else None) for (_, _, src, _), on in zip(versions(e), live(e), strict=True)]
+            ok = [text if text is not None and usable(src, text, lang or "") else None for src, text in got]
             if e.get("states"):
                 e["states"] = [{**x, "text": t} for x, t in zip(e["states"], ok, strict=True)]
             if ok[-1] is not None:
@@ -335,9 +356,9 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
     for e in entries or []:
         if e.get("action") != "translate" or not e.get("box") or e.get("speech"):
             continue
-        for a, b, src, text in versions(e):
+        for (a, b, src, text), on in zip(versions(e), live(e), strict=True):
             start, end = max(0.0, a), min(b, duration)
-            if not text or not usable(src, str(text), lang) or end - start < rules.min_sec - 1e-6:
+            if not on or not text or not usable(src, str(text), lang) or end - start < rules.min_sec - 1e-6:
                 continue
             out.append(
                 {
@@ -357,6 +378,18 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
         if beside := _beside(entries, own, c["start"], c["end"]):
             c["beside"] = beside
     return out
+
+
+def _average_track(e: Mapping) -> list[tuple]:
+    """The boxes a translation is drawn on: where the text is, or for a text that moves the average position (one box
+    for the whole time, owner decision 7)."""
+    slices = box_slices(e)
+    if len(slices) > 1:
+        total = sum(max(1e-6, b - a) for a, b, _, _ in slices)
+        box = [round(sum(max(1e-6, b - a) * x[0][k] for a, b, *x in slices) / total, 6) for k in range(4)]
+        a, b = slices[0][0], slices[-1][1]
+        return [(a, b, box, [box]) if e.get("rows") else (a, b, box)]
+    return [(x, y, box, rows) if e.get("rows") else (x, y, box) for x, y, box, rows in slices]
 
 
 def placements(entries: Sequence[Mapping] | None) -> list[dict]:

@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from lss.subs.burned import match_speech, overlay_texts, placements, plan, units
+from lss.subs.burned import match_speech, overlay_texts, plan, units
 from lss.subs.cues import Unit
 from lss.subs.lines import rules_for
 from lss.subs.place import attach_speech, complete_speech, group_captions, is_filler
@@ -210,14 +210,20 @@ def test_the_stage_makes_one_message_per_matched_subtitle_with_its_words(tmp_pat
     assert [p["voice"] for p in res["placements"]] == ["S3", "S1"]
     assert [c["placement"] for c in res["cues"]] == [p["id"] for p in res["placements"]]
     assert all(c["voice"] for c in res["cues"])
-    assert placements(res["burned_in"])[1]["added"] == ["don't", "run."]
+    # The speech says the words; with no text model the heard sentence is used (the stage restores with one).
+    assert (
+        res["restore"]["rows"][1]["text"] == "Step on the scale, don't run." and res["restore"]["status"] == "fallback"
+    )
+    assert [p["case"] for p in res["placements"]] == ["b", "a"]
 
 
 def test_same_language_speech_is_used_as_completed_with_no_translator(tmp_path, monkeypatch):
     monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
     one = {"blocks": TWO["blocks"][1:]}
     res = run_subs(stage_job(tmp_path, transcript(), **{"ocr/ocr": one}), "en")
-    assert res["backend"] == "none" and res["placements"][0]["text"] == "Step on the scale, don't run."
+    # Speech already in the output language is only blurred (owner decision 12): nothing is translated or drawn.
+    assert res["backend"] == "none" and res["placements"] == [] and res["cues"] == []
+    assert [r["text"] for r in res["restore"]["rows"]] == ["Step on the scale.", "Step on the scale, don't run."]
 
 
 # ---------- the render ----------

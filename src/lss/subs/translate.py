@@ -562,7 +562,7 @@ def env_chat(env: dict[str, str] | None = None, model: str | None = None) -> tup
     url = (os.environ if env is None else env).get("LSS_LLM_TEXT_URL")
     if not url:
         return None
-    client = LlamaClient(url)
+    client = LlamaClient(url, api_key=(os.environ if env is None else env).get("LSS_STRATA_API_KEY") or None)
     if model is None:
         loaded = client.loaded()
         names = loaded or [m.id for m in client.models()]
