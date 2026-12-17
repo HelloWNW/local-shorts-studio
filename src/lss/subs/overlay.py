@@ -1,0 +1,468 @@
+"""Where a translation of burned-in text is drawn, and which pixels of the original it softens (docs/ocr.md).
+
+One *draw* is one line of source text in one stretch of time in which its box does not change. Every draw is
+centred on the centre of the detected box, sized for reading (not for the size of the box), drawn in white with a
+black stroke. With `blur` the source rectangle under it is softened for exactly the same frames; with `plain` the
+picture is left alone. The same records feed the ASS file, the ffmpeg graph and render.json.
+
+Pure functions: no ffmpeg, no fonts. Text widths are estimates (lss.subs.ass.text_width); render.json keeps the
+numbers so a check can compare them with what the final video shows.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
+
+from lss.subs.ass import HEIGHT, WIDTH, Font, Layout, text_width
+from lss.subs.lines import rules_for, split_text
+
+MODES = ("plain", "blur")
+SOURCE_PAD = 4  # px at 1080 wide around the source text for residual strokes
+SAFE_X = 12  # px: the outlined text stays this far from the sides of the picture
+GAP = 4  # px between outlined texts
+MAX_WIDTH = 980
+TARGET_PX = {"ja": 76, "en": 64}  # line heights at class size 1.0
+SIZE_RANGE = {"ja": (52, 90), "en": (44, 76)}  # after the class's size scale
+FLOOR_PX = {"ja": 44, "en": 38}  # smaller than this is not read on a phone: the translation is left out instead
+STROKE_SHARE, STROKE_MIN, STROKE_MAX = 0.08, 4, 7
+WIDTH_SAFETY = 1.04  # text_width is an estimate
+SNAP_SEC = 0.00051  # OCR times are rounded to ms: a time this close to a frame boundary is that frame's
+BLUR_SHARE, BLUR_MIN, BLUR_MAX = 0.16, 4, 16  # luma radius as a share of the rectangle's height
+MAX_REGIONS = 60  # distinct blurred rectangles one video can carry before the graph is too big
+
+Rect = tuple[float, float, float, float]
+Region = tuple[int, int, int, int]  # x, y, w, h
+
+
+@dataclass(frozen=True)
+class Draw:
+    id: str  # "ocr<line id>" (also the Name field of the ASS event)
+    line: int | None
+    state: float  # time the state of the text began (its first full view)
+    key: str  # <id>@<first frame>: one per piece and box interval
+    text: str
+    rows: tuple[str, ...]
+    source: tuple[float, float]  # raw OCR interval of the box, seconds
+    start: float
+    end: float  # seconds of the clip, [start, end)
+    first: int
+    stop: int  # frames, [first, stop)
+    cs: tuple[int, int]  # ASS start and end in centiseconds
+    box: Rect  # normalized, as the OCR stored it
+    proj: Rect  # canvas px, unrounded
+    anchor: tuple[int, int]
+    px: int
+    stroke: int
+    bounds: Rect  # outlined text, canvas px (estimated)
+    region: Region | None = None  # the source rectangle to soften
+    blur: Mapping | None = None
+
+    def record(self) -> dict:
+        return {
+            "id": self.id,
+            "line": self.line,
+            "state": round(self.state, 3),
+            "key": self.key,
+            "text": self.text,
+            "rows": list(self.rows),
+            "source_interval": [round(x, 3) for x in self.source],
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "first_frame": self.first,
+            "stop_frame": self.stop,
+            "ass_cs": list(self.cs),
+            "box": [round(x, 4) for x in self.box],
+            "projected": [round(x, 1) for x in self.proj],
+            "anchor": list(self.anchor),
+            "font_px": self.px,
+            "stroke_px": self.stroke,
+            "text_bounds": [round(x, 1) for x in self.bounds],
+            "blur": dict(self.blur) if self.blur else None,
+        }
+
+
+@dataclass
+class Result:
+    draws: list[Draw] = field(default_factory=list)
+    skipped: list[dict] = field(default_factory=list)
+
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for s in self.skipped:
+            out[s["reason"]] = out.get(s["reason"], 0) + 1
+        return out
+
+
+# --- time -------------------------------------------------------------------------------------------------------------
+
+
+def frame_at(t: float, fps: Fraction) -> int:
+    """The first frame at or after `t`; a time within SNAP_SEC of a frame boundary is that frame (OCR times are
+    frame times rounded to milliseconds)."""
+    n = t * fps
+    near = round(n)
+    return int(near) if abs(float(n) - near) <= SNAP_SEC * float(fps) else math.ceil(n)
+
+
+def frame_cs(frame: int, fps: Fraction) -> int:
+    """ASS centiseconds of a frame's time, rounded down (integer arithmetic): at up to 60 fps that is after the
+    previous frame and on or before this one."""
+    return frame * 100 * fps.denominator // fps.numerator
+
+
+def time_cs(t: float) -> int:
+    return math.floor(t * 100 + 1e-6)
+
+
+# --- geometry ---------------------------------------------------------------------------------------------------------
+
+
+def project(box: Sequence[float], layout: Layout, src: tuple[int, int] | None = None) -> Rect:
+    """Canvas pixels of a box given as fractions of the clip: the clip is scaled to cover 1080x1920 and cropped to
+    the video area, centred."""
+    left, top, right, bottom = box
+    if src and src[0] > 0 and src[1] > 0:
+        scale = max(WIDTH / src[0], HEIGHT / src[1])
+        w, h = src[0] * scale, src[1] * scale
+    else:
+        w, h = WIDTH, HEIGHT
+    x_off, y_off = (w - WIDTH) / 2, (h - layout.video_height) / 2
+    return (
+        left * w - x_off,
+        layout.top + top * h - y_off,
+        right * w - x_off,
+        layout.top + bottom * h - y_off,
+    )
+
+
+def stroke_for(px: int) -> int:
+    return max(STROKE_MIN, min(STROKE_MAX, round(STROKE_SHARE * px)))
+
+
+def target_px(lang: str, scale: float | None) -> int:
+    base = TARGET_PX.get(lang, 64)
+    lo, hi = SIZE_RANGE.get(lang, (44, 76))
+    return round(max(lo, min(hi, base * (scale or 1.0))))
+
+
+def _overlap(a0: float, a1: float, b0: float, b1: float) -> bool:
+    return min(a1, b1) > max(a0, b0)
+
+
+def source_region(proj: Sequence[float], layout: Layout, neighbours: Sequence[Sequence[float]] = ()) -> Region | None:
+    """The rectangle to soften: the box with SOURCE_PAD px, never nearer to another text than the middle of the
+    gap between them, inside the visible picture, with even edges (4:2:0). None when nothing of it is visible."""
+    left, top, right, bottom = proj
+    x0, y0, x1, y1 = left - SOURCE_PAD, top - SOURCE_PAD, right + SOURCE_PAD, bottom + SOURCE_PAD
+    for nl, nt, nr, nb in neighbours:
+        if _overlap(nl, nr, left, right):  # above or below: only the free gap is divided
+            if nb <= top:
+                y0 = max(y0, min(top, (nb + top) / 2))
+            elif nt >= bottom:
+                y1 = min(y1, max(bottom, (bottom + nt) / 2))
+        if _overlap(nt, nb, top, bottom):  # beside
+            if nr <= left:
+                x0 = max(x0, min(left, (nr + left) / 2))
+            elif nl >= right:
+                x1 = min(x1, max(right, (right + nl) / 2))
+    floor_y, ceil_y = layout.top, HEIGHT - layout.bottom
+    x0, x1 = max(0.0, x0), min(float(WIDTH), x1)
+    y0, y1 = max(float(floor_y), y0), min(float(ceil_y), y1)
+    ix0, iy0 = math.floor(x0) & ~1, math.floor(y0) & ~1
+    ix1, iy1 = -(-math.ceil(x1) // 2) * 2, -(-math.ceil(y1) // 2) * 2
+    ix0, ix1 = max(ix0, 0), min(ix1, WIDTH)
+    iy0, iy1 = max(iy0, floor_y + floor_y % 2), min(iy1, ceil_y - ceil_y % 2)
+    if ix1 - ix0 < 2 or iy1 - iy0 < 2:
+        return None
+    return ix0, iy0, ix1 - ix0, iy1 - iy0
+
+
+def blur_radii(w: int, h: int) -> tuple[int, int]:
+    """Luma and chroma radius of boxblur for a w x h region: 16 % of the height, 4 to 16, at most half the shorter
+    side; the chroma planes have half the size."""
+    luma = max(1, min(max(BLUR_MIN, min(BLUR_MAX, round(h * BLUR_SHARE))), min(w, h) // 2))
+    chroma = max(0, min(luma // 2, min(w, h) // 4))
+    return luma, chroma
+
+
+def blur_record(region: Region, first: int, stop: int) -> dict:
+    x, y, w, h = region
+    luma, chroma = blur_radii(w, h)
+    return {
+        "region": [x, y, w, h],
+        "luma_radius": luma,
+        "chroma_radius": chroma,
+        "passes": 2,
+        "frames": [first, stop],
+        "gate": f"gte(n,{first})*lt(n,{stop})",
+    }
+
+
+# --- text fit ---------------------------------------------------------------------------------------------------------
+
+
+def _layouts(text: str, lang: str) -> list[list[str]]:
+    rows = text.split("\n")
+    if len(rows) > 1:
+        return [rows]
+    out = [rows]
+    half = (len(text) + 1) // 2 + 1
+    two = split_text(text, replace(rules_for(lang), max_chars=half))
+    if len(two) == 1 and "\n" in two[0]:  # one text broken into two balanced rows
+        out.append(two[0].split("\n")[:2])
+    return out
+
+
+def extent(rows: Sequence[str], px: int, font: Font) -> tuple[float, float]:
+    """Outlined text size (width, height) in px."""
+    stroke = stroke_for(px)
+    width = max(text_width(r, px, font) for r in rows) * WIDTH_SAFETY
+    return width + 2 * stroke, len(rows) * px + 2 * stroke
+
+
+def _fit(
+    text: str, lang: str, font: Font, floor: int, top_px: int, room_w: float, room_h: float
+) -> tuple[list[str], int] | None:
+    """The largest size (one row preferred, else two balanced rows) whose outlined text fits the room."""
+    options = _layouts(text, lang)
+    for px in range(top_px, floor - 1, -1):
+        for rows in options:
+            w, h = extent(rows, px, font)
+            if w <= room_w and h <= room_h:
+                return rows, px
+    return None
+
+
+def _clear(a: Sequence[float], b: Sequence[float], gap: float = GAP) -> bool:
+    return a[2] + gap <= b[0] or b[2] + gap <= a[0] or a[3] + gap <= b[1] or b[3] + gap <= a[1]
+
+
+# --- the plan ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Cand:
+    cue: Mapping
+    id: str
+    line: int | None
+    interval: tuple[float, float]
+    start: float
+    end: float
+    first: int
+    stop: int
+    box: Rect
+    proj: Rect
+    anchor: tuple[float, float]
+
+    def skip(self, reason: str) -> dict:
+        return {"id": self.id, "line": self.line, "start": round(self.start, 3), "end": round(self.end, 3),
+                "reason": reason}  # fmt: skip
+
+
+def _together(x: _Cand, y: _Cand) -> bool:
+    return x is not y and x.first < y.stop and y.first < x.stop
+
+
+def plan(
+    cues: Sequence[Mapping],
+    *,
+    lang: str,
+    layout: Layout,
+    font: Font,
+    size_scale: float | None = None,
+    fps: Fraction | None = None,
+    clip_sec: float | None = None,
+    mode: str = "plain",
+    src_size: tuple[int, int] | None = None,
+) -> Result:
+    """Draws for the overlay cues of a clip. A cue has `boxes` [(start, end, box)] (lss.subs.burned.overlay_texts),
+    its text and time, and `beside` [(start, end, box, id)]: the other texts of the picture.
+
+    `fps` None (the preliminary ASS): times in centiseconds, no frame grid, no blur. `clip_sec`: nothing is drawn
+    after the picture's last frame (a narration hold shows the frozen picture without our overlay)."""
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}, not {mode!r}")
+    result = Result()
+    cands: list[_Cand] = []
+    floor_y, ceil_y = layout.top, HEIGHT - layout.bottom
+    end_frame = frame_at(clip_sec, fps) if fps is not None and clip_sec is not None else None
+    for n, c in enumerate(cues):
+        ident = f"ocr{c['id']}" if c.get("id") is not None else f"ocr-n{n}"
+        for a, b, box in c.get("boxes") or []:
+            s, e = max(float(a), float(c["start"])), min(float(b), float(c["end"]))
+            if clip_sec is not None:
+                e = min(e, clip_sec)
+            if fps is not None:
+                first, stop = frame_at(s, fps), frame_at(e, fps)
+                if end_frame is not None:
+                    stop = min(stop, end_frame)
+            else:
+                first, stop = time_cs(s), time_cs(e)
+            proj = project(box, layout, src_size)
+            cx, cy = (proj[0] + proj[2]) / 2, (proj[1] + proj[3]) / 2
+            cand = _Cand(c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy))
+            if stop <= first:
+                result.skipped.append(cand.skip("no_time"))
+            elif not (0 <= cx <= WIDTH and floor_y <= cy <= ceil_y):
+                result.skipped.append(cand.skip("cropped"))
+            else:
+                cands.append(cand)
+
+    target = target_px(lang, size_scale)
+    floor = min(FLOOR_PX.get(lang, 38), target)
+    sizes: dict[int, tuple[list[str], int]] = {}
+    for i, x in enumerate(cands):
+        cx, cy = x.anchor
+        room_w = min(MAX_WIDTH, 2 * min(cx - SAFE_X, WIDTH - SAFE_X - cx))
+        room_h = 2 * min(cy - floor_y, ceil_y - cy)
+        drawn_ids = set()
+        for y in cands:
+            if y.id != x.id and _together(x, y):  # another translated line: the middle between the two centres
+                drawn_ids.add(y.line)
+                if _overlap(x.proj[0], x.proj[2], y.proj[0], y.proj[2]):
+                    room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
+                elif _overlap(x.proj[1], x.proj[3], y.proj[1], y.proj[3]):
+                    room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
+        for bs, be, nb, nb_id in x.cue.get("beside") or []:  # texts that stay: their edge, not their middle
+            if not (bs < x.end and be > x.start) or (nb_id is not None and nb_id in drawn_ids):
+                continue
+            nl, nt, nr, nbm = project(nb, layout, src_size)
+            if _overlap(x.proj[0], x.proj[2], nl, nr):
+                room_h = min(room_h, 2 * (nt - cy if nt >= x.proj[3] else cy - nbm) - GAP)
+            elif _overlap(x.proj[1], x.proj[3], nt, nbm):
+                room_w = min(room_w, 2 * (nl - cx if nl >= x.proj[2] else cx - nr) - GAP)
+        got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h)
+        if got is None:
+            result.skipped.append(x.skip("no_fit"))
+        else:
+            sizes[i] = got
+
+    def footprint(i: int) -> Rect:
+        rows, px = sizes[i]
+        w, h = extent(rows, px, font)
+        cx, cy = cands[i].anchor
+        return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+
+    # Texts on screen together must not touch (diagonal neighbours): the later one gets smaller, else it is left out.
+    for _ in range(200):
+        pair = next(
+            (
+                (i, j)
+                for i in sizes
+                for j in sizes
+                if i < j and _together(cands[i], cands[j]) and not _clear(footprint(i), footprint(j))
+            ),
+            None,
+        )
+        if pair is None:
+            break
+        j = pair[1]
+        rows, px = sizes[j]
+        cy = cands[j].anchor[1]
+        smaller = _fit(
+            str(cands[j].cue["text"]), lang, font, floor, px - 1, MAX_WIDTH, 2 * min(cy - floor_y, ceil_y - cy)
+        )
+        if smaller is None:
+            del sizes[j]
+            result.skipped.append(cands[j].skip("no_fit"))
+        else:
+            sizes[j] = smaller
+
+    regions: set[Region] = set()
+    for i in sorted(sizes):
+        x = cands[i]
+        rows, px = sizes[i]
+        region, blur = None, None
+        if mode == "blur" and fps is not None:
+            near = [y.proj for y in cands if y.id != x.id and _together(x, y)]
+            near += [
+                project(nb, layout, src_size)
+                for bs, be, nb, _ in x.cue.get("beside") or []
+                if bs < x.end and be > x.start
+            ]
+            region = source_region(x.proj, layout, near)
+            if region is None:
+                result.skipped.append(x.skip("cropped"))
+                continue
+            if region not in regions and len(regions) >= MAX_REGIONS:
+                result.skipped.append(x.skip("too_many_regions"))
+                continue
+            regions.add(region)
+            blur = blur_record(region, x.first, x.stop)
+        cs = (frame_cs(x.first, fps), frame_cs(x.stop, fps)) if fps is not None else (x.first, x.stop)
+        if cs[1] <= cs[0]:
+            result.skipped.append(x.skip("no_time"))
+            continue
+        result.draws.append(
+            Draw(
+                id=x.id,
+                line=x.line,
+                state=float(x.cue.get("state", x.cue["start"])),
+                key=f"{x.id}@{x.first}",
+                text="\n".join(rows),
+                rows=tuple(rows),
+                source=x.interval,
+                start=x.start,
+                end=x.end,
+                first=x.first,
+                stop=x.stop,
+                cs=cs,
+                box=x.box,
+                proj=x.proj,
+                anchor=(round(x.anchor[0]), round(x.anchor[1])),
+                px=px,
+                stroke=stroke_for(px),
+                bounds=footprint(i),
+                region=region,
+                blur=blur,
+            )
+        )
+    result.draws.sort(key=lambda d: (d.first, d.anchor[1], d.id))
+    return result
+
+
+# --- ffmpeg -----------------------------------------------------------------------------------------------------------
+
+
+def regions_of(draws: Sequence[Draw]) -> list[tuple[Region, list[tuple[int, int]]]]:
+    """[((x, y, w, h), [(first, stop), ...])]: equal rectangles share one crop and one gate, touching ranges are
+    one range."""
+    by_region: dict[Region, list[tuple[int, int]]] = {}
+    for d in draws:
+        if d.region is not None:
+            by_region.setdefault(d.region, []).append((d.first, d.stop))
+    out = []
+    for region, spans in by_region.items():
+        merged: list[tuple[int, int]] = []
+        for a, b in sorted(spans):
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        out.append((region, merged))
+    return sorted(out, key=lambda r: (r[1][0][0], r[0]))
+
+
+def gate(spans: Sequence[tuple[int, int]]) -> str:
+    """ffmpeg `enable` expression of half-open frame ranges. Numbers only: no text of a video gets in."""
+    return "+".join(f"gte(n,{int(a)})*lt(n,{int(b)})" for a, b in spans)
+
+
+def blur_graph(src: str, dst: str, rects: Sequence[tuple[Region, Sequence[tuple[int, int]]]]) -> list[str]:
+    """Graph parts from [src] to [dst] that soften each rectangle in its frames. Every crop is taken from the clean
+    canvas, so a pixel that two rectangles share is blurred once. Labels come from counters."""
+    if not rects:
+        return []
+    count = len(rects)
+    parts = [f"[{src}]split={count + 1}[base0]" + "".join(f"[roi{i}]" for i in range(count))]
+    for i, ((x, y, w, h), spans) in enumerate(rects):
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        luma, chroma = blur_radii(w, h)
+        on = gate(spans)
+        out = f"[base{i + 1}]" if i + 1 < count else f"[{dst}]"
+        parts.append(f"[roi{i}]crop={w}:{h}:{x}:{y},boxblur={luma}:2:{chroma}:2:enable='{on}'[soft{i}]")
+        parts.append(f"[base{i}][soft{i}]overlay=x={x}:y={y}:enable='{on}':eof_action=pass:repeatlast=0{out}")
+    return parts

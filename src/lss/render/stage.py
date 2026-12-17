@@ -19,7 +19,8 @@ from lss.render.audio import Chooser, Music, duck_gain, pick_sfx, schedule_voice
 from lss.sounds.builtin import builtin_dir
 from lss.sounds.choice import pick
 from lss.sounds.library import DEFAULT_DIR, DIR_ENV, SoundLibrary, locate
-from lss.subs.ass import Layout, build_ass, centred_texts
+from lss.subs import overlay as ov
+from lss.subs.ass import FAMILIES, Layout, build_ass, centred_texts, commentary_colours
 from lss.subs.burned import match_speech, overlay_texts, speech_matches, subject_zones, zones
 from lss.subs.cues import Unit
 from lss.subs.lines import clean_text, is_spoken
@@ -128,6 +129,19 @@ def with_sound(plan: fx.Plan, look: fx.Settings, script: dict, effects: list, cl
         punches = tuple(fx.punch_times(look, clip_sec, sfx=chosen, cuts=plan.cuts))
     shakes = tuple(t for t in fx.shake_times(look, chosen) if t < clip_sec)
     return fx.Plan(cuts=plan.cuts, punches=punches, shakes=shakes, freezes=plan.freezes)
+
+
+def burned_in_mode(request: dict, edit: Edit) -> tuple[str, str]:
+    """(mode, where it came from): the job's own request, else the class as it was when the job chose it, else plain.
+    Resolved once per render from the job folder, never from the live class."""
+    asked = (request.get("captions") or {}).get("burned_in_mode")
+    for value, source in ((asked, "job"), (edit.subtitles.burned_in_mode, "class")):
+        if value is None:
+            continue
+        if value not in ov.MODES:
+            raise RenderError("bad_input", f"burned_in_mode must be one of {', '.join(ov.MODES)}, not {value!r}")
+        return value, source
+    return "plain", "default"
 
 
 def _inside(job_dir: Path, rel: str) -> Path:
@@ -246,17 +260,6 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     clips = job_clips(job_dir, edit)
     look = fx.Settings.of(edit.effects)
     plan = plan_effects(job_dir, clip, look, script, voices, media.duration, timings)
-    effects, sfx_warnings = pick_sfx(
-        fx.align_sfx((script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches),
-        chooser(clips, "sfx", job_dir.name),
-        total,
-        max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
-    )
-    warnings += sfx_warnings
-    plan = with_sound(plan, look, script, effects, media.duration)
-    music = choose_music(script, clips, edit, job_dir.name, warnings)
-    if voices and voices[0].start > 0.3 and script.get("voiceover_at") != "end":
-        warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     caption_lang = script.get("lang") or lang
     # The script's localized, speaker-labelled dialogue replaces the plain translation when there is one; all of it,
     # as it was before the script's draft layering (the schedule below places it with the recorded voice).
@@ -279,8 +282,36 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         narration_text, heard, others, caption_lang, total, once=bool(script.get("voiceover_at"))
     )
     warnings += timetable["warnings"]
+    mode, mode_source = burned_in_mode(request, edit)
+    font = FAMILIES[edit.subtitles.font or "Noto Sans CJK JP"][lang]
+    drawn = ov.plan(
+        [c for c in speech if c.get("boxes")],
+        lang=lang,
+        layout=layout,
+        font=font,
+        size_scale=edit.subtitles.size_scale,
+        fps=media.fps,
+        clip_sec=media.duration,
+        mode=mode if options.get("enabled", True) else "plain",
+        src_size=(media.width, media.height),
+    )
+    plan, suppressed = fx.suppress(plan, look, [(d.start, d.end) for d in drawn.draws])
+    effects, sfx_warnings = pick_sfx(
+        fx.align_sfx((script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches),
+        chooser(clips, "sfx", job_dir.name),
+        total,
+        max_count=next(x for x in (sfx_options.get("max"), edit.sound.sfx_max, 5) if x is not None),
+    )
+    warnings += sfx_warnings
+    plan = with_sound(plan, look, script, effects, media.duration)
+    plan, more = fx.suppress(plan, look, [(d.start, d.end) for d in drawn.draws])
+    suppressed += [x for x in more if x not in suppressed]
+    music = choose_music(script, clips, edit, job_dir.name, warnings)
+    if voices and voices[0].start > 0.3 and script.get("voiceover_at") != "end":
+        warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     warnings += [f"readability: {x}" for x in problems([*speech, *captions], caption_lang, total)]
     fills = speaker_fills(script, dialogue, warnings)
+    palette = commentary_colours([*(fills or {}).values(), edit.subtitles.primary or "", edit.subtitles.accent or ""])
     ass = build_ass(
         speech,
         lang,
@@ -300,6 +331,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         keyword_fx=look.keywords,
         title_fx=look.title,
         subjects=subject_zones(scene, layout),
+        overlays=drawn.draws,
     )
 
     centred = centred_texts(ass, layout)
@@ -340,6 +372,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         moves = {
             "picture": fx.picture_filters(plan, look, ff.WIDTH, layout.video_height),
             "freeze": fx.freeze_graph(plan.freezes, media.fps, "fps", "frozen"),
+            "blurs": ov.regions_of(drawn.draws),  # empty in plain mode: the graph is the one without blur
         }
 
         def encode(video: enc.Encoder) -> str:
@@ -412,6 +445,19 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             "corner_radius_pct": frame[1],
         },
         "effects": plan.record(look),
+        "overlay": {
+            "mode": mode,
+            "mode_source": mode_source,
+            "enabled": bool(options.get("enabled", True)),
+            "fps": [media.fps.numerator, media.fps.denominator],
+            "canvas": [ff.WIDTH, ff.HEIGHT],
+            "picture": [0, layout.top, ff.WIDTH, ff.HEIGHT - layout.bottom],
+            "draws": [d.record() for d in drawn.draws],
+            "skipped": [*skipped_sources(burned), *drawn.skipped],
+            "skipped_counts": _counts([*skipped_sources(burned), *drawn.skipped]),
+            "suppressed_effects": suppressed,
+        },
+        "colours": colour_record(fills, palette),
         "matched_blocks": speech_matches(burned),
         "voiceover_at": script.get("voiceover_at"),
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
@@ -419,8 +465,10 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         "shown": [
             {k: c.get(k) for k in ("start", "end", "text", "line", "source_text")}
             | {"kind": "overlay" if c.get("source") == "overlay" else c.get("kind") or "dialogue"}
+            | ({"draws": [d.key for d in draws_of(c, drawn.draws)]} if c.get("boxes") else {})
             | _colour_record(c, fills)
             for c in [*speech, *captions]
+            if not c.get("boxes") or draws_of(c, drawn.draws)
         ],
         "centred_text": centred,  # the layout check: our texts in the middle of the picture (should be none)
         "checks": checks,
@@ -429,6 +477,54 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     }
     write_atomic(out / "render.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     return result
+
+
+def draws_of(cue: dict, draws: list) -> list:
+    """The draws of one scheduled piece of a translation of burned-in text."""
+    return [
+        d
+        for d in draws
+        if d.line == cue.get("id") and d.start >= float(cue["start"]) - 1e-6 and d.end <= float(cue["end"]) + 1e-6
+    ]
+
+
+def skipped_sources(burned: list[dict] | None) -> list[dict]:
+    """Burned-in texts that get no translation, with the reason (speech, short, readable, no usable translation)."""
+    return [
+        {"id": f"ocr{e.get('id')}", "line": e.get("id"), "start": round(float(e["start"]), 3),
+         "end": round(float(e["end"]), 3), "reason": e.get("reason") or "kept"}
+        for e in burned or []
+        if e.get("action") == "keep"
+    ]  # fmt: skip
+
+
+def _counts(rows: list[dict]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for r in rows:
+        out[r["reason"]] = out.get(r["reason"], 0) + 1
+    return out
+
+
+def colour_record(fills: dict[str, str] | None, palette: dict[str, str]) -> dict:
+    """The fills of every family of text, for render.json: translations of burned-in text white on black, speech
+    one colour per person, commentary ink on a solid box."""
+    from lss.subs.ass import _contrast, _luminance, _rgb
+
+    def ratio(a: str, b: str) -> float:
+        return round(_contrast(_luminance(_rgb(a)), _luminance(_rgb(b))), 2)
+
+    return {
+        "translation": {"fill": "#FFFFFF", "stroke": "#000000", "contrast": ratio("#FFFFFF", "#000000")},
+        "speech": {"people": dict(fills or {})},
+        "commentary": {
+            "ink": palette["ink"],
+            "key": palette["key"],
+            "back": palette["back"],
+            "opacity": 1.0,
+            "contrast": {"ink": ratio(palette["ink"], palette["back"]), "key": ratio(palette["key"], palette["back"])},
+            "reason": palette["reason"],
+        },
+    }
 
 
 def _finite(x: float) -> float | None:

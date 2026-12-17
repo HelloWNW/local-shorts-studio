@@ -1487,7 +1487,7 @@ def write_script(
         ]  # fmt: skip
         evidence = speaker_evidence(cues, t, start, end)
         people, speaker_check = check_speakers(slots, cues, evidence, scene, calls)
-        fills = dialogue_colours(len(people), _colour_style(job_dir), lang, edit.subtitles)
+        fills = dialogue_colours(len(people), _colour_style(job_dir), lang, edit.subtitles, detected=bool(voices))
         for p, colour in zip(people, fills, strict=True):
             p["colour"] = colour
         if len(set(fills)) < len(fills):

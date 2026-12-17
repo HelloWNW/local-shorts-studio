@@ -4,9 +4,10 @@ Burned-in subtitles and titles are found by OCR, not by the vision model. The vi
 had to guess when a text came and went, and its boxes were up to 0.2 of the frame height off. The ocr stage looks at
 every frame of the clip and knows where every text is, and from which frame to which.
 
-Burned-in text is never blurred (owner decision 2026-12-16). A translation of text that is not the speech is drawn on
-top of it in an opaque box; subtitles of the speech and text the viewer reads stay as they are, and our other texts
-keep clear of them.
+A translation of text that is not the speech is drawn over it, centred on the centre of the detected line, in white
+with a black stroke (see [Translation over burned-in text](#translation-over-burned-in-text)); the source text is left
+as it is (`plain`, the default) or softened under the translation (`blur`). Subtitles of the speech and text the
+viewer reads stay as they are, and our other texts keep clear of them.
 
 ## Pipeline
 
@@ -28,9 +29,33 @@ reframe/clip.mp4 --ocr--> ocr/ocr.json --subs--> subs/cues.json `burned_in` --re
   cut off by the frame or looks like a creator's mark (a handle, a web address, a corner watermark) is not covered.
 - **subs and render**: each overlay text is a zone our other texts avoid for exactly its time, following its box (a
   new piece when the box grows or moves). A translation is drawn over the box itself (`lss.subs.burned.overlay_texts`,
-  `lss.subs.ass`); render.json lists it in `translated_text`.
+  `lss.subs.overlay`, `lss.subs.ass`); render.json lists it in `translated_text` and `overlay`.
 
 The vision model only says roughly where the main subject is (`locate` stage, scene.json `subjects`).
+
+## Translation over burned-in text
+
+`lss.subs.overlay.plan` turns the scheduled translations into **draws**, one per line of source text and stretch of
+time in which its box stays the same. The same draws are written to the ASS file, to the ffmpeg graph and to
+`out/render.json` `overlay`.
+
+| Part | Rule |
+|---|---|
+| Mode | `plain` or `blur`: request `captions.burned_in_mode`, else the class (`edit.subtitles.burned_in_mode`), else `plain`. Resolved once per render from the job folder. Captions off: no overlay and no blur. |
+| Centre | The average of the projected left/right and top/bottom edges of the line's box (the clip is scaled to cover 1080x1920 and cropped to the video area): `y = 1920 f + 80` with the 250/90 bands, `1920 f` full screen. Rounded once. Padding, even rounding and clipping the blur never move it. |
+| Text | Bold, white fill, black 4-7 px stroke (8 % of the size), no shadow, no covering box and no clip. 76 px (ja) or 64 px (en) line height times the class's text size, within 52-90 / 44-76. One row, else two balanced rows, else smaller down to 44 / 38 px, else the translation is left out. At most 980 px wide and 12 px from the sides. |
+| Neighbours | Texts on screen together keep 4 px apart: between two translations the room is split at the middle of their centres, a line that stays (kept, speech, false read) is never covered. Diagonal neighbours shrink the later one. Where nothing fits the draw is skipped with the reason `no_fit`; the speaker subtitle at the bottom still appears. |
+| Time | Frames of the clip: a boundary within 0.5 ms of a frame is that frame, otherwise the first frame at or after it. `[first, stop)` everywhere. ASS times are the floor in centiseconds of the frame time (frame 524 at 30 fps is 17.467 s in the JSON and `17.46` in ASS). Nothing is drawn after the last frame of the clip. |
+| Blur | The box plus 4 px, cut back to the middle of the gap to any neighbour, inside the picture, even edges. `crop` -> `boxblur` (two passes, radius 16 % of the height, 4-16, chroma half) -> `overlay` at the same place, gated by `gte(n,first)*lt(n,stop)` on both. All crops come from the clean canvas. A hold is added first, so no blur outlives the picture; rounded corners and libass come after. |
+| Moving picture | A zoom or whip cut, punch-in, shake or freeze whose whole time meets a translation is left out (flash and everything else stay), in both modes: `render.json` `overlay.suppressed_effects`. |
+
+`render.json` `overlay`: `mode`, `mode_source` (`job`, `class`, `default`), `enabled`, `fps` as `[num, den]`, `canvas`,
+`picture`, `draws[]` (id, line, state, piece key, source interval, clip start/end, first/stop frame, ASS centiseconds,
+box, projected box, anchor, rows, `font_px`, `stroke_px`, `text_bounds` and `blur`: null in `plain`, else region, radii,
+passes and gate), `skipped[]` with reasons (`speech`, `false_read`, `cut_off_or_mark`, `part_of_other`,
+`no_usable_translation`, `no_fit`, `cropped`, `no_time`, `too_many_regions`), `skipped_counts` and `suppressed_effects[]`.
+`shown[].draws` links a shown piece to its draws. The quality check (`overlay_geometry`, `overlay_blur`,
+`overlay_omitted`) reads these records; its findings are pipeline faults and cause no text retry.
 
 ## Change detection
 

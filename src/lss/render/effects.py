@@ -12,7 +12,7 @@ with a few effects costs about as much as one without.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -183,6 +183,35 @@ def align_sfx(events: Sequence[Mapping], cuts: Sequence[float], punches: Sequenc
 def shake_times(s: Settings, effects: Iterable[tuple[str, float]]) -> list[float]:
     """The sound effects that shake the picture: every `surprise`, when the class wants it."""
     return sorted(t for category, t in effects if s.shake and category in SHAKE_SFX)
+
+
+# ---------- keeping clear of burned-in text ----------
+def suppress(plan: Plan, s: Settings, protected: Sequence[tuple[float, float]]) -> tuple[Plan, list[dict]]:
+    """The plan without the picture movements (zoom or whip cut, punch-in, shake, freeze) whose whole active time
+    meets a protected time (seconds: a translation of burned-in text and the blur under it are placed on the
+    picture as it is, not on a moving or held one). Flash and everything else stay. Same in plain and blur mode, so
+    the two can be compared. Returns the plan and what was left out."""
+    left_out: list[dict] = []
+
+    def keep(kind: str, times: Sequence[float], length: Callable[[float], tuple[float, float]]) -> tuple[float, ...]:
+        kept = []
+        for t in times:
+            a, b = length(t)
+            if any(a < pe and ps < b for ps, pe in protected):
+                left_out.append({"effect": kind, "time": round(t, 3), "interval": [round(a, 3), round(b, 3)]})
+            else:
+                kept.append(t)
+        return tuple(kept)
+
+    cuts = plan.cuts
+    if s.cut == "zoom":
+        cuts = keep("zoom_cut", plan.cuts, lambda t: (t, t + CUT_ZOOM_SEC))
+    elif s.cut == "whip":
+        cuts = keep("whip_cut", plan.cuts, lambda t: (t - WHIP_SEC, t + WHIP_SEC))
+    punches = keep("punch_in", plan.punches, lambda t: (t, t + PUNCH_IN_SEC + PUNCH_OUT_SEC))
+    shakes = keep("shake", plan.shakes, lambda t: (t, t + SHAKE_SEC))
+    freezes = keep("freeze", plan.freezes, lambda t: (t, t + FREEZE_SEC))
+    return Plan(cuts=cuts, punches=punches, shakes=shakes, freezes=freezes), left_out
 
 
 # ---------- ffmpeg ----------

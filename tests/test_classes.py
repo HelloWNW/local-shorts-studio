@@ -167,12 +167,14 @@ def test_class_colours_font_and_size():
     )
     new = styles(text)
     assert {r[1] for r in new.values()} == {"Noto Serif CJK JP"}
-    assert new["Style: Dialogue"][3] == "&H00302010" and new["Style: Title1"][3] == "&H00908070"
+    assert new["Style: Dialogue"][3] == "&H00302010"  # speech follows the class
     assert new["Style: Dialogue"][5:7] == ["&H28605040"] * 2  # the box keeps its transparency
-    assert new["Style: Narration"][5] == "&H00605040"
-    assert new["Style: Emphasis"][3:6] == plain["Style: Emphasis"][3:6]
+    # Commentary and titles are their own family: dark ink on a solid light box, whatever the class says.
+    for name in ("Narration", "InnerVoice", "Emphasis", "Reaction", "Title1", "Title2"):
+        row = new[f"Style: {name}"]
+        assert row[3:5] == ["&H005C1030"] * 2 and row[5:7] == ["&H004ADCFF"] * 2 and row[15] == "3" and row[17] == "0"
     assert int(new["Style: Dialogue"][2]) == 98 and new["Style: Title1"][2] == plain["Style: Title1"][2]
-    assert "{\\c&H908070&}viewers{\\c}" in text
+    assert "{\\c&H441286&}viewers{\\c}" in text  # the key word is commentary's berry, not the class accent
     assert "Noto Serif," in ass(SubtitleLook(font="Noto Serif CJK JP"), lang="en")
 
 

@@ -15,7 +15,7 @@ from lss.orchestrator.runner import write_json
 from lss.orchestrator.scheduler import downstream
 from lss.orchestrator.stages import PipelineStages
 from lss.qa import feedback
-from lss.qa.content import check_schedule, check_shown, check_story, check_translation
+from lss.qa.content import check_overlay, check_schedule, check_shown, check_story, check_translation
 from lss.qa.finding import finding
 from lss.qa.media import check_media
 from lss.qa.report import summary
@@ -363,3 +363,28 @@ def test_nothing_starts_until_the_check_has_reported_its_rewind(tmp_path, monkey
         worker.start()
         worker.join(20)
     assert done and done[0]["status"] == st.SUCCEEDED and libs.scripts == 2
+
+
+def _draw(i, bounds, frames=(0, 30), blur=None):
+    return {"id": f"ocr{i}", "start": 0.0, "first_frame": frames[0], "stop_frame": frames[1], "text_bounds": bounds,
+            "blur": blur}  # fmt: skip
+
+
+def test_overlay_records_are_checked_when_present():
+    assert check_overlay({}) == []  # older render.json
+    ok = {"mode": "blur", "picture": [0, 0, 1080, 1920], "skipped": [],
+          "draws": [_draw(0, [100, 100, 500, 180], blur={"frames": [0, 30]}),
+                    _draw(1, [100, 200, 500, 280], blur={"frames": [0, 30]})]}  # fmt: skip
+    assert check_overlay({"overlay": ok}) == []
+    bad = {**ok, "mode": "plain", "skipped": [{"id": "ocr9", "reason": "no_fit", "start": 1.0},
+                                              {"id": "ocr8", "reason": "speech", "start": 1.0}]}  # fmt: skip
+    got = check_overlay({"overlay": bad})
+    assert [f["check"] for f in got] == ["overlay_blur", "overlay_blur", "overlay_omitted"]
+    assert [f["severity"] for f in got] == ["fail", "fail", "warn"] and all(f["cause"] == "code" for f in got)
+    touching = {**ok, "draws": [_draw(0, [100, 100, 500, 180], blur={"frames": [0, 30]}),
+                                _draw(1, [100, 150, 500, 230], blur={"frames": [0, 30]})]}  # fmt: skip
+    assert [f["check"] for f in check_overlay({"overlay": touching})] == ["overlay_geometry"]
+    outside = {**ok, "draws": [_draw(0, [-5, 100, 500, 180], blur={"frames": [0, 30]})]}
+    assert [f["check"] for f in check_overlay({"overlay": outside})] == ["overlay_geometry"]
+    moved = {**ok, "draws": [_draw(0, [100, 100, 500, 180], blur={"frames": [0, 29]})]}
+    assert [f["check"] for f in check_overlay({"overlay": moved})] == ["overlay_blur"]

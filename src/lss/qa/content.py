@@ -186,3 +186,48 @@ def check_schedule(render: dict, cues: dict) -> list[dict]:
     for x in render.get("centred_text") or []:
         found.append(finding("centred_text", f"text in the middle of the picture: {x}"))
     return found
+
+
+def check_overlay(render: dict) -> list[dict]:
+    """The draws of translations over burned-in text (render.json `overlay`, absent in older records): each is
+    inside the picture, the picture's own texts do not touch, blur agrees with the draw, and a text that could not be
+    placed is reported. These are faults of the pipeline's geometry, not of a model: no retry of a text stage."""
+    record = render.get("overlay")
+    if not record:
+        return []
+    found = []
+    draws = record.get("draws") or []
+    mode = record.get("mode")
+    left, top, right, bottom = record.get("picture") or [0, 0, 1080, 1920]
+    for d in draws:
+        x1, y1, x2, y2 = d.get("text_bounds") or d.get("projected")
+        if x1 < left or x2 > right or y1 < top or y2 > bottom:
+            found.append(
+                finding("overlay_geometry", f"translation {d['id']} reaches outside the picture", time=d["start"])
+            )
+        blur = d.get("blur")
+        if (mode == "blur") != bool(blur):
+            found.append(finding("overlay_blur", f"{d['id']}: blur does not match mode {mode}", time=d["start"]))
+        elif blur and blur.get("frames") != [d["first_frame"], d["stop_frame"]]:
+            found.append(
+                finding("overlay_blur", f"{d['id']}: blur and text are not on the same frames", time=d["start"])
+            )
+    for i, a in enumerate(draws):
+        for b in draws[i + 1 :]:
+            if a["first_frame"] < b["stop_frame"] and b["first_frame"] < a["stop_frame"]:
+                p, q = a["text_bounds"], b["text_bounds"]
+                if p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]:
+                    found.append(
+                        finding("overlay_geometry", f"translations {a['id']} and {b['id']} overlap", time=a["start"])
+                    )
+    for s in record.get("skipped") or []:
+        if s.get("reason") in ("no_fit", "too_many_regions", "cropped"):
+            found.append(
+                finding(
+                    "overlay_omitted",
+                    f"{s['id']} got no translation ({s['reason']})",
+                    severity=WARN,
+                    time=s.get("start"),
+                )
+            )
+    return found

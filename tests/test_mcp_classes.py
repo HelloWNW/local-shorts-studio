@@ -56,6 +56,11 @@ def test_from_a_held_video_to_a_review(orch, client):
     assert ok(client, "list_reviews")["classes"] == []
     orch.scheduler.drain(orch.store.claim_next)
     assert ok(client, "get_result", job_id="j1")["class_id"] == "cats"
+    assert ok(client, "rerun_job", job_id="j1", burned_in_mode="blur")["status"] == "queued"
+    assert orch.store.require("j1")["request"]["captions"]["burned_in_mode"] == "blur"
+    orch.scheduler.drain(orch.store.claim_next)
+    assert ok(client, "rerun_job", job_id="j1", burned_in_mode="inherit")["status"] == "queued"
+    assert orch.store.require("j1")["request"]["captions"]["burned_in_mode"] is None
 
 
 def test_options_offer_the_sound_categories_and_the_edit_choices(client):

@@ -22,6 +22,7 @@ SOUNDS = "sounds"  # key of the snapshot: the clips its sound selections stood f
 Status = Literal["active", "draft", "disabled", "proposed"]  # proposed: written by the model, not used until set
 JOB_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 MAX_PROPOSED_FROM = 20
+BurnedInMode = Literal["plain", "blur"]  # translation over burned-in text: picture left alone, or source text softened
 FontName = Literal["Noto Sans CJK JP", "Noto Serif CJK JP"]  # each has a Latin sister that other languages get
 COLOUR_PATTERN = r"^#[0-9A-Fa-f]{6}$"
 ColourLimits = {"pattern": COLOUR_PATTERN}
@@ -66,6 +67,7 @@ class SubtitleLook(_Strict):
     outline: Colour | None = None  # outline, or the box behind a text that has one
     accent: Colour | None = None  # first title line, reactions, key words of the narration
     size_scale: float | None = Field(default=None, ge=0.6, le=1.4)  # not the title and the source credit
+    burned_in_mode: BurnedInMode | None = None  # null: inherit (a job may override), then plain
 
 
 class Sound(_Strict):

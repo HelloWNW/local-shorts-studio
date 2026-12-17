@@ -27,7 +27,8 @@ NO_LINKS = "Video links are off (MCP_MEDIA_KEY is not set)."
 EDIT_HELP = (
     "optional edit setup; what is missing comes from the class 'cats'. Parts: voiceover (full or once), "
     "voice {ja, en}; subtitles {font, "
-    "primary, outline, accent, size_scale}; sound {sfx: {category: 'all' or [clip ids]}, sfx_max, sfx_volume, "
+    "primary, outline, accent, size_scale, burned_in_mode (plain or blur behind translated burned-in text)}; "
+    "sound {sfx: {category: 'all' or [clip ids]}, sfx_max, sfx_volume, "
     "duck_db}; music {bgm: {category: 'all' or [clip ids]}, volume, duck_db, fade_sec}; frame {layout: bands "
     "(title above the video) or full_bleed (no title), background, corner_radius_pct}; effects {cut, punch_in "
     "{on, scale, at}, text, keywords, title, shake}; prompts {writer, focus (what the channel is about), persona, "
@@ -285,12 +286,19 @@ def build_server(call: Call, links: MediaLinks | None = None, pages: Mapping[str
         job_id: str,
         class_id: Annotated[str | None, Field(description="force this class; else it is decided")] = None,
         voiceover: Voiceover | None = None,
+        burned_in_mode: Annotated[
+            Literal["inherit", "plain", "blur"] | None,
+            Field(description="translation over burned-in text: plain, blur, or inherit (the class decides)"),
+        ] = None,
     ) -> dict[str, Any]:
-        """Edit a held, rejected or failed job again. Voiceover can switch between full and once.
-        The new video replaces the old one and waits for review."""
+        """Edit a held, rejected or failed job again. Voiceover can switch between full and once; burned_in_mode
+        picks plain or blur behind the translation of burned-in text. The new video replaces the old one and waits
+        for review."""
         body = {} if class_id is None else {"class_id": _class(class_id)}
         if voiceover is not None:
             body["voiceover"] = voiceover
+        if burned_in_mode is not None:
+            body["captions"] = {"burned_in_mode": None if burned_in_mode == "inherit" else burned_in_mode}
         return ask("POST", f"/jobs/{_checked(job_id)}/rerun", body)
 
     @mcp.tool(annotations=read_only)

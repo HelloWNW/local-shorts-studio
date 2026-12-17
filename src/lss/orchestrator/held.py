@@ -27,7 +27,13 @@ def decision(job_dir: Path) -> dict:
 
 
 def rerun(
-    store: JobStore, jobs_dir: Path, job_id: str, class_id: object = UNCHANGED, *, voiceover: object = UNCHANGED
+    store: JobStore,
+    jobs_dir: Path,
+    job_id: str,
+    class_id: object = UNCHANGED,
+    *,
+    voiceover: object = UNCHANGED,
+    captions: object = UNCHANGED,
 ) -> dict:
     """Queue a finished job again, starting with the class. `class_id` forces a class; None lets the model decide."""
     with store._lock:  # nobody may approve or cancel it in between
@@ -54,6 +60,8 @@ def rerun(
         request = job["request"] if class_id is UNCHANGED else {**job["request"], "class_id": class_id}
         if voiceover is not UNCHANGED:
             request = {**request, "voiceover": voiceover}
+        if captions is not UNCHANGED:  # a patch: the other caption options stay, null clears the override
+            request = {**request, "captions": {**(request.get("captions") or {}), **captions}}
         return store.update(
             job_id,
             status=st.QUEUED,

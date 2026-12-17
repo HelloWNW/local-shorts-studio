@@ -33,6 +33,7 @@ LATIN_LANGS = {"en", "es", "fr", "de", "it", "pt", "nl", "tr", "pl", "sv", "id",
 MIN_LETTERS, MIN_TEXT_SEC = 2, 0.6
 
 ZONE_PAD_Y = 0.012  # of the frame: room above and below a text box (outline, shadow)
+SAME_BOX = 0.001  # of the frame: boxes closer than this are the same
 MOVE = 0.03  # of the frame: a box edge that moves further than this starts a new zone
 
 
@@ -266,6 +267,25 @@ def _pieces(entry: Mapping) -> list[tuple[float, float, list[float]]]:
     return out
 
 
+def active_boxes(entry: Mapping) -> list[tuple[float, float, list[float]]]:
+    """(start, end, box) of the stretches in which the line's own box stays the same: each stored box holds from its
+    time until the next stored one (the OCR writes a frame on both sides of a change). Equal neighbours are one.
+    Nothing is grown or merged: the centre of a translation follows the line, not the union of its states."""
+    frames = sorted(entry.get("frames") or [], key=lambda f: f["t"])
+    if not frames:
+        return [(float(entry["start"]), float(entry["end"]), [float(x) for x in entry["box"]])]
+    out: list[tuple[float, float, list[float]]] = []
+    for i, f in enumerate(frames):
+        a = float(entry["start"]) if i == 0 else float(f["t"])
+        b = float(entry["end"]) if i == len(frames) - 1 else float(frames[i + 1]["t"])
+        box = [float(x) for x in f["box"]]
+        if out and all(abs(p - q) <= SAME_BOX for p, q in zip(out[-1][2], box, strict=True)):
+            out[-1] = (out[-1][0], b, out[-1][2])
+        else:
+            out.append((a, b, box))
+    return out
+
+
 def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float) -> list[dict]:
     """Our translations of the overlay text, whole ({start, end, limit, text, source_text, source: "overlay", boxes}):
     drawn over the original, from the moment it (or the state of a text that grows line by line) is fully on screen,
@@ -287,15 +307,16 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
                     "source_text": src,
                     "source": "overlay",
                     "id": e.get("id"),
-                    "boxes": _pieces(e),
+                    "state": round(a, 3),
+                    "boxes": active_boxes(e),
                 }
             )
     for c in out:  # the other texts of the picture at the same time: a box keeps its margin off them
         beside = [
-            (x, y, box)
+            (x, y, box, e.get("id"))
             for e in entries or []
             if e.get("id") != c["id"]
-            for x, y, box in _pieces(e)
+            for x, y, box in active_boxes(e)
             if x < c["end"] and y > c["start"]
         ]
         if beside:

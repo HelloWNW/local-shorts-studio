@@ -59,10 +59,10 @@ def test_places(code, matched):
             assert all(y >= bottom if kind == "Dialogue" else y <= top for y in ys)
         assert not centred_texts(ass, layout)
         if code == "DY-ODN9v5hh":
-            assert r"\p1" in ass and "アウディ" in ass and "blur" not in ass
+            assert ",Replacement," in ass and "アウディ" in ass and r"\p1" not in ass and r"\clip" not in ass
             assert rf"\pos(540,{round(layout.y((0.2521 + 0.3708) / 2))})" in ass
         if code == "Dg1V7Gfhxbj":
-            assert r"\p1" not in ass
+            assert ",Replacement," not in ass
 
 
 def test_source_only_at_the_same_time():
@@ -85,6 +85,7 @@ def test_class_inherits_voiceover_and_can_reset_to_full():
     assert Edit().over(base).voiceover == "once"
     assert Edit(voiceover="full").over(base).voiceover == "full"
     assert render_options()["voiceover"] == ["full", "once"]
+    assert render_options()["burned_in_mode"] == ["plain", "blur"]
 
 
 @pytest.mark.parametrize(

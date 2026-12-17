@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from lss.classes.model import ID_PATTERN, Voiceover
+from lss.classes.model import ID_PATTERN, BurnedInMode, Voiceover
 
 TARGET_LANGS = ("ja", "en")  # prototype; every language-specific rule is keyed by target_lang
 TargetLang = Literal["ja", "en"]
@@ -33,6 +33,9 @@ class Captions(_Strict):
     enabled: bool = True
     style: Literal["standard", "emphasis"] = "standard"
     position: Literal["auto", "top", "bottom"] = "auto"
+    burned_in_mode: BurnedInMode | None = Field(
+        default=None, description="translation over burned-in text: plain or blur; null: the class decides"
+    )
 
 
 class Narration(_Strict):
