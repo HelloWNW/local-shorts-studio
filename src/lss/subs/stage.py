@@ -23,11 +23,12 @@ from lss.subs.burned import (
     readable,
     speech_matches,
     translated,
+    versions,
     zones,
 )
 from lss.subs.burned import units as overlay_units
 from lss.subs.cues import Unit, build_cues, units_in_clip
-from lss.subs.lines import LineRules, rules_for, split_text
+from lss.subs.lines import LineRules, rules_for
 from lss.subs.pieces import cut_all
 from lss.subs.place import attach_speech, group_captions
 from lss.subs.restore import Restored, pair, restore, sentences_in_clip, views_of
@@ -239,19 +240,17 @@ def run_subs(
 def placed_cues(p: Placed, text: str, source: str, rules: LineRules) -> list[dict]:
     """The cues of one placed sentence: its translation cut by the line rules, the pieces sharing the chosen window by
     length. The window is locked: no neighbour borrows from it and nothing is stretched (rule a-c, docs/restore.md)."""
-    pieces = split_text(text, rules)
-    total = sum(len(x) for x in pieces)
-    out, done = [], 0
-    for x in pieces:
-        a = p.start + (p.end - p.start) * done / total
-        done += len(x)
-        b = p.start + (p.end - p.start) * done / total
-        out.append(
-            {"start": round(a, 3), "end": round(b, 3), "text": x, "source_text": source}
-            | ({"voice": p.sentence.voice} if p.sentence.voice else {})
-            | {"placement": p.id}
-        )
-    return out
+    return [
+        {
+            "start": round(p.start, 3),
+            "end": round(p.end, 3),
+            "text": text,
+            "source_text": source,
+            "placement": p.id,
+            "locked": True,
+        }
+        | ({"voice": p.sentence.voice} if p.sentence.voice else {})
+    ]
 
 
 def placed_zones(records: list[dict], layout: Layout, pad: float = 0.03) -> list[tuple]:
@@ -278,6 +277,10 @@ def placement_records(placed: list[Placed], rows, texts: dict[int, str], beside_
                 "kind": "matched_speech",
                 "sentence_id": s.id,
                 "parent_id": s.parent if s.parent is not None else s.id,
+                "piece_ordinal": s.ordinal,
+                "word_span": list(s.word_span) if s.word_span is not None else None,
+                "estimated_timing": s.estimated,
+                "case14": any(c.case14 for c in p.claims),
                 "case": p.case,
                 "line": p.members[0] if p.members else p.id,
                 "members": p.members,
@@ -344,9 +347,8 @@ def _run_restored(
     except SubsError:
         cached = None
     restored: Restored = restore(sents, claims, use_chat, clip=(start, end), cached=cached)
-    pieces, prows = cut_all(sents, restored.rows)  # each display piece is paired and placed on its own
-    piece_claims = pair(pieces, views)
-    claimed = {c.view.key[0] for cl in piece_claims.values() for c in cl}
+    pieces, prows, piece_claims = cut_all(sents, restored.rows, claims)
+    claimed = {c.view.key for cl in claims.values() for c in cl}
     whole = {s.id: restored.rows[s.id].text for s in sents}
     in_pieces = {p.parent for p in pieces if sum(q.parent == p.parent for q in pieces) > 1}
     placed = place_sentences(
@@ -356,15 +358,16 @@ def _run_restored(
     burned = []
     for e in entries:
         e = dict(e)
-        if e.get("id") in claimed:
+        owned = [round(a, 3) for a, _, _, _ in versions(e) if (e.get("id"), round(a, 3)) in claimed]
+        if owned:
+            e["claimed_states"] = owned
+        if owned and len(owned) == len(versions(e)):
             e.update(action="keep", reason="speech", text=None)
         elif e["action"] == "translate":
-            if readable(e["source_text"], lang):
-                e["action"] = "keep"
-            else:
-                e["min_sec"] = min_sec
-                if not any(live(e)):
-                    e.update(action="keep", reason="unpaired_too_short", text=None)
+            e["readable_states"] = [round(a, 3) for a, _, src, _ in versions(e) if readable(src, lang)]
+            e["min_sec"], e["clip_end"] = min_sec, end - start
+            if not any(live(e)):
+                e.update(action="keep", reason="unpaired_too_short", text=None)
         burned.append(e)
 
     texts: dict[int, str] = {}

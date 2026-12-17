@@ -409,15 +409,15 @@ def speech(i, text, start, end, placement, box=(0.3, 0.6, 0.7, 0.65)):
     return {**cue(i, box, text, start, end), "placement": placement, "person": "A"}
 
 
-def test_speech_that_would_overlap_goes_right_next_to_the_earlier_one_with_the_real_size():
+def test_speech_that_overlaps_goes_directly_below_the_earlier_one_never_beside_it():
     one = speech(1, "外国語です", 0.0, 2.0, "s1")
     two = speech(2, "こんにちは世界", 1.0, 3.0, "s2")
     got = {d.placement: d for d in draws([one, two]).draws}
     first, later = got["s1"], got["s2"]
     assert not first.shifted and later.shifted
-    assert first.anchor[0] == round(0.5 * WIDTH)  # the earlier one stays centred
-    assert later.bounds[0] >= first.bounds[2] + ov.GAP - 1e-6  # right next to it: no overlap
-    assert later.anchor[1] == first.anchor[1]
+    assert first.anchor == (round(0.5 * WIDTH), 1200)  # the earlier one stays centred on its anchor
+    assert later.anchor[0] == first.anchor[0]  # same column: not left or right
+    assert later.bounds[1] >= first.bounds[3] + ov.GAP - 1e-6  # directly below, no overlap
 
 
 def test_speech_that_does_not_overlap_in_time_stays_centred():
@@ -427,8 +427,68 @@ def test_speech_that_does_not_overlap_in_time_stays_centred():
     assert not got["s1"].shifted and not got["s2"].shifted and got["s2"].anchor[0] == round(0.5 * WIDTH)
 
 
-def test_a_shifted_translation_goes_to_the_left_when_the_right_has_no_room():
-    one = speech(1, "外国語です" * 3, 0.0, 2.0, "s1", (0.7, 0.6, 0.95, 0.65))
-    two = speech(2, "こんにちは", 0.5, 2.0, "s2", (0.7, 0.6, 0.95, 0.65))
+def test_a_shifted_translation_goes_above_when_there_is_no_room_below():
+    low = (0.3, 0.94, 0.7, 0.98)
+    one = speech(1, "外国語です", 0.0, 2.0, "s1", low)
+    two = speech(2, "こんにちは", 0.5, 2.0, "s2", low)
     got = {d.placement: d for d in draws([one, two]).draws}
-    assert got["s2"].shifted and got["s2"].bounds[2] <= got["s1"].bounds[0] - ov.GAP + 1e-6
+    assert got["s2"].shifted and got["s2"].bounds[3] <= got["s1"].bounds[1] - ov.GAP + 1e-6
+    assert got["s2"].anchor[0] == got["s1"].anchor[0]
+
+
+@pytest.mark.parametrize("duration, shifted", [(2.0, False), (2.001, True)])
+def test_restored_collision_uses_actual_voice_overlap(duration, shifted):
+    one = speech(1, "外国語です", 0.0, 5.0, "s1")
+    two = speech(2, "こんにちは", 1.0, 4.0, "s2")
+    one.update(locked=True, voice_interval=[0.0, 1.0 + duration])
+    two.update(locked=True, voice_interval=[1.0, 4.0])
+    got = {d.placement: d for d in draws([one, two]).draws}
+    assert got["s2"].shifted is shifted
+    if shifted:
+        assert got["s1"].end == 5.0
+    else:
+        assert got["s1"].end == 1.0
+        assert got["s1"].stop == got["s2"].first
+
+
+def test_restored_extension_alone_does_not_stack():
+    one = speech(1, "外国語です", 0.0, 5.0, "s1")
+    two = speech(2, "こんにちは", 1.0, 4.0, "s2")
+    one.update(locked=True, voice_interval=[0.0, 0.3])
+    two.update(locked=True, voice_interval=[1.0, 4.0])
+    got = {d.placement: d for d in draws([one, two]).draws}
+    assert got["s1"].end == 1.0 and not got["s2"].shifted
+
+
+def test_restored_long_overlap_replaces_when_neither_vertical_stack_fits():
+    box = (0.3, 0.48, 0.7, 0.52)
+    one = speech(1, "外国語です", 0.0, 5.0, "s1", box)
+    two = speech(2, "こんにちは", 1.0, 5.0, "s2", box)
+    one.update(locked=True, voice_interval=[0.0, 5.0])
+    two.update(locked=True, voice_interval=[1.0, 5.0])
+    got = {d.placement: d for d in draws([one, two], layout=Layout(top=910, bottom=910)).draws}
+    assert got["s1"].end == 1.0
+    assert not got["s2"].shifted and got["s2"].anchor == got["s1"].anchor
+
+
+def test_restored_minimum_tail_ends_at_independent_ocr_translation():
+    one = speech(1, "外国語です", 0.0, 2.0, "s1")
+    one.update(locked=True, voice_interval=[0.0, 0.3])
+    independent = cue(2, (0.1, 0.2, 0.4, 0.25), "こんにちは", 0.5, 2.0)
+    got = draws([one, independent]).draws
+    first = next(d for d in got if d.placement == "s1")
+    second = next(d for d in got if d.line == 2)
+    assert first.end == second.start == 0.5
+    assert first.stop == second.first
+
+
+def test_blocked_restored_translation_replaces_at_its_own_anchor():
+    one = speech(1, "外国語です", 0.0, 5.0, "s1", (0.30, 0.48, 0.70, 0.52))
+    two = speech(2, "こんにちは", 1.0, 5.0, "s2", (0.32, 0.48, 0.72, 0.52))
+    one.update(locked=True, voice_interval=[0.0, 5.0])
+    two.update(locked=True, voice_interval=[1.0, 5.0])
+    got = {d.placement: d for d in draws([one, two], layout=Layout(top=910, bottom=910)).draws}
+    assert got["s1"].end == got["s2"].start == 1.0
+    assert got["s1"].stop == got["s2"].first
+    assert got["s2"].anchor[0] == round(0.52 * WIDTH)
+    assert not got["s2"].shifted

@@ -31,6 +31,34 @@ def block(i, text, a, b, box=(0.3, 0.6, 0.7, 0.65), kind="subtitle"):
             "frames": [{"t": a, "box": list(box)}]}  # fmt: skip
 
 
+def test_restore_rejects_a_lost_repetition_even_when_print_contains_the_word():
+    row, reason = validate_row(
+        {"id": 0, "text": "shits as it hits", "fixes": []},
+        "shits shits as it hits",
+        [{"id": 1, "text": "shits as it hits"}],
+    )
+    assert row is None and reason == "dropped: shits"
+
+
+def test_restore_rejects_reordered_heard_words():
+    row, reason = validate_row(
+        {"id": 0, "text": "second first", "fixes": []}, "first second", [{"id": 1, "text": "first second"}]
+    )
+    assert row is None and reason == "heard words out of order"
+
+
+def test_shared_unspaced_caption_is_partitioned_by_token_offsets():
+    from lss.subs.restore import Sentence
+
+    sents = [
+        Sentence(0, 0, 1, "こんにちは", "ja", "S1", [{"word": "こんにちは", "start": 0, "end": 1}]),
+        Sentence(1, 0.5, 1.5, "ありがとう", "ja", "S2", [{"word": "ありがとう", "start": 0.5, "end": 1.5}]),
+    ]
+    claims = pair(sents, views([block(0, "こんにちはありがとう", 0, 2)]))
+    assert [claims[i][0].text for i in (0, 1)] == ["こんにちは", "ありがとう"]
+    assert all(claims[i][0].case14 for i in (0, 1))
+
+
 def views(blocks):
     return views_of(group_captions(plan({"blocks": blocks}, "", "en")))
 
@@ -64,11 +92,11 @@ def test_sentences_keep_their_words_voice_and_clip_time():
     assert sentences_in_clip({**t, "speechless": True}, 0.0, 20.0) == []
 
 
-def test_word_by_word_captions_pair_with_the_sentence_and_garbled_readings_join_weakly():
+def test_word_by_word_captions_exclude_unmatched_readings():
     [s] = sentences_in_clip(transcript([("S1", WORDS)]), 0, 20)
     claims = pair([s], views(WORD_BY_WORD))[0]
-    assert [c.view.ids[0] for c in claims] == [0, 1, 2, 3, 4, 5]
-    assert [c.weak for c in claims] == [False, False, False, True, True, True]
+    assert [c.view.ids[0] for c in claims] == [0, 1, 2]
+    assert all(not c.weak for c in claims)
 
 
 def test_a_caption_outside_the_voice_or_a_note_is_not_speech():
@@ -134,7 +162,7 @@ def test_a_cached_answer_is_reused_for_the_same_input_only():
     chat = Chat()
     again = restore(sents, claims, chat, cached=first.record())
     assert again.status == "cached" and chat.calls == []
-    changed = restore(sents, pair(sents, views(WORD_BY_WORD[:3])), Chat(good), cached=first.record())
+    changed = restore(sents, pair(sents, views(WORD_BY_WORD[:2])), Chat(good), cached=first.record())
     assert changed.status == "ok"
 
 
@@ -158,9 +186,9 @@ def rows_of(sents):
 def test_rule_a_word_by_word_print_is_placed_on_the_mean_of_its_lines_for_the_voice_time():
     sents = sentences_in_clip(transcript([("S1", WORDS)]), 0, 20)
     [p] = place_sentences(sents, pair(sents, views(WORD_BY_WORD)), rows_of(sents), 20.0)
-    # the window ends when the last printed reading is gone
-    assert (p.case, p.start, p.end) == ("a", 0.0, 1.15) and p.members == [0, 1, 2, 3, 4, 5]
-    assert p.anchor[0] == pytest.approx((5 * 0.5 + 0.45) / 6) and p.anchor[1] == pytest.approx((5 * 0.625 + 0.63) / 6)
+    assert (p.case, p.start, p.end) == ("a", 0.0, 1.04) and p.members == [0, 1, 2]
+    assert p.anchor[0] == pytest.approx((2 * 0.5 + 0.45) / 3)
+    assert p.anchor[1] == pytest.approx((2 * 0.625 + 0.63) / 3)
 
 
 def test_rule_b_a_full_long_caption_keeps_its_own_time_and_place():
@@ -218,10 +246,10 @@ def _sample(n):
 @pytest.mark.skipif(SAMPLES is None or not (SAMPLES / "19" / "ocr.json").exists(), reason="no sample data")
 def test_sample_19_six_sentences_all_rule_a_on_the_mean_of_their_lines():
     _, _, placed = _sample("19")
-    assert [p.case for p in placed] == ["a"] * 6 and placed[0].members == [0, 1, 2, 3, 4, 5]
-    assert placed[0].anchor == pytest.approx((0.479167, 0.504250), abs=1e-6)
-    assert (placed[0].start, placed[0].end) == (0.0, 1.15)
-    assert sorted(i for p in placed for i in p.members) == [i for i in range(27) if i not in (21, 22, 23, 24)]
+    assert [p.case for p in placed] == ["a"] * 6 and placed[0].members == [0, 1, 2]
+    assert placed[0].anchor == pytest.approx((0.4987666667, 0.5006833333), abs=1e-6)
+    assert (placed[0].start, placed[0].end) == (0.0, 1.04)
+    assert sorted(i for p in placed for i in p.members) == [i for i in range(27) if i not in (3, 4, 5, 21, 22, 23, 24)]
 
 
 @pytest.mark.skipif(SAMPLES is None or not (SAMPLES / "21" / "ocr.json").exists(), reason="no sample data")
@@ -230,27 +258,29 @@ def test_sample_21_twenty_four_b_and_four_a_with_the_shared_caption_split():
     cases = [p.case for p in placed]
     assert cases.count("b") == 24 and cases.count("a") == 4
     by = {p.sentence.id: p for p in placed}
-    # a second on screen; each starts with its voice (the second one is shifted beside the first in the render)
-    assert by[17].end == pytest.approx(31.74) and by[18].start == pytest.approx(31.64)
+    # The owner's tail-cut rule ends s17's extension when s18 starts.
+    assert by[17].end == pytest.approx(31.64) and by[18].start == pytest.approx(31.64)
     assert by[0].anchor == pytest.approx((0.49905, 0.6896), abs=1e-6)
 
 
-def test_a_translation_stays_a_second_and_nothing_replaces_it_but_the_later_one_is_marked_shifted():
+def test_minimum_tail_ends_at_next_translation_start():
     t = transcript([("S1", [("Hi", 0.0, 0.3)]), ("S1", [("Yes", 0.5, 0.8)]), ("S2", [("There", 5, 5.3)])])
     sents = sentences_in_clip(t, 0, 20)
     bl = [block(0, "Hi", 0.0, 0.3), block(1, "Yes", 0.5, 0.8), block(2, "There", 5, 5.3, (0.1, 0.2, 0.3, 0.25))]
     one, two, three = place_sentences(sents, pair(sents, views(bl)), rows_of(sents), 20.0)
-    assert (one.start, one.end) == (0.0, 1.0)  # not cut short by the next one: it goes next to it instead
+    assert (one.start, one.end) == (0.0, 0.5)
     assert (two.start, two.end) == (0.5, 1.5) and (three.start, three.end) == (5.0, 6.0)
-    assert [p.shifted for p in (one, two, three)] == [False, True, False]
+    assert [p.shifted for p in (one, two, three)] == [False, False, False]
 
 
-def test_a_shifted_placement_is_not_an_anchor_for_rule_c():
-    t = transcript([("S1", [("Hi", 0.0, 0.3)]), ("S1", [("Yes", 0.5, 0.8)]), ("S1", [("Lost", 3, 3.4)])])
+def test_long_speech_overlap_is_provisionally_excluded_as_a_donor():
+    t = transcript([("S1", [("Hi", 0.0, 3.5)]), ("S2", [("Yes", 0.5, 3.0)]), ("S3", [("Lost", 5, 5.4)])])
     sents = sentences_in_clip(t, 0, 20)
-    bl = [block(0, "Hi", 0.0, 0.3, (0.1, 0.2, 0.3, 0.25)), block(1, "Yes", 0.5, 0.8, (0.1, 0.2, 0.3, 0.25))]
-    placed = place_sentences(sents, pair(sents, views(bl)), rows_of(sents), 20.0)
-    assert placed[2].case == "c" and placed[2].donors == [0]  # the second one sits beside the first: not counted
+    bl = [block(0, "Hi", 0.0, 3.5, (0.1, 0.2, 0.3, 0.25)), block(1, "Yes", 0.5, 3.0, (0.1, 0.2, 0.3, 0.25))]
+    one, two, three = place_sentences(sents, pair(sents, views(bl)), rows_of(sents), 20.0)
+    assert (one.start, one.end) == (0.0, 3.5)
+    assert [p.shifted for p in (one, two)] == [False, True]
+    assert three.case == "c" and three.donors == [0]  # the shifted one is not counted as an anchor
 
 
 def test_a_moving_printed_box_gives_one_average_position():

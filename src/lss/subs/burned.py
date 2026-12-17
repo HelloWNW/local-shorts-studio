@@ -87,11 +87,23 @@ def match_speech(entries: Sequence[dict], speech: Sequence[Unit]) -> list[dict]:
 
 
 def speech_matches(entries: Sequence[dict] | None) -> list[dict]:
-    return [
-        {k: e.get(k) for k in ("id", "start", "end", "source_text")}
-        for e in entries or []
-        if e.get("reason") == "speech"
-    ]
+    out = []
+    for e in entries or []:
+        if e.get("claimed_states"):
+            for a, b, src, _ in versions(e):
+                if round(a, 3) in e["claimed_states"]:
+                    out.append(
+                        {
+                            "id": e.get("id"),
+                            "start": a,
+                            "end": b,
+                            "source_text": src,
+                            "members": [r.get("id") for r in e.get("rows") or []] or [e.get("id")],
+                        }
+                    )
+        elif e.get("reason") == "speech":
+            out.append({k: e.get(k) for k in ("id", "start", "end", "source_text")})
+    return out
 
 
 # --- what to do with each text ---------------------------------------------------------------------------------------
@@ -171,9 +183,17 @@ def live(entry: Mapping) -> list[bool]:
     translated only when it is shown longer than the entry's `min_sec` (strictly); shorter text is only blurred."""
     vs = versions(entry)
     gate = entry.get("min_sec")
-    if gate is None:
-        return [True] * len(vs)
-    return [round((b - a) * 1000) > round(float(gate) * 1000) for a, b, _, _ in vs]
+    claimed = set(entry.get("claimed_states") or []) | set(entry.get("readable_states") or [])
+    clip_end = entry.get("clip_end")
+    return [
+        round(a, 3) not in claimed
+        and (
+            gate is None
+            or round((min(b, clip_end) if clip_end is not None else b) * 1000) - round(max(0.0, a) * 1000)
+            > round(float(gate) * 1000)
+        )
+        for a, b, _, _ in vs
+    ]
 
 
 def _drop_parts(entries: list[dict]) -> list[dict]:
@@ -358,7 +378,12 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
             continue
         for (a, b, src, text), on in zip(versions(e), live(e), strict=True):
             start, end = max(0.0, a), min(b, duration)
-            if not on or not text or not usable(src, str(text), lang) or end - start < rules.min_sec - 1e-6:
+            if (
+                not on
+                or not text
+                or not usable(src, str(text), lang)
+                or (e.get("min_sec") is None and end - start < rules.min_sec - 1e-6)
+            ):
                 continue
             out.append(
                 {

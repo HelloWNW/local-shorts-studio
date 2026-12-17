@@ -349,6 +349,17 @@ def plan(
             else:
                 cands.append(cand)
 
+    # A restored sentence may extend past its voice for readability, but that tail
+    # ends at the next translated caption, including independent OCR translations.
+    for x in cands:
+        if not x.cue.get("locked") or not x.cue.get("voice_interval"):
+            continue
+        later = [y.start for y in cands if y.cue is not x.cue and y.start > x.start]
+        if later and min(later) >= float(x.cue["voice_interval"][1]):
+            end = min(x.end, min(later))
+            x.end = end
+            x.stop = min(x.stop, frame_at(end, fps) if fps is not None else time_cs(end))
+
     target = target_px(lang, size_scale)
     floor = min(FLOOR_PX.get(lang, 38), target)
     sizes: dict[int, tuple[list[str], int]] = {}
@@ -386,33 +397,66 @@ def plan(
         cx, cy = cands[i].anchor
         return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
 
-    # Speech that would sit on a translation still on screen goes right next to it, the earlier one staying where it is
-    # centred (owner decisions 4 and 14): measured with the real drawn size, on the right, else on the left.
+    # Speech that really overlaps a translation still on screen goes directly above or below it, the earlier one staying
+    # centred on its anchor (owner decisions 4 and 14): measured with the real drawn size, never left or right.
     shifted: set[int] = set()
     for j in sorted(sizes, key=lambda k: (cands[k].first, k)):
-        if not cands[j].cue.get("placement"):
+        if j not in sizes or not cands[j].cue.get("placement"):
             continue
         for i in sorted(sizes, key=lambda k: (cands[k].first, k)):
             if i == j or (cands[i].first, i) > (cands[j].first, j) or not _together(cands[i], cands[j]):
                 continue
             fi, fj = footprint(i), footprint(j)
-            if _clear(fi, fj):
+            if _clear(fi, fj, 0):
                 continue
-            w = fj[2] - fj[0]
-            right, left = WIDTH - SAFE_X - (fi[2] + GAP), fi[0] - GAP - SAFE_X  # room beside the earlier text
-            side = "right" if right >= w or right >= left else "left"
-            room = right if side == "right" else left
-            if w > room:  # smaller, so that it fits beside it
-                cy = cands[j].anchor[1]
-                got = _fit(
-                    str(cands[j].cue["text"]), lang, font, floor, sizes[j][1], room, 2 * min(cy - floor_y, ceil_y - cy)
-                )
+            if cands[i].cue.get("locked") and cands[j].cue.get("locked"):
+                vi = cands[i].cue.get("voice_interval", (cands[i].start, cands[i].end))
+                vj = cands[j].cue.get("voice_interval", (cands[j].start, cands[j].end))
+                overlap_ms = round(max(0.0, min(vi[1], vj[1]) - max(vi[0], vj[0])) * 1000)
+                if overlap_ms <= 2000:
+                    cands[i].end = min(cands[i].end, cands[j].start)
+                    cands[i].stop = min(cands[i].stop, cands[j].first)
+                    if cands[i].stop <= cands[i].first:
+                        del sizes[i]
+                    continue
+                h = fj[3] - fj[1]
+                original = cands[j].anchor
+                blockers = [
+                    k
+                    for k in sizes
+                    if k != j and (cands[k].first, k) < (cands[j].first, j) and _together(cands[k], cands[j])
+                ]
+                for cy in (fi[3] + GAP + h / 2, fi[1] - GAP - h / 2):
+                    cands[j].anchor = (cands[i].anchor[0], cy)
+                    bounds = footprint(j)
+                    if (
+                        bounds[1] >= floor_y
+                        and bounds[3] <= ceil_y
+                        and all(_clear(bounds, footprint(k), 0) for k in blockers)
+                    ):
+                        shifted.add(j)
+                        break
+                else:
+                    cands[j].anchor = original
+                    for k in blockers:
+                        if not _clear(footprint(j), footprint(k), 0):
+                            cands[k].end = min(cands[k].end, cands[j].start)
+                            cands[k].stop = min(cands[k].stop, cands[j].first)
+                            if cands[k].stop <= cands[k].first:
+                                del sizes[k]
+                break
+            h = fj[3] - fj[1]
+            below, above = ceil_y - (fi[3] + GAP), (fi[1] - GAP) - floor_y  # room under and over the earlier text
+            side = "below" if below >= h or below >= above else "above"
+            room = below if side == "below" else above
+            if h > room:  # smaller, so that it fits there
+                got = _fit(str(cands[j].cue["text"]), lang, font, floor, sizes[j][1], MAX_WIDTH, max(room, 1))
                 if got is None:
-                    continue  # no room beside it: the rule below makes the later one smaller, else leaves it out
+                    continue
                 sizes[j] = got
-                w = extent(got[0], got[1], font)[0]
-            cx = fi[2] + GAP + w / 2 if side == "right" else fi[0] - GAP - w / 2
-            cands[j].anchor = (cx, cands[j].anchor[1])
+                h = extent(got[0], got[1], font)[1]
+            cy = fi[3] + GAP + h / 2 if side == "below" else fi[1] - GAP - h / 2
+            cands[j].anchor = (cands[j].anchor[0], cy)
             shifted.add(j)
 
     # Texts on screen together must not touch (diagonal neighbours): the later one gets smaller, else it is left out.

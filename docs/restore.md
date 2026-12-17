@@ -1,6 +1,6 @@
 # Restoring the spoken sentence
 
-The subs stage (`lss.subs.stage`) restores every spoken sentence once, translates it once, and puts the translation
+The subs stage (`lss.subs.stage`) restores every spoken sentence once, translates its display pieces, and puts them
 where the viewer already looks. It runs for jobs that have `ocr/ocr.json`; a job without it keeps the old per-cue path.
 
 ## 1. Pair printed lines with sentences (`lss.subs.restore.pair`)
@@ -12,17 +12,16 @@ where the viewer already looks. It runs for jobs that have `ocr/ocr.json`; a job
 - Words are aligned in order (exact, joined/split words, close spellings ≥ 0.80, one article swap). A word may only match
   a spoken word that is in the caption's time (±0.25 s). A caption is accepted when one word matches exactly, or 70% of
   its words are supported with two hits (one exact).
-- One owner per caption (best coverage, exact hits, time fit). A caption that carries two consecutive sentences
-  (`DAMMIT HE GOT ME`) is split between them at the middle of the silence between the voices.
-- A chain of 2–4 unclaimed one-word garbled readings right after a match, inside the sentence's time, is *weak*
-  evidence: it gives geometry (the anchor) and alternative readings, never words.
+- One owner per indivisible caption, ranked first by actual overlap with the sentence. A complete ordered shared
+  caption can be partitioned between sentences and speakers; each participant keeps its voice clock.
+- Unmatched OCR readings are independent print, not speech evidence or anchors. They remain available for blur and
+  the rule-d duration gate.
 
 ## 2. Restore (`lss.subs.restore.restore`)
 
-One text-model call for the whole video (`SYSTEM`/`USER` in the module, JSON schema with the input ids). The speech
-gives the words; print fixes a misheard word (`snuffing` → `stuffing`) and the speech fills what print left out
-(`feminin / feminisi / femiman` → `in a man`). Notes, titles and narration are ignored. Every answer is checked against the
-input (ids, quoted spans, no word nobody said or printed, no heard word dropped without an OCR fix). One full retry; a
+The text model receives batches of up to four parents with print evidence (`SYSTEM`/`USER` in the module). The speech
+gives the words; print can fix a misheard word (`snuffing` → `stuffing`). Notes, titles and unmatched readings are
+ignored. Every answer is checked against the input, including heard word order and repetitions. One retry per batch; a
 row that stays wrong, a missing model or a failed call fall back to the heard sentence. The result is cached in
 `subs/restore.json` (key: prompt version + input), so QA reruns do not call the model again.
 
@@ -40,7 +39,7 @@ An *anchor* is the centre of a printed line's box. If a clip has no anchor at al
 
 ## 4. Records
 
-`subs/cues.json`: `restore` (rows: heard, restored, fixes, status), `placements[]` (one per sentence: `case`,
+`subs/cues.json`: `restore` (rows: heard, restored, fixes, status), `placements[]` (one per piece: `case`,
 `anchor_uv`, `donors`, `members`, window, boxes), `burned_in[]` entries with `reason: speech` (consumed by a sentence)
 or `unpaired_too_short`. `timings.restore_sec`.
 
@@ -53,10 +52,8 @@ Strata text slot; without them the heard text is used).
 ## 6. Overlap, moving boxes, defaults
 
 - A translation starts with the voice, stays at least 1 s and ends with the later of the speech and the printed text.
-- Nothing replaces anything. If a translation would overlap one still on screen, the earlier stays centred and the later
-  is drawn right next to it (right, else left, smaller if needed), measured in the render with the real drawn size
-  (`lss.subs.overlay.plan`, `shifted` in render.json). The same covers two speakers in one printed caption. The stage
-  estimates the same thing (`lss.subs.anchor.mark_shifted`) so that shifted placements are never anchors for rule c.
+- The owner requires extensions to end when the next translation starts; real voice overlap of at most two seconds
+  replaces the older text, while longer overlap stacks vertically. The measured collision resolver is still pending.
 - A moving printed box gives one average position for speech placed on it (rule b).
 - A sentence with no printed text anywhere in the clip is centred at `translate.speech_default_y` (0.72 of the height).
 - Speech already in the output language is only blurred.
@@ -65,10 +62,8 @@ Strata text slot; without them the heard text is used).
 
 ## 7. Display pieces
 
-After the restore, each restored sentence is cut into display pieces at the places of the old ASR cues
-(`lss.subs.pieces`, rules of `lss.asr.segment.build_cues`: clause punctuation or a pause of 0.4 s or more, at most 2
-lines and 7 s, pieces under 0.8 s merged). The restored words get the times of the heard words they match (the others
-are spread between their neighbours); each heard word goes to the piece that holds its time. A piece is then paired
-with the printed lines, translated (the whole restored sentence goes along as `whole_sentence` context), placed by
-rules a-d on its own and drawn on its own. A sentence that fits one cue stays one piece. `placements[]` names the
-sentence of a piece in `parent_id`; `sentence_id` is the piece. Sample 03 (one 17 s sentence) gives 3 pieces.
+After restoration, a parent with owned print is cut once per caption block; its claims remain attached through
+translation and placement. The restored tokens are assigned in order, including corrections and repetitions. Without
+print, `lss.asr.segment.build_cues` uses punctuation, pauses, length and duration. A split piece carries the complete
+restored sentence as translation context. `placements[]` records `parent_id`, sequential `sentence_id`, ordinal,
+word span, state keys and members. Sample 03 has five printed-caption pieces; its no-print control has three.

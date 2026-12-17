@@ -18,6 +18,7 @@ from typing import Any
 from lss import jobscope
 from lss.classes import ClassStore, job_edit
 from lss.classes.model import BUILTIN, SNAPSHOT
+from lss.commentary import commentary_off
 from lss.config import Config, Narration, RenderSettings, TtsSettings
 from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, Cancelled, StageError
 from lss.orchestrator.fit import fit_lines, retime_captions, too_long
@@ -193,6 +194,8 @@ class PipelineStages:
         return order[0], task
 
     def _needs_model(self, name: str, ctx: JobContext) -> bool:
+        if name in ("tts", "fit") and commentary_off(ctx.request, read_json(ctx.dir / "narration" / "script.json")):
+            return False
         if name == "classify":
             return ctx.request.class_id is None
         if name == "highlight":
@@ -419,6 +422,9 @@ class PipelineStages:
         return client, settings
 
     def _tts(self, ctx: JobContext) -> dict:
+        if commentary_off(ctx.request, read_json(ctx.dir / "narration" / "script.json")):
+            self._empty_narration(ctx)
+            return {}
         client, settings = self._voice(ctx)
         if read_json(ctx.dir / "narration" / "script.json").get("lines"):
             self._make_room("tts")
@@ -426,6 +432,9 @@ class PipelineStages:
 
     def _fit(self, ctx: JobContext) -> dict:
         path = ctx.dir / "narration" / "narration.json"
+        if commentary_off(ctx.request, read_json(ctx.dir / "narration" / "script.json")):
+            self._empty_narration(ctx)
+            return {}
         record = read_json(path)
         if not record.get("lines"):
             return {}
@@ -459,6 +468,19 @@ class PipelineStages:
         self._free_tts()  # for the next job's LLM stages, and the checks below
         warnings += self.libs.use("recheck")(ctx.dir, self.slots, [x["i"] for x in fitted["lines"]])
         return {"warnings": warnings}
+
+    def _empty_narration(self, ctx: JobContext) -> None:
+        write_json(
+            ctx.dir / "narration" / "narration.json",
+            {
+                "lang": ctx.request.target_lang,
+                "voice": None,
+                "lines": [],
+                "engine": None,
+                "device": None,
+                "timings": {"total_sec": 0.0, "line_sec": [], "audio_sec": 0.0},
+            },
+        )
 
     def _free_tts(self) -> None:
         """When tts and the text LLM prefer the same GPU, the tts model has to leave before the LLM loads."""

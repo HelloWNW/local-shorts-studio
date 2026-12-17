@@ -14,9 +14,11 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import cache
 from typing import Any
 
 from lss.subs.lines import clean_text, is_spoken
@@ -48,6 +50,9 @@ class Sentence:
     voice: str | None = None
     words: list[dict] = field(default_factory=list)
     parent: int | None = None  # the sentence a display piece was cut from (lss.subs.pieces)
+    ordinal: int = 0
+    word_span: tuple[int, int] | None = None
+    estimated: bool = False
 
 
 def _clean_word(w: str) -> str:
@@ -355,6 +360,7 @@ class Claim:
     alignment: Alignment | None
     weak: bool = False
     shared: bool = False
+    case14: bool = False
 
 
 def _overlap(a0: float, a1: float, b0: float, b1: float) -> float:
@@ -375,30 +381,70 @@ def _rank(v: View, s: Sentence, al: Alignment, spoken: Sequence[Tok]) -> tuple:
     span = _span(al, spoken) or (s.start, s.end)
     near = _overlap(v.start, v.end, *span) / max(1e-6, min(v.end - v.start, span[1] - span[0]))
     mid = abs((v.start + v.end) / 2 - (span[0] + span[1]) / 2)
-    return (round(al.coverage, 6), al.exact, round(near, 6), -round(mid, 6), -s.id)
+    return (
+        round(_overlap(v.start, v.end, s.start, s.end), 6),
+        round(al.coverage, 6),
+        al.exact,
+        round(near, 6),
+        -round(mid, 6),
+        -s.id,
+    )
 
 
-def _split_partition(v: View, sa: list[Tok], sb: list[Tok]) -> tuple[Alignment, Alignment, int] | None:
-    """The printed words of a caption that spans two consecutive sentences as two ordered runs, each saying one of them
-    wholly. Returns (alignment of the first part, of the second, split index)."""
+def _partitions(v: View, candidates: Sequence[Sentence], spoken: Mapping[int, list[Tok]]):
+    """Find a complete ordered partition; a partial match must never steal a straddling line."""
     toks = v.tokens
-    for p in range(1, len(toks)):
-        first, second = toks[:p], toks[p:]
-        w = (v.start, v.end)
-        x, y = align(first, sa, w), align(second, sb, w)
-        if not (accepted(x, first) and accepted(y, second)):
-            continue
-        if len(x.covered) < len(sa) or len(y.covered) < len(sb):  # all the words of each sentence
-            continue
-        if x.matched < len(first) or y.matched < len(second):  # no printed word left over
-            continue
-        return x, y, p
-    return None
+
+    @cache
+    def search(index: int, left: int, previous: int):
+        if left == len(toks):
+            return ()
+        if index == len(candidates):
+            return None
+        best = search(index + 1, left, previous)
+        s = candidates[index]
+        if previous >= 0 and s.start - candidates[previous].end > MAX_SHARED_GAP:
+            return best
+        st = spoken[s.id]
+        if not st:
+            return best
+        for right in range(left + 1, len(toks) + 1):
+            al = align(toks[left:right], st, (v.start, v.end))
+            if not accepted(al, toks[left:right]) or len(al.covered) < len(st) or al.matched < right - left:
+                continue
+            tail = search(index + 1, right, index)
+            if tail is not None:
+                found = ((index, left, right, al), *tail)
+                if best is None or len(found) > len(best):
+                    best = found
+        return best
+
+    found = search(0, 0, -1)
+    if not found or len(found) < 2:
+        return None
+    return (
+        [candidates[i] for i, _, _, _ in found],
+        (0, *(right for _, _, right, _ in found)),
+        [al for _, _, _, al in found],
+    )
+
+
+def _token_slice(text: str, start: int, end: int) -> str:
+    """Slice original print at token offsets, including punctuation and unspaced text."""
+    if UNSPACED.search(text):
+        spans = [(i, i + 1) for i, ch in enumerate(text) if key(ch)]
+    else:
+        spans = [(m.start(), m.end()) for m in re.finditer(r"\S+", text) if key(m.group())]
+    if not spans:
+        return ""
+    lo = 0 if start == 0 else spans[start][0]
+    hi = len(text) if end == len(spans) else spans[end][0]
+    return text[lo:hi].strip()
 
 
 def pair(sentences: Sequence[Sentence], views: Sequence[View]) -> dict[int, list[Claim]]:
     """{sentence id: claims}: which printed texts show each sentence. A caption has one owner; one that carries two
-    consecutive sentences is split between them (`shared`). Garbled readings next to a match join it as `weak`."""
+    consecutive sentences is split between them (`shared`). Unmatched readings remain independent print."""
     spoken = {s.id: spoken_tokens(s) for s in sentences}
     claims: dict[int, list[Claim]] = {s.id: [] for s in sentences}
     taken: set[tuple] = set()
@@ -407,23 +453,22 @@ def pair(sentences: Sequence[Sentence], views: Sequence[View]) -> dict[int, list
 
     for v in eligible:  # shared captions first
         cands = [s for s in ordered if candidate(v, s)]
-        for a, b in zip(cands, cands[1:], strict=False):
-            if b.start - a.end > MAX_SHARED_GAP or not spoken[a.id] or not spoken[b.id]:
-                continue
-            got = _split_partition(v, spoken[a.id], spoken[b.id])
-            if not got:
-                continue
-            x, y, p = got
-            cut = min(max((a.end + b.start) / 2, v.start), v.end)
-            words = v.text.split()
-            if not UNSPACED.search(v.text) and len(words) == len(v.tokens):
-                ta, tb = " ".join(words[:p]), " ".join(words[p:])
-            else:
-                ta, tb = v.text, v.text
-            claims[a.id].append(Claim(v, ta, v.start, cut, x, shared=True))
-            claims[b.id].append(Claim(v, tb, cut, v.end, y, shared=True))
-            taken.add(v.key)
-            break
+        got = _partitions(v, cands, spoken)
+        if not got:
+            continue
+        group, edges, aligned = got
+        case14 = len({s.voice for s in group if s.voice}) > 1
+        times = [
+            v.start,
+            *(min(max((a.end + b.start) / 2, v.start), v.end) for a, b in zip(group, group[1:], strict=False)),
+            v.end,
+        ]
+        for i, (s, al) in enumerate(zip(group, aligned, strict=True)):
+            a, b = (v.start, v.end) if case14 else (times[i], times[i + 1])
+            claims[s.id].append(
+                Claim(v, _token_slice(v.text, edges[i], edges[i + 1]), a, b, al, shared=True, case14=case14)
+            )
+        taken.add(v.key)
 
     for v in eligible:
         if v.key in taken:
@@ -444,54 +489,9 @@ def pair(sentences: Sequence[Sentence], views: Sequence[View]) -> dict[int, list
             claims[s.id].append(Claim(v, v.text, v.start, v.end, al))
             taken.add(v.key)
 
-    _attach_garbled(ordered, eligible, spoken, claims, taken)
     for cl in claims.values():
         cl.sort(key=lambda c: (c.start, c.view.box[1], c.view.box[0]))
     return claims
-
-
-def _attach_garbled(
-    sentences: Sequence[Sentence],
-    views: Sequence[View],
-    spoken: Mapping[int, list[Tok]],
-    claims: dict[int, list[Claim]],
-    taken: set[tuple],
-) -> None:
-    """A run of 2–4 unclaimed one-word readings right after a matched caption, inside the voice interval of the
-    sentence, where some of its words are still unmatched, is weak evidence of that sentence (geometry and
-    alternative readings only). 19: "feminin / feminisi / femiman" for "in a man"."""
-    free = sorted((v for v in views if v.key not in taken and len(v.tokens) == 1), key=lambda v: v.start)
-    for s in sentences:
-        strong = [c for c in claims[s.id] if not c.weak and c.alignment]
-        if not strong:
-            continue
-        covered = set().union(*(c.alignment.covered for c in strong if c.alignment))
-        left = [j for j in range(len(spoken[s.id])) if j not in covered]
-        times = [(spoken[s.id][j].start, spoken[s.id][j].end) for j in left if spoken[s.id][j].start is not None]
-        if not times:
-            continue
-        lo, hi = min(a for a, _ in times), max(b for _, b in times)
-        end = max(c.end for c in strong)
-        chain: list[View] = []
-        for v in free:
-            if v.key in taken or v.start < s.start - 0.15 or v.end > s.end + 0.15:
-                continue
-            if not chain:
-                if -1e-6 <= v.start - end <= 0.12:
-                    chain = [v]
-                continue
-            if -1e-6 <= v.start - chain[-1].end <= 0.12 and _sim(chain[-1].tokens[0], v.tokens[0]) >= 0.6:
-                chain.append(v)
-                if len(chain) == 4:
-                    break
-            else:
-                break
-        if 2 <= len(chain) <= 4 and chain[-1].end - chain[0].start <= 0.75 + 1e-6:
-            run = chain[-1].end - chain[0].start
-            if _overlap(chain[0].start, chain[-1].end, lo, hi) / max(1e-6, min(run, hi - lo)) >= 0.5:
-                for v in chain:
-                    claims[s.id].append(Claim(v, v.text, v.start, v.end, None, weak=True))
-                    taken.add(v.key)
 
 
 # --- restoring the sentence -----------------------------------------------------------------------------------------
@@ -631,13 +631,38 @@ def _grounded(text: str, heard: str, lines: Sequence[Mapping], fixes: Sequence[M
     extra = [k for k in got if k not in allowed]
     if extra:
         return f"added: {' '.join(extra)}"
-    won = set()
+    won: Counter[str] = Counter()
     for f in fixes:
         if f.get("winner") == "ocr":
-            won |= set(printed_tokens(str(f.get("asr") or "")))
-    lost = [k for k in printed_tokens(heard) if k not in got and k not in won]
+            won.update(printed_tokens(str(f.get("asr") or "")))
+    remaining = Counter(got) + won
+    lost = []
+    for k in printed_tokens(heard):
+        if remaining[k]:
+            remaining[k] -= 1
+        else:
+            lost.append(k)
     if lost:
         return f"dropped: {' '.join(lost)}"
+    # Find an ordered embedding, allowing only the explicitly corrected ASR tokens to be skipped.
+    correction_keys = tuple(sorted(won))
+    states = {(0, tuple(won[k] for k in correction_keys))}
+    for token in printed_tokens(heard):
+        next_states = set()
+        for pos, credits in states:
+            try:
+                next_states.add((got.index(token, pos) + 1, credits))
+            except ValueError:
+                pass
+            if token in won:
+                i = correction_keys.index(token)
+                if credits[i]:
+                    left = list(credits)
+                    left[i] -= 1
+                    next_states.add((pos, tuple(left)))
+        states = next_states
+        if not states:
+            return "heard words out of order"
     return None
 
 

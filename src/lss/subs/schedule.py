@@ -338,6 +338,17 @@ def schedule(
         if not c.get("boxes"):
             dialogue.append(c)
             continue
+        if c.get("locked"):
+            a, b = max(0.0, float(c["start"])), min(end, float(c["end"]))
+            if b > a:
+                replacements.append({**c, "start": a, "end": b})
+                if text_size(c["text"]) / (b - a) > fast:
+                    report["fast"].append(
+                        {"kind": "overlay", "start": a, "cps": round(text_size(c["text"]) / (b - a), 1)}
+                    )
+            else:
+                leave(c, "overlay", "no picture time")
+            continue
         limit = min(end, float(c["limit"]))
         got = _place(c["text"], _span(c), limit, [], rules, fast)
         if not got:
@@ -396,6 +407,9 @@ def split(items: Sequence[Mapping], rules: LineRules) -> list[dict]:
     last: tuple[str, float] = ("", -1.0)
     for c in sorted(items, key=lambda c: c["start"]):
         start, end = _span(c)
+        if c.get("locked"):
+            out.append(dict(c))
+            continue
         pieces = split_text(str(c["text"]), rules)
         size, done = sum(map(len, pieces)), 0
         speaker = str(c.get("speaker") or "")

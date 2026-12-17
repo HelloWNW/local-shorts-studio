@@ -190,13 +190,19 @@ def place_sentences(
 
 
 def settle(placed: list[Placed], clip_sec: float) -> list[Placed]:
-    """Owner decision 3: a translation stays at least MIN_ON_SCREEN s. Nothing replaces anything (decision 4 of the
-    open cases): one that would overlap another still on screen is moved next to it by the render, measured with the
-    real drawn size (lss.subs.overlay), and is `shifted` here by an estimate so that it is not counted as an anchor."""
+    """Build requested windows; only the renderer can decide whether a collision cuts one short."""
     order = sorted(placed, key=lambda p: (p.start, p.sentence.id))
-    for p in order:
-        if p.end - p.start < MIN_ON_SCREEN:
-            p.end = min(p.start + MIN_ON_SCREEN, clip_sec) if clip_sec else p.start + MIN_ON_SCREEN
+    for index, p in enumerate(order):
+        voice_end = min(p.sentence.end, clip_sec) if clip_sec else p.sentence.end
+        print_end = max((c.end for c in p.claims), default=voice_end)
+        end = max(voice_end, print_end, p.start + MIN_ON_SCREEN)
+        if clip_sec:
+            end = min(end, clip_sec)
+        # Extensions never survive the next translation start, even at a distant anchor.
+        if index + 1 < len(order):
+            end = min(end, max(voice_end, order[index + 1].start))
+        p.end = max(p.start, end)
+        p.stats.update(voice_end=voice_end, print_end=print_end, requested_end=p.end)
         p.boxes = [[p.start, p.end, b[2], b[3]] for b in p.boxes[:1]]
     return sorted(order, key=lambda p: p.sentence.id)
 
@@ -210,11 +216,14 @@ def mark_shifted(placed: Sequence[Placed], texts: Mapping[int, str] | None = Non
     """Flag the placements that will end up beside an earlier one: on screen together, and their estimated
     rectangles overlap. They are not anchors (rule c never averages them)."""
     order = sorted(placed, key=lambda p: (p.start, p.sentence.id))
+    for p in order:
+        p.shifted = False
     for j, q in enumerate(order):
         if not q.anchor:
             continue
         for p in order[:j]:
-            if not p.anchor or p.end <= q.start:
+            overlap = min(p.sentence.end, q.sentence.end) - max(p.sentence.start, q.sentence.start)
+            if not p.anchor or p.end <= q.start or round(overlap * 1000) <= 2000:
                 continue
             (pw, ph), (qw, qh) = (est_size((texts or {}).get(x.sentence.id) or x.sentence.text) for x in (p, q))
             if abs(p.anchor[0] - q.anchor[0]) < (pw + qw) / 2 and abs(p.anchor[1] - q.anchor[1]) < (ph + qh) / 2:
@@ -237,6 +246,7 @@ def donor_anchor(
             and t.id != s.id
             and fixed[t.id].anchor
             and not fixed[t.id].shifted
+            and not any(c.case14 for c in fixed[t.id].claims)
             and (not same or t.voice == s.voice)
         ]
         before = [p for p in pool if (p.sentence.start, p.sentence.id) < (s.start, s.id)][-DONORS:]

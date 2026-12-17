@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from lss.asr.srt import to_srt
+from lss.commentary import commentary_off
 from lss.qa.report import summary as qa_summary
 
 TTS_CREDIT = "Irodori-TTS (Aratako, MIT)"
@@ -29,10 +30,10 @@ def fingerprint(path: Path) -> dict:
         return {"video_sha256": None, "video_size": None}
 
 
-def credits_for(job_dir: Path) -> list[str]:
+def credits_for(job_dir: Path, *, off: bool = False) -> list[str]:
     """Narration engine and the source clip."""
     out = []
-    if read_json(job_dir / "narration" / "narration.json").get("lines"):
+    if not off and read_json(job_dir / "narration" / "narration.json").get("lines"):
         out.append(f"Narration: {TTS_CREDIT}")
     meta = read_json(job_dir / "src" / "meta.json")
     url = meta.get("webpage_url") or meta.get("url")
@@ -53,8 +54,10 @@ def build_result(job_dir: Path, job: dict) -> dict:
     class_id = job.get("class_id")
     class_version = read_json(job_dir / "classify" / "class_snapshot.json").get("version")
     render = read_json(job_dir / "out" / "render.json")
+    off = commentary_off(req, script) or render.get("voiceover") == "none"
     # Render shows the speaker-labelled dialogue when there is one, else the plain translation (CONTRACTS).
-    shown = script.get("dialogue") or cues.get("cues") or []
+    resolved = [c for c in render.get("shown") or [] if c.get("kind") == "dialogue"]
+    shown = resolved if "shown" in render else script.get("dialogue") or cues.get("cues") or []
     start, end = segment.get("start"), segment.get("end")
     duration = render.get("duration_sec") or render.get("duration")
     if duration is None and start is not None and end is not None:
@@ -73,17 +76,19 @@ def build_result(job_dir: Path, job: dict) -> dict:
         "highlight_reason": segment.get("reason"),
         "subtitles": to_srt(shown) if shown else "",
         "subtitles_lang": cues.get("lang") or req["target_lang"],
-        "narration_script": "\n".join(x["text"] for x in spoken.get("lines") or []),
-        "voiceover": script.get("voiceover"),
-        "voiceover_at": script.get("voiceover_at"),
-        "hook_title": script.get("hook_title") or [],
-        "commentary": [
+        "narration_script": "" if off else "\n".join(x["text"] for x in spoken.get("lines") or []),
+        "voiceover": "none" if off else script.get("voiceover"),
+        "voiceover_at": None if off else script.get("voiceover_at"),
+        "hook_title": [] if off else script.get("hook_title") or [],
+        "commentary": []
+        if off
+        else [
             {k: c.get(k) for k in ("start", "end", "text", "kind", "speaker")}
             for c in script.get("captions") or []
             if c.get("kind") != "narration"  # that text is narration_script
         ],
         "sfx": render.get("sfx") or [],
-        "credits": credits_for(job_dir),
+        "credits": credits_for(job_dir, off=off),
     }
     return {
         "class_id": class_id,

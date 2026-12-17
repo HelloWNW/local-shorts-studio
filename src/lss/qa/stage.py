@@ -11,9 +11,10 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+from lss.commentary import commentary_off
 from lss.qa import feedback
 from lss.qa.content import check_overlay, check_schedule, check_shown, check_story, check_translation, check_voices
-from lss.qa.finding import CODE, FAIL, LLM
+from lss.qa.finding import CODE, FAIL, LLM, finding
 from lss.qa.media import check_media
 from lss.qa.report import PATH
 
@@ -41,7 +42,30 @@ def check_job(job_dir: Path, *, media: Callable[[Path, dict], list[dict]] = chec
     render = _read(job_dir / "out" / "render.json")
     script = _read(job_dir / "narration" / "script.json")
     cues = _read(job_dir / "subs" / "cues.json")
+    request = _read(job_dir / "job.json").get("request") or {}
+    off = commentary_off(request, script) or render.get("voiceover") == "none"
+    if off:
+        script = {
+            **script,
+            "checks": {**(script.get("checks") or {}), "joke": "not_needed"},
+            "lines": [],
+            "captions": [],
+            "hook_title": [],
+        }
+    unexpected = bool(
+        render.get("voice")
+        or render.get("narration_inputs")
+        or render.get("end_hold_sec")
+        or render.get("hook_title")
+        or render.get("voiceover_at")
+        or any(c.get("kind") in ("narration", "reaction", "inner_voice", "emphasis") for c in render.get("shown") or [])
+    )
     return [
+        *(
+            [finding("commentary_off", "commentary or header appeared while commentary was off")]
+            if off and unexpected
+            else []
+        ),
         *media(job_dir / "out" / "final.mp4", render),
         *check_story(script),
         *check_voices(script),

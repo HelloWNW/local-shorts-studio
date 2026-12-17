@@ -141,3 +141,39 @@ def test_speech_reading_time_and_labels():
     pieces = split([{"start": 0.0, "end": 6.0, "text": "あ" * 40, "speaker": "猫"}], rules)
     assert len(pieces) == 2 and "continued" not in pieces[0] and pieces[1]["continued"]
     assert problems([{"start": 0, "end": 0.3, "text": "やあ"}], "ja", 9) == ["dialogue at 0.00 s is up for 0.30 s only"]
+
+
+def test_owned_state_does_not_hide_other_states_or_become_a_caption():
+    from lss.subs.burned import live, speech_matches, units
+
+    entry = {
+        "id": 4,
+        "action": "translate",
+        "kind": "subtitle",
+        "start": 0,
+        "end": 9,
+        "source_text": "second",
+        "min_sec": 3,
+        "clip_end": 9,
+        "claimed_states": [0.0],
+        "states": [{"t": 0, "source_text": "first"}, {"t": 4, "source_text": "second"}],
+    }
+    assert live(entry) == [False, True]
+    assert [u.text for u in units([entry])] == ["second"]
+    assert speech_matches([entry]) == [{"id": 4, "start": 0.0, "end": 4.0, "source_text": "first", "members": [4]}]
+
+
+def test_locked_printed_piece_is_not_split_or_dropped_for_reading_speed():
+    cue = {
+        "start": 0.5,
+        "end": 0.8,
+        "limit": 0.8,
+        "text": "これはとても長い翻訳文です" * 5,
+        "source": "overlay",
+        "boxes": [(0.5, 0.8, [0.2, 0.5, 0.8, 0.6])],
+        "locked": True,
+    }
+    speech, _, report = schedule([], [cue], [], "ja", 2)
+    assert len(speech) == 1 and speech[0]["text"] == cue["text"]
+    assert (speech[0]["start"], speech[0]["end"]) == (0.5, 0.8)
+    assert not report["left_out"] and report["fast"]

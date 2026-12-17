@@ -1,16 +1,12 @@
-"""Display pieces of a restored sentence (owner decision): the restored sentence is cut at the same
-places as the old ASR cues (`lss.asr.segment.build_cues`: clause punctuation or a pause >= 0.4 s, at most 2 lines and
-7 s, pieces shorter than 0.8 s merged), using the word times of the heard words. Each piece is then paired, translated
-(with the whole sentence as context) and placed by rules a-d on its own."""
+"""Cut restored sentences by owned print, or by ASR cue rules without print."""
 
 from __future__ import annotations
 
-from dataclasses import replace
 from difflib import SequenceMatcher
 
 from lss.asr.segment import NO_SPACE_LANGS, build_cues, cap_words
 from lss.subs.cues import clean_text
-from lss.subs.restore import Row, Sentence, key
+from lss.subs.restore import Claim, Row, Sentence, key, spoken_tokens
 
 
 def _tokens(text: str, lang: str | None) -> list[str]:
@@ -75,34 +71,166 @@ def cut(s: Sentence, text: str) -> list[dict]:
     return out
 
 
-def cut_all(sents: list[Sentence], rows: dict[int, Row]) -> tuple[list[Sentence], dict[int, Row]]:
-    """(pieces, rows of the pieces): a sentence that fits one cue stays as it is. Piece ids are new and sequential;
-    `parent` names the sentence a piece comes from."""
+def _printed_cut(s: Sentence, text: str, claims: list[Claim]) -> list[dict]:
+    """Partition heard words monotonically by support and print time, then divide restored tokens once."""
+    tokens = _tokens(text, s.lang)
+    if not tokens:
+        return []
+    times = _times(tokens, s)
+    spoken = spoken_tokens(s)
+    words = s.words
+    virtual = bool(s.words and s.lang in NO_SPACE_LANGS and len(spoken) > len(s.words))
+    if virtual:
+        # Character-level caption cuts can fall inside one ASR word. Interpolate its internal clock,
+        # while retaining each original heard word in only one resulting piece.
+        per_word: dict[int, list] = {}
+        for token in spoken:
+            per_word.setdefault(token.word, []).append(token)
+        virtual_words = []
+        for word_index, group in per_word.items():
+            original = s.words[word_index]
+            step = (original["end"] - original["start"]) / len(group)
+            virtual_words.extend(
+                {
+                    "word": t.key,
+                    "start": original["start"] + i * step,
+                    "end": original["start"] + (i + 1) * step,
+                    "original": word_index,
+                }
+                for i, t in enumerate(group)
+            )
+        words = virtual_words
+        proxy = Sentence(s.id, s.start, s.end, s.text, s.lang, s.voice, words)
+        times = _times(tokens, proxy)
+    if not words:
+        # Without a word clock, estimate token times over the parent; use print edges for internal cuts.
+        step = max(0.0, s.end - s.start) / len(tokens)
+        times = [(s.start + i * step, s.start + (i + 1) * step) for i in range(len(tokens))]
+        words = [{"word": t, "start": a, "end": b} for t, (a, b) in zip(tokens, times, strict=True)]
+    n, k = len(words), len(claims)
+    support = []
+    for c in claims:
+        support.append(
+            {j if virtual else spoken[j].word for j in c.alignment.covered if spoken[j].word >= 0}
+            if c.alignment
+            else set()
+        )
+    # Every word belongs to exactly one successive block. Strong matches outrank timing;
+    # temporal overlap and centre distance break ties such as a repeated printed prefix.
+    scores = []
+    for i, c in enumerate(claims):
+        row = []
+        for w, word in enumerate(words):
+            a, b = word["start"], word["end"]
+            overlap = max(0.0, min(b, c.end) - max(a, c.start))
+            mid = (a + b) / 2
+            distance = max(c.start - mid, mid - c.end, 0.0)
+            row.append((1000 if w in support[i] else 0) + 10 * overlap / max(b - a, 1e-6) - distance)
+        scores.append(row)
+    prefix = [[0.0] for _ in claims]
+    for i in range(k):
+        for score in scores[i]:
+            prefix[i].append(prefix[i][-1] + score)
+    # Prefer nonempty spans when there are enough words; deterministic ties use the earlier cut.
+    dp = {(0, 0): (0.0, [])}
+    for i in range(k):
+        for (blocks, start), (score, boundaries) in list(dp.items()):
+            if blocks != i:
+                continue
+            minimum = start + (1 if n >= k else 0)
+            for end in range(minimum, n + 1):
+                if n - end < (k - i - 1 if n >= k else 0):
+                    continue
+                value = score + prefix[i][end] - prefix[i][start]
+                old = dp.get((i + 1, end))
+                if old is None or value > old[0] + 1e-9:
+                    dp[i + 1, end] = (value, boundaries + [end])
+    edges = [0, *dp[k, n][1]]
+    # Midpoint boundaries map corrections and insertions back to the same ordered word spans.
+    cuts = [s.start]
+    for pos in edges[1:-1]:
+        if pos <= 0:
+            cuts.append(s.start)
+        elif pos >= n:
+            cuts.append(s.end)
+        else:
+            cuts.append((words[pos - 1]["end"] + words[pos]["start"]) / 2)
+    cuts.append(s.end)
+    token_edges = [0]
+    for boundary in cuts[1:-1]:
+        token_edges.append(max(token_edges[-1], sum((a + b) / 2 < boundary for a, b in times)))
+    token_edges.append(len(tokens))
+    out = []
+    for i in range(k):
+        lo, hi = edges[i : i + 2]
+        t0, t1 = token_edges[i : i + 2]
+        part = "".join(tokens[t0:t1]).strip()
+        if not part:
+            # Empty spans remain represented so owned print cannot leak into rule d.
+            part = ""
+        if virtual and lo < hi:
+            start, end = words[lo]["start"], words[hi - 1]["end"]
+        elif s.words and lo < hi:
+            start, end = s.words[lo]["start"], s.words[hi - 1]["end"]
+        elif t0 < t1:
+            start, end = times[t0][0], times[t1 - 1][1]
+        else:
+            start = end = cuts[i]
+        if virtual:
+            heard = [
+                j
+                for j, w in enumerate(s.words)
+                if (cuts[i] <= (w["start"] + w["end"]) / 2 < cuts[i + 1])
+                or (i == k - 1 and (w["start"] + w["end"]) / 2 == cuts[i + 1])
+            ]
+            span = (heard[0], heard[-1] + 1) if heard else (0, 0)
+        else:
+            heard, span = (list(range(lo, hi)) if s.words else []), (lo, hi)
+        out.append(
+            {
+                "start": start,
+                "end": end,
+                "text": part,
+                "heard": heard,
+                "span": span,
+                "estimated": not bool(s.words),
+                "claims": [claims[i]],
+            }
+        )
+    return out
+
+
+def cut_all(
+    sents: list[Sentence], rows: dict[int, Row], claims: dict[int, list[Claim]] | None = None
+) -> tuple[list[Sentence], dict[int, Row], dict[int, list[Claim]]]:
+    """Cut each restored parent by its owned print, or by ASR cue rules when it has none."""
     pieces: list[Sentence] = []
     prows: dict[int, Row] = {}
+    assigned: dict[int, list[Claim]] = {}
     for s in sents:
         row = rows[s.id]
-        got = cut(s, row.text)
-        got = [c for c in got if c["heard"]]
-        if len(got) <= 1:
-            n = len(pieces)
-            pieces.append(replace(s, id=n, parent=s.id))
-            prows[n] = replace(row, id=n)
-            continue
-        for c in got:
+        owned = sorted((claims or {}).get(s.id, []), key=lambda c: (c.start, c.view.box[1], c.view.box[0]))
+        got = _printed_cut(s, row.text, owned) if owned else cut(s, row.text)
+        if not got:
+            got = [
+                {
+                    "start": s.start,
+                    "end": s.end,
+                    "text": row.text,
+                    "heard": list(range(len(s.words))),
+                    "span": (0, len(s.words)),
+                }
+            ]
+        for ordinal, c in enumerate(got):
             n = len(pieces)
             ws = [s.words[i] for i in c["heard"]]
+            span = c.get("span") or ((c["heard"][0], c["heard"][-1] + 1) if c["heard"] else (0, 0))
+            heard = clean_text("".join(w["word"] for w in ws)) if ws else s.text if len(got) == 1 else ""
             pieces.append(
                 Sentence(
-                    n,
-                    ws[0]["start"],
-                    ws[-1]["end"],
-                    clean_text("".join(w["word"] for w in ws)),
-                    s.lang,
-                    s.voice,
-                    ws,
-                    s.id,
+                    n, c["start"], c["end"], heard, s.lang, s.voice, ws, s.id, ordinal, span, c.get("estimated", False)
                 )
             )
-            prows[n] = Row(n, c["text"], pieces[-1].text, [], row.status, row.reason)
-    return pieces, prows
+            prows[n] = Row(n, c["text"], heard, list(row.fixes), row.status, row.reason)
+            assigned[n] = c.get("claims", [])
+    return pieces, prows, assigned

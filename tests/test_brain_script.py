@@ -92,6 +92,12 @@ def _written(lines, **extra):
     }
 
 
+def _off_written():
+    return _written(
+        [], hook_title_1="", hook_title_2="", captions=[], keywords=[], sfx=[], hashtags=["猫", "cat", "video"]
+    )
+
+
 FULL_JA = [_line(1, "猫がバカだって？", "intro"), _line(2, "いや、よく見て。"), _line(3, "悪いのは飼い主！", "outro")]
 
 
@@ -407,15 +413,15 @@ def test_sounds_that_are_not_words_are_no_dialogue(tmp_path):
 
 
 def test_job_request_options(tmp_path):
-    with fake_slots([PLAN, _written([]), _written([]), NOFACT]) as (slots, fake):
+    with fake_slots([PLAN, _off_written(), NOFACT]) as (slots, fake):
         r = write_script(_speechless_job(tmp_path), slots, "ja", voiceover="none", focus="the owner's mistake")
     assert r["voiceover"] == "none" and "The user asked for: the owner's mistake" in fake.prompts()[0]
 
 
-def test_voiceover_none_still_has_captions(tmp_path):
-    with fake_slots([PLAN, _written([]), _written([]), NOFACT]) as (slots, _):
+def test_voiceover_none_has_no_commentary_captions(tmp_path):
+    with fake_slots([PLAN, _off_written(), NOFACT]) as (slots, _):
         r = write_script(_speechless_job(tmp_path), slots, "ja", settings=Narration(voiceover="none"))
-    assert r["lines"] == [] and [c["kind"] for c in r["captions"]] == ["inner_voice", "reaction"]
+    assert r["lines"] == [] and r["captions"] == [] and r["hook_title"] == []
 
 
 def test_clip_times_are_relative_to_the_chosen_segment(tmp_path):
