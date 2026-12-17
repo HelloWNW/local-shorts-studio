@@ -298,6 +298,65 @@ def test_japanese_punctuation_parts_use_proportional_timings_and_keep_claims():
     assert texts == {0: "一、", 1: "二二"} and assigned == {0: [claim], 1: [claim]}
 
 
+def test_japanese_short_source_piece_does_not_inherit_print_or_minimum_extension():
+    from lss.subs.anchor import Placed
+    from lss.subs.lines import rules_for
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _cap_ja_source_windows, placed_cues
+
+    sentence = Sentence(0, 0.0, 0.4, "short", "en", "S1")
+    placed = Placed(sentence, "b", 0.0, 1.15, (0.5, 0.5), "printed_caption", [[0.0, 1.15, [0.2, 0.2, 0.8, 0.3], []]])
+    _cap_ja_source_windows([placed])
+    cue = placed_cues(placed, "長い表示文です", "long printed caption", rules_for("ja"))[0]
+
+    assert placed.end == 0.4 and placed.boxes[0][1] == 0.4
+    assert cue["start"] == 0.0 and cue["end"] == 0.4
+
+
+def test_japanese_source_window_keeps_and_clips_each_box_slice():
+    from lss.subs.anchor import Placed
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _cap_ja_source_windows
+
+    sentence = Sentence(0, 1.0, 3.0, "piece", "en", "S1")
+    placed = Placed(
+        sentence,
+        "b",
+        1.5,
+        3.5,
+        (0.5, 0.5),
+        "printed_caption",
+        [
+            [0.0, 1.75, [0.1, 0.1, 0.2, 0.2], []],
+            [1.75, 2.5, [0.3, 0.3, 0.4, 0.4], []],
+            [2.5, 4.0, [0.5, 0.5, 0.6, 0.6], []],
+        ],
+    )
+
+    _cap_ja_source_windows([placed])
+
+    assert placed.end == 3.0
+    assert placed.boxes == [
+        [1.5, 1.75, [0.1, 0.1, 0.2, 0.2], []],
+        [1.75, 2.5, [0.3, 0.3, 0.4, 0.4], []],
+        [2.5, 3.0, [0.5, 0.5, 0.6, 0.6], []],
+    ]
+
+
+def test_japanese_source_window_does_not_end_before_zero_length_piece_start():
+    from lss.subs.anchor import Placed
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _cap_ja_source_windows
+
+    sentence = Sentence(0, 1.0, 1.0, "piece", "en", "S1")
+    placed = Placed(sentence, "b", 1.5, 2.0, (0.5, 0.5), "printed_caption", [[1.5, 2.0, [], []]])
+
+    _cap_ja_source_windows([placed])
+
+    assert placed.end == placed.start == 1.5
+    assert placed.boxes == []
+
+
 @pytest.mark.parametrize(
     ("answer", "expected_times", "expected_texts"),
     [

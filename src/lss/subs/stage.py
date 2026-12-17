@@ -402,6 +402,22 @@ def placement_records(placed: list[Placed], rows, texts: dict[int, str], beside_
     return out
 
 
+def _cap_ja_source_windows(placed: list[Placed]) -> None:
+    """Keep Japanese pieces on their allocated source clock.
+
+    The general placement rules may extend a window for readability or until
+    its printed caption disappears.  Japanese punctuation parts are already
+    allocated source pieces, so that extension would change their timing.
+    """
+    for p in placed:
+        p.end = max(p.start, min(p.end, p.sentence.end))
+        p.boxes = [
+            [max(start, p.start), min(end, p.end), box, rows_]
+            for start, end, box, rows_ in p.boxes
+            if max(start, p.start) < min(end, p.end)
+        ]
+
+
 def _run_restored(
     job_dir: Path,
     lang: str,
@@ -495,6 +511,8 @@ def _run_restored(
         placed = place_sentences(
             pieces, piece_claims, prows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
         )
+    if lang == "ja":
+        _cap_ja_source_windows(placed)
     clip_sec = end - start
     placed = [p for p in placed if p.sentence.id in texts]  # speech in the output language is not drawn
     mark_shifted(placed, texts)
@@ -503,7 +521,10 @@ def _run_restored(
         row = prows[p.sentence.id]
         if p.anchor is None:  # no printed text anywhere to borrow a place from: the bottom, at the voice time
             unit = Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice)
-            cues += build_cues([unit], [texts[p.sentence.id]], rules, clip_sec)
+            made = build_cues([unit], [texts[p.sentence.id]], rules, clip_sec)
+            cues += made
+            for cue in made:
+                cue["end"] = min(cue["end"], p.end)
         else:
             cues += placed_cues(p, texts[p.sentence.id], row.text, rules)
     cues.sort(key=lambda c: c["start"])
