@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from lss import jobscope
@@ -181,7 +182,11 @@ def speaker_fills(script: dict, dialogue: list[dict], warnings: list[str]) -> di
 
 def _colour_record(c: dict, fills: dict[str, str] | None) -> dict:
     """The speaker and fill of a piece of speech, for render.json."""
-    if not fills or c.get("source") == "overlay" or (c.get("kind") or "dialogue") != "dialogue":
+    if (
+        not fills
+        or (c.get("source") == "overlay" and not c.get("placement"))
+        or (c.get("kind") or "dialogue") != "dialogue"
+    ):
         return {}
     if c.get("runs"):
         return {"runs": [{**r, "colour": fills.get(r.get("person"))} for r in c["runs"]]}
@@ -280,24 +285,37 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     narration_text, others = in_step({**script, "captions": script.get("captions") or []}, voices)
     if "captions" in unplaced:
         others = [c for c in unplaced["captions"] if c.get("kind") != "narration"]
-    heard = [*shown, *overlay_texts(burned, caption_lang, total)] if options.get("enabled", True) else []
-    speech, captions, timetable = schedule(
-        narration_text, heard, others, caption_lang, total, once=bool(script.get("voiceover_at"))
-    )
-    warnings += timetable["warnings"]
+    enabled = bool(options.get("enabled", True))
     mode, mode_source = burned_in_mode(request, edit)
     font = FAMILIES[edit.subtitles.font or "Noto Sans CJK JP"][lang]
-    drawn = ov.plan(
-        [c for c in speech if c.get("boxes")],
-        lang=lang,
-        layout=layout,
-        font=font,
-        size_scale=edit.subtitles.size_scale,
-        fps=media.fps,
-        clip_sec=media.duration,
-        mode=mode if options.get("enabled", True) else "plain",
-        src_size=(media.width, media.height),
-    )
+    fills = speaker_fills(script, dialogue, warnings)
+    placements = {p["id"]: p for p in subs.get("placements") or []} if enabled else {}
+    # Speech that has a printed subtitle goes on it (blurred in blur mode). What cannot be drawn there (no room, the
+    # box is cut off, no time to read it) goes back to the bottom with the rest of the speech, and the original stays.
+    demoted: dict[str, str] = {}
+    for _ in range(len(placements) + 2):
+        heard = [*in_place(shown, placements, demoted), *overlay_texts(burned, caption_lang, total)] if enabled else []
+        speech, captions, timetable = schedule(
+            narration_text, heard, others, caption_lang, total, once=bool(script.get("voiceover_at"))
+        )
+        drawn = ov.plan(
+            [c for c in speech if c.get("boxes")],
+            lang=lang,
+            layout=layout,
+            font=font,
+            size_scale=edit.subtitles.size_scale,
+            fps=media.fps,
+            clip_sec=media.duration,
+            mode=mode if enabled else "plain",
+            src_size=(media.width, media.height),
+        )
+        failed = failed_placements(heard, speech, drawn)
+        if not failed:
+            break
+        demoted |= {k: v for k, v in failed.items() if k not in demoted}
+    warnings += timetable["warnings"]
+    warnings += [f"speech at the bottom, not on its subtitle ({why}): {k}" for k, why in demoted.items()]
+    drawn.draws = [replace(d, fill=(fills or {}).get(d.person) if d.placement else None) for d in drawn.draws]
     plan, suppressed = fx.suppress(plan, look, [(d.start, d.end) for d in drawn.draws])
     effects, sfx_warnings = pick_sfx(
         fx.align_sfx((script.get("sfx") or []) if sfx_options.get("enabled", True) else [], plan.cuts, plan.punches),
@@ -313,7 +331,6 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     if voices and voices[0].start > 0.3 and script.get("voiceover_at") != "end":
         warnings.append(f"the narration starts at {voices[0].start:.1f} s, not at the start of the video")
     warnings += [f"readability: {x}" for x in problems([*speech, *captions], caption_lang, total)]
-    fills = speaker_fills(script, dialogue, warnings)
     palette = commentary_colours([*(fills or {}).values(), edit.subtitles.primary or "", edit.subtitles.accent or ""])
     ass = build_ass(
         speech,
@@ -462,12 +479,18 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
         },
         "colours": colour_record(fills, palette),
         "matched_blocks": speech_matches(burned),
+        "placements": placement_record(subs.get("placements") or [], placements, demoted, drawn, fills),
         "voiceover_at": script.get("voiceover_at"),
         "translated_text": [{"source": r["source_text"], "text": r["text"]} for r in burned or [] if r.get("text")],
         "schedule": {k: timetable[k] for k in ("left_out", "merged", "shortened", "fast", "narration_hidden")},
         "shown": [
             {k: c.get(k) for k in ("start", "end", "text", "line", "source_text")}
-            | {"kind": "overlay" if c.get("source") == "overlay" else c.get("kind") or "dialogue"}
+            | {
+                "kind": "overlay"
+                if c.get("source") == "overlay" and not c.get("placement")
+                else c.get("kind") or "dialogue"
+            }
+            | ({"placement": c["placement"]} if c.get("placement") else {})
             | ({"draws": [d.key for d in draws_of(c, drawn.draws)]} if c.get("boxes") else {})
             | _colour_record(c, fills)
             for c in [*speech, *captions]
@@ -480,6 +503,95 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
     }
     write_atomic(out / "render.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     return result
+
+
+def in_place(shown: list[dict], placements: dict[str, dict], demoted: dict[str, str]) -> list[dict]:
+    """The speech cues that go on their printed subtitle, as overlay cues: the box(es) of the subtitle over time, the
+    other texts of the picture, and the time the original is there as the limit. `cue_ix` finds them again."""
+    out = []
+    for n, c in enumerate(shown):
+        p = placements.get(c.get("placement") or "")
+        if p is None or p["id"] in demoted:
+            continue
+        out.append(
+            {
+                **c,
+                "source": "overlay",
+                "id": p["line"],
+                "state": float(c["start"]),
+                "limit": max(float(c["end"]), float(p["source_interval"][1])),
+                "boxes": [tuple(b[:3]) + (b[3],) for b in p["boxes"]],
+                "beside": [tuple(b) for b in p.get("beside") or []],
+                "cue_ix": n,
+            }
+        )
+    return out
+
+
+READ_TOL = 0.1  # s of a piece that may be left undrawn (frame rounding)
+
+
+def failed_placements(heard: list[dict], speech: list[dict], drawn: ov.Result) -> dict[str, str]:
+    """{placement id: why} for each placement that is not wholly drawn on its subtitle: a piece the schedule left out,
+    a piece without a draw, or a draw that was skipped. All of its pieces go to the bottom then."""
+    wanted: dict[str, set[int]] = {}
+    for c in heard:
+        if c.get("placement"):
+            wanted.setdefault(c["placement"], set()).add(c["cue_ix"])
+    bad: dict[str, str] = {}
+    for s in drawn.skipped:
+        if s.get("placement"):
+            bad.setdefault(s["placement"], str(s["reason"]))
+    got: dict[str, dict[int, list]] = {}
+    for c in speech:
+        if c.get("placement") and c.get("boxes"):
+            got.setdefault(c["placement"], {}).setdefault(c["cue_ix"], []).append(c)
+    for pid, ixs in wanted.items():
+        if pid in bad:
+            continue
+        for ix in ixs:
+            pieces = got.get(pid, {}).get(ix)
+            if not pieces:
+                bad[pid] = "no_time"
+                break
+            if any(
+                sum(d.end - d.start for d in draws_of(c, drawn.draws)) < (c["end"] - c["start"]) - READ_TOL
+                for c in pieces
+            ):
+                bad[pid] = "not_drawn"
+                break
+    return bad
+
+
+def placement_record(
+    found: list[dict], placed: dict[str, dict], demoted: dict[str, str], drawn: ov.Result, fills: dict | None
+) -> list[dict]:
+    """render.json: where each speech message went, `in_place` or `bottom` (with the reason)."""
+    out = []
+    for p in found:
+        mine = [d for d in drawn.draws if d.placement == p["id"]]
+        status = "in_place" if p["id"] in placed and p["id"] not in demoted and mine else "bottom"
+        person = next((d.person for d in mine if d.person), None)
+        out.append(
+            {
+                "id": p["id"],
+                "members": p["members"],
+                "status": status,
+                **(
+                    {"reason": demoted.get(p["id"], "disabled" if not placed else "no_draw")}
+                    if status == "bottom"
+                    else {}
+                ),
+                "source_text": p["source_text"],
+                "printed": p["printed"],
+                "added": p["added"],
+                "ignored": p["ignored"],
+                "person": person,
+                "fill": (fills or {}).get(person) if person else None,
+                "draws": [d.key for d in mine],
+            }
+        )
+    return out
 
 
 def draws_of(cue: dict, draws: list) -> list:

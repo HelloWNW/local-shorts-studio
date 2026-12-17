@@ -1273,24 +1273,24 @@ def _source_cues(job_dir: Path, t: Transcript, start: float, end: float, lang: s
     ready = data.get("lang") == lang and (data.get("localized") or data.get("backend") == "deepl")
     if cues:  # the subs stage keeps the voices apart: each cue brings its own
         found = [(c["start"], c["end"], clean(c.get("source_text") or c["text"]), clean(c["text"]) if ready else None,
-                  c.get("voice")) for c in cues]  # fmt: skip
+                  c.get("voice"), c.get("placement")) for c in cues]  # fmt: skip
     elif t.speechless:
         found = []
     else:
         found = [
-            (max(0.0, c["start"] - start), min(end, c["end"]) - start, c["text"], None, None)
+            (max(0.0, c["start"] - start), min(end, c["end"]) - start, c["text"], None, None, None)
             for c in t.cues
             if c["end"] > start and c["start"] < end
         ]
     if t.language == lang:  # said in the target language already: shown as said
-        found = [(s, e, x, x, v) for s, e, x, _, v in found]
+        found = [(s, e, x, x, v, p) for s, e, x, _, v, p in found]
     out = []
-    for s, e, x, y, own in found:
+    for s, e, x, y, own, place in found:
         if not has_words(x):  # speech recognition writes "..." for sounds that are not words: nothing to show
             continue
         voice = own or voice_of(t, start + s, start + e)
         out.append({"start": round(s, 3), "end": round(e, 3), "source_text": x, "text": y}
-                   | ({"voice": voice} if voice else {}))  # fmt: skip
+                   | ({"voice": voice} if voice else {}) | ({"placement": place} if place else {}))  # fmt: skip
     return out
 
 
@@ -1338,6 +1338,7 @@ def _dialogue(slots, system: dict, material: str, plan: dict, cues: list[dict]):
             "source_text": c["source_text"],
         }
         | ({"voice": c["voice"]} if c.get("voice") else {})
+        | ({"placement": c["placement"]} if c.get("placement") else {})  # drawn on its printed subtitle (render)
         for i, c in enumerate(cues, 1)
     ]
     return out, reply.calls

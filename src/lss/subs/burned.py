@@ -66,6 +66,9 @@ def match_speech(entries: Sequence[dict], speech: Sequence[Unit]) -> list[dict]:
     Split a changing block only when needed, preserving the first full-view time of every remaining state."""
     out = []
     for entry in entries:
+        if entry.get("reason") == "cut_off_or_mark":  # a creator's mark or a cut-off word is never speech
+            out.append(entry)
+            continue
         parts, matched = [], False
         for a, b, src, text in versions(entry):
             heard = [u.text for u in speech if u.start < b and u.end > a]
@@ -190,13 +193,19 @@ def _cross(a: Sequence[float], b: Sequence[float]) -> bool:
 
 def units(entries: Sequence[Mapping]) -> list[Unit]:
     """What to translate of the overlay texts to translate, in their order: each state (else the text), with its
-    first full-view time."""
-    return [
-        Unit(a, b, src, e.get("source_lang"))
-        for e in entries
-        if e["action"] == "translate"
-        for a, b, src, _ in versions(e)
-    ]
+    first full-view time. A caption is one unit (the rows of a title are one text); a printed subtitle completed with
+    the speech (`speech`, lss.subs.place) is one `matched_speech` unit in the voice of its speaker."""
+    out = []
+    for e in entries:
+        if e["action"] != "translate":
+            continue
+        if sp := e.get("speech"):
+            out.append(
+                Unit(sp["start"], sp["end"], sp["text"], sp.get("lang"), voice=sp.get("voice"), kind="matched_speech")
+            )
+            continue
+        out += [Unit(a, b, src, e.get("source_lang"), kind="caption") for a, b, src, _ in versions(e)]
+    return out
 
 
 def needs_translation(ocr: Mapping | None, lang: str) -> bool:
@@ -216,7 +225,14 @@ def translated(entries: Sequence[dict], texts: Sequence[str], lang: str | None =
     out, it = [], iter(texts)
     for e in entries:
         e = dict(e)
-        if e["action"] == "translate":
+        if e["action"] == "translate" and e.get("speech"):
+            text = next(it)
+            if len(_letters(text)) >= MIN_LETTERS:
+                e["text"] = text
+            else:  # nothing usable came back: the printed subtitle stays and the speech goes to the bottom
+                e["action"], e["reason"] = "keep", "speech"
+                e.pop("speech", None)
+        elif e["action"] == "translate":
             got = [(src, next(it)) for _, _, src, _ in versions(e)]
             ok = [text if usable(src, text, lang or "") else None for src, text in got]
             if e.get("states"):
@@ -286,13 +302,41 @@ def active_boxes(entry: Mapping) -> list[tuple[float, float, list[float]]]:
     return out
 
 
+def box_slices(entry: Mapping) -> list[tuple[float, float, list[float], list[list[float]]]]:
+    """(start, end, box, [box of each printed row]) of the stretches in which the text's boxes stay the same. A text of
+    one row has one row box; a caption of several rows (lss.subs.place) has the union as its box."""
+    if entry.get("slices"):
+        return [
+            (float(x["start"]), float(x["end"]), _union(x["boxes"]), [list(map(float, b)) for b in x["boxes"]])
+            for x in entry["slices"]
+        ]
+    return [(a, b, box, [box]) for a, b, box in active_boxes(entry)]
+
+
+def _beside(entries: Sequence[Mapping] | None, skip: set, start: float, end: float) -> list[tuple]:
+    """The other texts of the picture in [start, end): (start, end, box, id). Each row of a caption counts apart."""
+    out = []
+    for e in entries or []:
+        if e.get("id") in skip:
+            continue
+        for x, y, _, rows in box_slices(e):
+            if x < end and y > start:
+                out += [(x, y, box, e.get("id")) for box in rows]
+    return out
+
+
+def own_ids(entry: Mapping) -> set:
+    return {entry.get("id"), *(r.get("id") for r in entry.get("rows") or [])}
+
+
 def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float) -> list[dict]:
     """Our translations of the overlay text, whole ({start, end, limit, text, source_text, source: "overlay", boxes}):
     drawn over the original, from the moment it (or the state of a text that grows line by line) is fully on screen,
-    for as long as it is there. A translation that can't be read in that time is left out."""
+    for as long as it is there. A translation that can't be read in that time is left out. Subtitles completed with
+    the speech are not here: they are speech (`placements`)."""
     rules, out = rules_for(lang), []
     for e in entries or []:
-        if e.get("action") != "translate" or not e.get("box"):
+        if e.get("action") != "translate" or not e.get("box") or e.get("speech"):
             continue
         for a, b, src, text in versions(e):
             start, end = max(0.0, a), min(b, duration)
@@ -308,19 +352,47 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
                     "source": "overlay",
                     "id": e.get("id"),
                     "state": round(a, 3),
-                    "boxes": active_boxes(e),
+                    "boxes": [(x, y, box, rows) if e.get("rows") else (x, y, box) for x, y, box, rows in box_slices(e)],
                 }
             )
     for c in out:  # the other texts of the picture at the same time: a box keeps its margin off them
-        beside = [
-            (x, y, box, e.get("id"))
-            for e in entries or []
-            if e.get("id") != c["id"]
-            for x, y, box in active_boxes(e)
-            if x < c["end"] and y > c["start"]
-        ]
-        if beside:
+        own = next((own_ids(e) for e in entries or [] if e.get("id") == c["id"]), {c["id"]})
+        if beside := _beside(entries, own, c["start"], c["end"]):
             c["beside"] = beside
+    return out
+
+
+def placements(entries: Sequence[Mapping] | None) -> list[dict]:
+    """The printed subtitles completed with the speech, as records for cues.json: where each is (boxes over time, with
+    the box of each row), what it says and why. The cues of the speech carry its `id` (`placement`); the render draws
+    them there, and at the bottom when they cannot be drawn."""
+    out = []
+    for e in entries or []:
+        sp = e.get("speech")
+        if e.get("action") != "translate" or not sp or not e.get("text"):
+            continue
+        out.append(
+            {
+                "id": f"p{e.get('id')}@{round(float(sp['start']) * 1000)}",
+                "kind": "matched_speech",
+                "line": e.get("id"),
+                "members": [r.get("id") for r in e.get("rows") or []] or [e.get("id")],
+                "start": sp["start"],
+                "end": sp["end"],
+                "source_interval": [round(float(e["start"]), 3), round(float(e["end"]), 3)],
+                "source_text": sp["text"],
+                "printed": sp["printed"],
+                "heard": sp["heard"],
+                "added": sp["added"],
+                "ignored": sp["ignored"],
+                "coverage": sp["coverage"],
+                "similarity": sp["similarity"],
+                "voice": sp.get("voice"),
+                "text": e["text"],
+                "boxes": [[a, b, box, rows] for a, b, box, rows in box_slices(e)],
+                "beside": [list(x) for x in _beside(entries, own_ids(e), sp["start"], sp["end"])],
+            }
+        )
     return out
 
 
