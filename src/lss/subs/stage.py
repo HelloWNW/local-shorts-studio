@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for
 from lss.subs.pieces import cut_all
 from lss.subs.place import attach_speech, group_captions
-from lss.subs.restore import Restored, pair, restore, sentences_in_clip, views_of
+from lss.subs.restore import Restored, Sentence, pair, restore, sentences_in_clip, views_of
 from lss.subs.situation import Situation, situation_from
 from lss.subs.translate import (
     Chat,
@@ -46,6 +47,58 @@ from lss.subs.translate import (
 
 class SubsError(RuntimeError):
     retryable = False
+
+
+def _ja_parts(text: str) -> list[str]:
+    """Japanese display parts: punctuation is a boundary but never displayed."""
+    return [p.strip() for p in re.split(r"[、。]", text) if p.strip()]
+
+
+def _expand_ja(pieces, rows, assigned, texts, target):
+    """Allocate each translated Japanese answer over its source piece clock."""
+    if not pieces:
+        return pieces, rows, assigned, texts
+    out, out_rows, out_claims, out_texts = [], {}, {}, {}
+    for p in pieces:
+        answer = texts.get(p.id, "")
+        parts = _ja_parts(answer) if target == "ja" else []
+        if len(parts) <= 1:
+            ident = len(out)
+            q = Sentence(ident, p.start, p.end, p.text, p.lang, p.voice, p.words, p.parent, 0, p.word_span, p.estimated)
+            out.append(q)
+            out_rows[ident] = rows[p.id]
+            out_claims[ident] = assigned.get(p.id, [])
+            out_texts[ident] = answer
+            continue
+        total = sum(len(x) for x in parts)
+        cuts = [p.start]
+        acc = 0
+        for part in parts[:-1]:
+            acc += len(part)
+            cuts.append(p.start + (p.end - p.start) * acc / total)
+        cuts.append(p.end)
+        for ordinal, (part, a, b) in enumerate(zip(parts, cuts[:-1], cuts[1:], strict=True)):
+            ident = len(out)
+            words = [w for w in p.words if min(w["end"], b) > max(w["start"], a)]
+            q = Sentence(ident, a, b, p.text, p.lang, p.voice, words, p.parent, ordinal, p.word_span, p.estimated)
+            claims = [c for c in assigned.get(p.id, []) if min(c.end, b) > max(c.start, a)]
+            out.append(q)
+            out_rows[ident] = rows[p.id]
+            out_claims[ident] = claims
+            out_texts[ident] = part
+        # A printed block may straddle a proportional Japanese boundary. Keep
+        # it claimed by the nearest part rather than dropping it at the strict
+        # overlap check above.
+        linked = {id(c) for group in out_claims.values() if group for c in group}
+        for claim in assigned.get(p.id, []):
+            if id(claim) in linked:
+                continue
+            target_id = min(
+                (q for q in out if q.parent == p.parent and q.start >= p.start and q.end <= p.end),
+                key=lambda q: max(q.start - claim.end, claim.start - q.end, 0.0),
+            ).id
+            out_claims[target_id].append(claim)
+    return out, out_rows, out_claims, out_texts
 
 
 def read_json(path: Path, *, required: bool = False) -> dict | None:
@@ -350,7 +403,6 @@ def _run_restored(
     pieces, prows, piece_claims = cut_all(sents, restored.rows, claims)
     claimed = {c.view.key for cl in claims.values() for c in cl}
     whole = {s.id: restored.rows[s.id].text for s in sents}
-    in_pieces = {p.parent for p in pieces if sum(q.parent == p.parent for q in pieces) > 1}
     placed = place_sentences(
         pieces, piece_claims, prows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
     )
@@ -378,7 +430,7 @@ def _run_restored(
             continue
         else:
             kind = "matched_speech" if p.case in ("a", "b") else "speech"
-            context = whole[p.sentence.parent] if p.sentence.parent in in_pieces else None
+            context = whole.get(p.sentence.parent) if p.sentence.parent is not None else whole.get(p.sentence.id)
             ask.append(
                 (p, Unit(p.start, p.end, row.text, p.sentence.lang, voice=p.sentence.voice, kind=kind, context=context))
             )
@@ -397,6 +449,12 @@ def _run_restored(
         backend = translator.name
         if any(e["action"] == "translate" for e in burned):
             burned = translated(burned, got, lang)
+    # Translation punctuation is a display boundary, not a source timing boundary.
+    if lang == "ja" and texts:
+        pieces, prows, piece_claims, texts = _expand_ja(pieces, prows, piece_claims, texts, lang)
+        placed = place_sentences(
+            pieces, piece_claims, prows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
+        )
     clip_sec = end - start
     placed = [p for p in placed if p.sentence.id in texts]  # speech in the output language is not drawn
     mark_shifted(placed, texts)

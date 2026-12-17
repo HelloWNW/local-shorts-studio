@@ -1,4 +1,4 @@
-"""Cut restored sentences by owned print, or by ASR cue rules without print."""
+"""Cut restored sentences by source speech timing, while retaining print ownership."""
 
 from __future__ import annotations
 
@@ -203,14 +203,21 @@ def _printed_cut(s: Sentence, text: str, claims: list[Claim]) -> list[dict]:
 def cut_all(
     sents: list[Sentence], rows: dict[int, Row], claims: dict[int, list[Claim]] | None = None
 ) -> tuple[list[Sentence], dict[int, Row], dict[int, list[Claim]]]:
-    """Cut each restored parent by its owned print, or by ASR cue rules when it has none."""
+    """Cut each restored parent from source punctuation/pause rules.
+
+    Printed claims are ownership metadata only; they must not determine source
+    boundaries.  Their links are assigned by time after the source cut.
+    """
     pieces: list[Sentence] = []
     prows: dict[int, Row] = {}
     assigned: dict[int, list[Claim]] = {}
     for s in sents:
         row = rows[s.id]
         owned = sorted((claims or {}).get(s.id, []), key=lambda c: (c.start, c.view.box[1], c.view.box[0]))
-        got = _printed_cut(s, row.text, owned) if owned else cut(s, row.text)
+        # Source splitting is independent of printed claims.  In particular, a
+        # sentence with several printed captions but no source pause remains a
+        # single source piece.
+        got = cut(s, row.text)
         if not got:
             got = [
                 {
@@ -232,5 +239,19 @@ def cut_all(
                 )
             )
             prows[n] = Row(n, c["text"], heard, list(row.fixes), row.status, row.reason)
-            assigned[n] = c.get("claims", [])
+            lo, hi = c["start"], c["end"]
+            assigned[n] = [claim for claim in owned if min(claim.end, hi) > max(claim.start, lo)]
+        # Keep every claim linked to its parent even when rounding or a
+        # boundary-touching interval leaves no strict overlap.  Attach such a
+        # claim to the nearest source piece by interval distance.
+        linked = {id(claim) for group in assigned.values() for claim in group}
+        for claim in owned:
+            if id(claim) in linked or not pieces:
+                continue
+            candidates = pieces[-len(got) :]
+            target = min(
+                candidates,
+                key=lambda p: max(p.start - claim.end, claim.start - p.end, 0.0),
+            )
+            assigned[target.id].append(claim)
     return pieces, prows, assigned
