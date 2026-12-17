@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 from lss.config import Config  # noqa: F401  (settings come from the defaults)
+from lss.subs.restore import real_changes
 from lss.subs.stage import run_subs
 from lss.subs.translate import env_chat
 
@@ -75,7 +76,9 @@ def sample_report(n: str, res: dict, ocr: dict, lang: str) -> tuple[str, str]:
     for p in res["placements"]:
         r = rest[p["sentence_id"]]
         printed = "; ".join(f"{i}: {lines[i]['text']}" for i in p["members"] if i in lines) or "–"
-        fixes = "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in r["fixes"]) or "–"
+        fixes = (
+            "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in real_changes(r["fixes"])) or "–"
+        )
         rows.append([
             str(p["sentence_id"]), p["voice"] or "–", f"{p['voice_interval'][0]:.3f}–{p['voice_interval'][1]:.3f}",
             r["heard"], printed, r["text"], fixes, f"{p['start']:.3f}–{p['end']:.3f}",
@@ -126,7 +129,7 @@ def sample_report(n: str, res: dict, ocr: dict, lang: str) -> tuple[str, str]:
     short += table(
         [[str(p["sentence_id"]), p["voice"] or "–", f"{p['voice_interval'][0]:.2f}–{p['voice_interval'][1]:.2f}",
           rest[p["sentence_id"]]["heard"], rest[p["sentence_id"]]["text"],
-          "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in rest[p["sentence_id"]]["fixes"]) or "–"]
+          "; ".join(f"{f['asr'] or '∅'} → {f['ocr'] or '∅'} ({f['winner']})" for f in real_changes(rest[p["sentence_id"]]["fixes"])) or "–"]
          for p in res["placements"]],
         ["#", "voice", "time", "heard (speech)", "restored", "what changed"],
     ) if rows else ["No spoken sentence."]  # fmt: skip
@@ -144,6 +147,7 @@ def main() -> None:
     )
     ap.add_argument("--samples", nargs="*", default=DEFAULT)
     ap.add_argument("--lang", default="ja")
+    ap.add_argument("--tries", type=int, default=3, help="runs per sample while the restore did not fully succeed")
     ap.add_argument("--summary", default="restored-sentences.md")
     a = ap.parse_args()
     found = env_chat()
@@ -153,7 +157,10 @@ def main() -> None:
     summary = ["# Restored sentences", "", "Speech sentence → restored sentence (speech wins; print fixes misheard words, "
                "fills what the speech missed).", ""]  # fmt: skip
     for n in a.samples:
-        res, ocr = run_sample(a.root, a.speakers, n, a.lang, chat)
+        for _ in range(a.tries):  # the text slot sometimes returns a cut-off answer: ask the whole sample again
+            res, ocr = run_sample(a.root, a.speakers, n, a.lang, chat)
+            if res["restore"]["status"] in ("ok", "none", "cached") or chat is None:
+                break
         full, short = sample_report(n, res, ocr, a.lang)
         (a.root / n / "restore-table.md").write_text(full)
         summary.append(short)

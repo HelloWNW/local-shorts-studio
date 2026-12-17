@@ -25,7 +25,7 @@ DONORS = 3  # c: anchors on each side
 UNPAIRED_MIN_SEC = 3.0  # d: shown longer than this (strictly) to be translated
 POINT_W, POINT_H = 0.25, 0.02  # half size of the box a point anchor (a, c) is drawn around
 MIN_ON_SCREEN = 1.0  # s: a translation stays at least this long (owner decision 3)
-SAME_PLACE = 0.08  # of the frame: two anchors this close are one place; the next translation replaces the last
+EST_CHAR_W, EST_LINE_H = 0.045, 0.07  # of the frame: estimated size of a drawn character and of one text row
 DEFAULT_SPEECH_Y = 0.72  # of the frame height: today's speaker subtitle height, for a clip with no printed text at all
 
 
@@ -53,6 +53,7 @@ class Placed:
     donors: list[int] = field(default_factory=list)  # sentence ids whose anchors were averaged (c)
     claims: list[Claim] = field(default_factory=list)
     stats: dict = field(default_factory=dict)
+    shifted: bool = False  # sits next to an earlier translation (not an anchor for rule c)
 
     @property
     def id(self) -> str:
@@ -163,7 +164,9 @@ def place_sentences(
                 s, "a", v0, end, (u, v), "mean_of_lines", [[v0, end, point_box(u, v), [point_box(u, v)]]],
                 ids, [c.view.key for c in cl], [], cl, stats,
             )  # fmt: skip
-    fixed = {sid: p for sid, p in out.items()}
+    out_ab = settle(list(out.values()), clip_sec)
+    mark_shifted(out_ab)
+    fixed = {p.sentence.id: p for p in out_ab}
     for s in sentences:
         if s.id in out:
             continue
@@ -181,26 +184,42 @@ def place_sentences(
             out[s.id] = Placed(
                 s, "c", v0, v1, (u, v), "default_height", boxes, [], [], [], [], {"voice_sec": round(v1 - v0, 3)}
             )
-    return settle([out[s.id] for s in sentences if s.id in out], clip_sec)
+    done = settle([out[s.id] for s in sentences if s.id in out], clip_sec)
+    mark_shifted(done)
+    return done
 
 
 def settle(placed: list[Placed], clip_sec: float) -> list[Placed]:
-    """Owner decisions 2 and 3: a translation stays at least MIN_ON_SCREEN s, and the next translation at the same place
-    replaces the one before it (the earlier ends where the later starts)."""
+    """Owner decision 3: a translation stays at least MIN_ON_SCREEN s. Nothing replaces anything (decision 4 of the
+    open cases): one that would overlap another still on screen is moved next to it by the render, measured with the
+    real drawn size (lss.subs.overlay), and is `shifted` here by an estimate so that it is not counted as an anchor."""
     order = sorted(placed, key=lambda p: (p.start, p.sentence.id))
     for p in order:
         if p.end - p.start < MIN_ON_SCREEN:
             p.end = min(p.start + MIN_ON_SCREEN, clip_sec) if clip_sec else p.start + MIN_ON_SCREEN
-    for i, p in enumerate(order):
-        for q in order[i + 1 :]:
-            if q.start >= p.end:
-                break
-            if p.anchor and q.anchor and all(abs(a - b) <= SAME_PLACE for a, b in zip(p.anchor, q.anchor, strict=True)):
-                p.end = max(p.start, q.start)
-                break
-    for p in order:  # the boxes follow the window
         p.boxes = [[p.start, p.end, b[2], b[3]] for b in p.boxes[:1]]
     return sorted(order, key=lambda p: p.sentence.id)
+
+
+def est_size(text: str) -> tuple[float, float]:
+    """Estimated drawn size (fraction of the frame) of a translation; the render measures the real one."""
+    return min(0.9, EST_CHAR_W * max(1, len(text))), EST_LINE_H
+
+
+def mark_shifted(placed: Sequence[Placed], texts: Mapping[int, str] | None = None) -> None:
+    """Flag the placements that will end up beside an earlier one: on screen together, and their estimated
+    rectangles overlap. They are not anchors (rule c never averages them)."""
+    order = sorted(placed, key=lambda p: (p.start, p.sentence.id))
+    for j, q in enumerate(order):
+        if not q.anchor:
+            continue
+        for p in order[:j]:
+            if not p.anchor or p.end <= q.start:
+                continue
+            (pw, ph), (qw, qh) = (est_size((texts or {}).get(x.sentence.id) or x.sentence.text) for x in (p, q))
+            if abs(p.anchor[0] - q.anchor[0]) < (pw + qw) / 2 and abs(p.anchor[1] - q.anchor[1]) < (ph + qh) / 2:
+                q.shifted = True
+                break
 
 
 def donor_anchor(
@@ -214,7 +233,11 @@ def donor_anchor(
         pool = [
             fixed[t.id]
             for t in order
-            if t.id in fixed and t.id != s.id and fixed[t.id].anchor and (not same or t.voice == s.voice)
+            if t.id in fixed
+            and t.id != s.id
+            and fixed[t.id].anchor
+            and not fixed[t.id].shifted
+            and (not same or t.voice == s.voice)
         ]
         before = [p for p in pool if (p.sentence.start, p.sentence.id) < (s.start, s.id)][-DONORS:]
         after = [p for p in pool if (p.sentence.start, p.sentence.id) > (s.start, s.id)][:DONORS]

@@ -30,7 +30,7 @@ row that stays wrong, a missing model or a failed call fall back to the heard se
 
 | rule | when | window | position |
 |---|---|---|---|
-| a | the printed subtitle has fewer words or is shorter than 75% of the voice time | voice time | mean of the anchors of its related printed lines |
+| a | the printed subtitle has fewer words or is shorter than 75% of the voice time | from the voice start to the later of the voice end and the end of the printed text (at least 1 s) | mean of the anchors of its related printed lines |
 | b | one caption says every word of the restored sentence and lasts ≥ 75% of the voice time | that caption's time | centre of that caption (follows a moving box) |
 | c | no printed subtitle | voice time | mean of the same voice's last 3 and next 3 anchors (a/b only), anyone's if the voice has none |
 | d | printed text with no sentence (note, narration, title) | its own time | its own anchor; translated only if shown **more than** `translate.unpaired_min_sec` (default 3.0 s), else blur only |
@@ -49,3 +49,16 @@ or `unpaired_too_short`. `timings.restore_sec`.
 `bench/restore/replay.py` runs the stage on folders with `ocr.json` (+ `transcript.json`) and writes
 `restore-table.md` per sample and `restored-sentences.md` (needs `LSS_LLM_TEXT_URL`, plus `LSS_STRATA_API_KEY` for the
 Strata text slot; without them the heard text is used).
+
+## 6. Overlap, moving boxes, defaults
+
+- A translation starts with the voice, stays at least 1 s and ends with the later of the speech and the printed text.
+- Nothing replaces anything. If a translation would overlap one still on screen, the earlier stays centred and the later
+  is drawn right next to it (right, else left, smaller if needed), measured in the render with the real drawn size
+  (`lss.subs.overlay.plan`, `shifted` in render.json). The same covers two speakers in one printed caption. The stage
+  estimates the same thing (`lss.subs.anchor.mark_shifted`) so that shifted placements are never anchors for rule c.
+- A moving printed box gives one average position for speech placed on it (rule b).
+- A sentence with no printed text anywhere in the clip is centred at `translate.speech_default_y` (0.72 of the height).
+- Speech already in the output language is only blurred.
+- Restore runs in batches of 4 sentences, one retry per batch. The text slot sometimes returns a cut-off answer for a
+  request that works when repeated; the budget is not the cause.

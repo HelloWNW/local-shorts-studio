@@ -672,8 +672,17 @@ def validate_row(item: Mapping, heard: str, lines: Sequence[Mapping]) -> tuple[R
     return Row(int(item["id"]), text, heard, checked), None
 
 
-def _budget(sentences: Sequence[Sentence]) -> int:
-    return 256 + 64 * len(sentences) + 4 * token_count(sentences)
+BATCH = 4  # sentences per model call (live: longer answers were cut off or invalid JSON more often)
+MIN_TOKENS = 1500
+
+
+def _budget(sentences: Sequence[Sentence], prompt_chars: int = 0) -> int:
+    """`max_tokens` for a batch: each sentence is written out once and may list fixes, so size it from the words.
+    (The prompt is not counted against it: live probes with 500 to 6000 gave the same 60-token answer. The failures seen
+    live, "incomplete" or invalid JSON after a few characters, came and went with the same request: a slot flake the
+    retry covers, not a budget.)"""
+    answer = 512 + sum(200 + 12 * (len(spoken_tokens(s)) or len(s.text) // 3) for s in sentences)
+    return min(8192, max(MIN_TOKENS, answer))
 
 
 def _digest(rows: Sequence[Mapping], clip: tuple[float, float]) -> str:
@@ -740,25 +749,50 @@ def restore(
     warnings: list[str] = []
     if chat is None:
         return Restored(out, "fallback", 0, 0.0, ["no text model: heard text used"], digest)
-    ids = [s.id for s in sentences]
     by_row = {r["id"]: r for r in rows_in}
-    wanted = {i for i in ids if by_row[i]["ocr"]}  # only these can change
+    wanted = {s.id for s in sentences if by_row[s.id]["ocr"]}  # only these can change
     pending = set(wanted)
-    note, attempts = "", 0
+    calls = 0
+    for chunk in _batches(sentences):  # a few sentences per call: a long video never overruns the answer
+        if not any(s.id in wanted for s in chunk):
+            continue
+        n, left = _ask(chunk, by_row, chat, out, warnings)
+        calls += n
+        pending -= {s.id for s in chunk} - left
+    status = "ok" if not pending else ("partial" if len(pending) < len(wanted) else "fallback")
+    return Restored(out, status, calls, time.monotonic() - t0, warnings, digest)
+
+
+def real_changes(fixes: Sequence[Mapping]) -> list[Mapping]:
+    """The fixes that changed the sentence: the printed words won and are not the heard words again. A fix the speech
+    won (or spelt the same) leaves the sentence as it was heard."""
+    return [f for f in fixes if f.get("winner") == "ocr" and printed_tokens(f["asr"]) != printed_tokens(f["ocr"])]
+
+
+def _batches(sentences: Sequence[Sentence]) -> list[list[Sentence]]:
+    return [list(sentences[i : i + BATCH]) for i in range(0, len(sentences), BATCH)]
+
+
+def _ask(chunk: Sequence[Sentence], by_row: Mapping[int, dict], chat: Chat, out: dict[int, Row], warnings: list[str]):
+    """One batch: at most one retry. Returns (calls made, ids still not restored)."""
+    ids = [s.id for s in chunk]
+    todo = {i for i in ids if by_row[i]["ocr"]}
+    note, calls = "", 0
     for attempt in (1, 2):
-        attempts = attempt
+        calls = attempt
         messages = [
             {"role": "system", "content": SYSTEM},
             {
                 "role": "user",
-                "content": USER.format(video=json.dumps({"sentences": rows_in}, ensure_ascii=False)) + note,
+                "content": USER.format(video=json.dumps({"sentences": [by_row[i] for i in ids]}, ensure_ascii=False))
+                + note,
             },
         ]
         try:
             res = chat(
                 messages,
                 json_schema=schema_for(ids),
-                max_tokens=_budget(sentences),
+                max_tokens=_budget(chunk, sum(len(m["content"]) for m in messages)),
                 temperature=0,
                 chat_template_kwargs={"enable_thinking": False},
             )
@@ -766,24 +800,23 @@ def restore(
             if [int(x["id"]) for x in data["sentences"]] != ids:
                 raise ValueError("ids differ from the input")
             items = {int(x["id"]): x for x in data["sentences"]}
-        except Exception as e:  # a parse, schema or transport failure: one retry of the whole batch
-            warnings.append(f"attempt {attempt}: {type(e).__name__}: {str(e)[:80]}")
+        except Exception as e:  # a parse, schema or transport failure: one retry of the batch
+            warnings.append(f"ids {ids[0]}-{ids[-1]} attempt {attempt}: {type(e).__name__}: {str(e)[:80]}")
             note = "\nReturn every input id exactly once in order."
             continue
         bad = []
-        for i in sorted(pending):
+        for i in sorted(todo):
             row, why = validate_row(items[i], by_row[i]["heard"], by_row[i]["ocr"])
             if row:
                 out[i] = row
-                pending.discard(i)
+                todo.discard(i)
             else:
                 bad.append(i)
                 out[i] = Row(i, by_row[i]["heard"], by_row[i]["heard"], [], "fallback", why)
         if not bad:
             break
-        warnings.append(f"attempt {attempt}: refused ids {bad}")
+        warnings.append(f"ids {ids[0]}-{ids[-1]} attempt {attempt}: refused ids {bad}")
         note = (
             f"\nReturn every input id exactly once in order. Recheck quoted evidence for ids {','.join(map(str, bad))}."
         )
-    status = "ok" if not pending else ("partial" if len(pending) < len(wanted) else "fallback")
-    return Restored(out, status, attempts, time.monotonic() - t0, warnings, digest)
+    return calls, todo

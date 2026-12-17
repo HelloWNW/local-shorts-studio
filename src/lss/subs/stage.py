@@ -11,7 +11,7 @@ from lss.asr.srt import to_srt
 from lss.classes.model import job_edit
 from lss.config import Config
 from lss.qa.feedback import note as qa_note
-from lss.subs.anchor import DEFAULT_SPEECH_Y, UNPAIRED_MIN_SEC, Placed, place_sentences
+from lss.subs.anchor import DEFAULT_SPEECH_Y, UNPAIRED_MIN_SEC, Placed, mark_shifted, place_sentences
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import (
     _beside,
@@ -287,6 +287,7 @@ def placement_records(placed: list[Placed], rows, texts: dict[int, str], beside_
                 "end": round(p.end, 3),
                 "anchor_uv": [round(p.anchor[0], 6), round(p.anchor[1], 6)],
                 "anchor_source": p.anchor_source,
+                "shifted": p.shifted,  # an estimate; the render measures the real one
                 "donors": p.donors,
                 "heard": row.heard,
                 "printed": " / ".join(c.text for c in p.claims if not c.weak),
@@ -385,6 +386,7 @@ def _run_restored(
             burned = translated(burned, got, lang)
     clip_sec = end - start
     placed = [p for p in placed if p.sentence.id in texts]  # speech in the output language is not drawn
+    mark_shifted(placed, texts)
     cues: list[dict] = []
     for p in placed:
         row = restored.rows[p.sentence.id]

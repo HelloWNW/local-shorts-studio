@@ -230,18 +230,27 @@ def test_sample_21_twenty_four_b_and_four_a_with_the_shared_caption_split():
     cases = [p.case for p in placed]
     assert cases.count("b") == 24 and cases.count("a") == 4
     by = {p.sentence.id: p for p in placed}
-    # a second on screen, then the next one replaces it; each starts with its voice
-    assert by[17].end == pytest.approx(31.64) and by[18].start == pytest.approx(31.64)
+    # a second on screen; each starts with its voice (the second one is shifted beside the first in the render)
+    assert by[17].end == pytest.approx(31.74) and by[18].start == pytest.approx(31.64)
     assert by[0].anchor == pytest.approx((0.49905, 0.6896), abs=1e-6)
 
 
-def test_a_translation_stays_a_second_and_the_next_one_at_the_same_place_replaces_it():
+def test_a_translation_stays_a_second_and_nothing_replaces_it_but_the_later_one_is_marked_shifted():
     t = transcript([("S1", [("Hi", 0.0, 0.3)]), ("S1", [("Yes", 0.5, 0.8)]), ("S2", [("There", 5, 5.3)])])
     sents = sentences_in_clip(t, 0, 20)
     bl = [block(0, "Hi", 0.0, 0.3), block(1, "Yes", 0.5, 0.8), block(2, "There", 5, 5.3, (0.1, 0.2, 0.3, 0.25))]
     one, two, three = place_sentences(sents, pair(sents, views(bl)), rows_of(sents), 20.0)
-    assert (one.start, one.end) == (0.0, 0.5)  # a second would be 1.0, but the next one takes its place at 0.5
+    assert (one.start, one.end) == (0.0, 1.0)  # not cut short by the next one: it goes next to it instead
     assert (two.start, two.end) == (0.5, 1.5) and (three.start, three.end) == (5.0, 6.0)
+    assert [p.shifted for p in (one, two, three)] == [False, True, False]
+
+
+def test_a_shifted_placement_is_not_an_anchor_for_rule_c():
+    t = transcript([("S1", [("Hi", 0.0, 0.3)]), ("S1", [("Yes", 0.5, 0.8)]), ("S1", [("Lost", 3, 3.4)])])
+    sents = sentences_in_clip(t, 0, 20)
+    bl = [block(0, "Hi", 0.0, 0.3, (0.1, 0.2, 0.3, 0.25)), block(1, "Yes", 0.5, 0.8, (0.1, 0.2, 0.3, 0.25))]
+    placed = place_sentences(sents, pair(sents, views(bl)), rows_of(sents), 20.0)
+    assert placed[2].case == "c" and placed[2].donors == [0]  # the second one sits beside the first: not counted
 
 
 def test_a_moving_printed_box_gives_one_average_position():
@@ -251,3 +260,29 @@ def test_a_moving_printed_box_gives_one_average_position():
                                                                   {"t": 1.0, "box": [0.4, 0.2, 0.6, 0.3]}]}  # fmt: skip
     [(a, b, box)] = _average_track(e)
     assert (a, b) == (0.0, 2.0) and box == pytest.approx([0.2, 0.2, 0.4, 0.3])
+
+
+def test_many_sentences_go_in_batches_with_their_own_budget_and_retry():
+    t = transcript([("S1", [(f"w{i}", i, i + 0.5)]) for i in range(10)])
+    sents = sentences_in_clip(t, 0, 20)
+    claims = pair(sents, views([block(i, f"w{i}", i, i + 0.5) for i in range(10)]))
+
+    def answer(ids):
+        return {"sentences": [{"id": i, "text": f"w{i}", "fixes": []} for i in ids]}
+
+    chat = Chat(answer(range(4)), answer(range(4, 8)), answer(range(8, 10)))
+    got = restore(sents, claims, chat)
+    assert got.status == "ok" and len(chat.calls) == 3
+    assert [c[1]["json_schema"]["properties"]["sentences"]["maxItems"] for c in chat.calls] == [4, 4, 2]
+    assert all(1500 <= c[1]["max_tokens"] <= 8192 for c in chat.calls)
+    chat = Chat(answer(range(4)), RuntimeError("cut off"), answer(range(4, 8)), answer(range(8, 10)))
+    got = restore(sents, claims, chat)
+    assert got.status == "ok" and len(chat.calls) == 4  # only the batch that failed is asked again
+
+
+def test_only_real_changes_are_shown():
+    from lss.subs.restore import real_changes
+
+    same = {"asr": "why are you running", "ocr": "why you running", "lines": [1], "winner": "asr"}
+    real = {"asr": "snuffing", "ocr": "stuffing", "lines": [2], "winner": "ocr"}
+    assert real_changes([same, real]) == [real]
