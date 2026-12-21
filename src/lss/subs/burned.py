@@ -34,6 +34,292 @@ LATIN_LANGS = {"en", "es", "fr", "de", "it", "pt", "nl", "tr", "pl", "sv", "id",
 ZONE_PAD_Y = 0.012  # of the frame: room above and below a text box (outline, shadow)
 SAME_BOX = 0.001  # of the frame: boxes closer than this are the same
 MOVE = 0.03  # of the frame: a box edge that moves further than this starts a new zone
+RUN_EPS = 0.0005  # s: float noise only; OCR times have 3 decimals, and a 1 ms gap is a gap
+UNSPACED_TEXT = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+
+def _run_text(text: object) -> str:
+    """A stable spelling used while comparing adjacent OCR observations."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFC", str(text or "")).casefold())
+
+
+def _run_compact(text: object) -> str:
+    return "".join(c for c in _edge_core(text) if c.isalnum())
+
+
+def _run_numbers(text: object) -> tuple[str, ...]:
+    """Numbers are protected from the fuzzy OCR policy (3 must not become 8)."""
+    return tuple(re.findall(r"\d+(?:[.,]\d+)*", _run_text(text)))
+
+
+def _edge_core(text: object) -> str:
+    """Remove only obvious OCR edge debris; ordinary edge numbers remain meaningful."""
+    raw = str(text or "")
+    chars = list(_run_text(text))
+    # NFKC turns circled OCR clutter such as ① into the ASCII digit 1, so
+    # detect the marker before normalisation.
+    marked = any(unicodedata.category(char) == "No" for char in raw)
+    clutter = set(" \t\r\n-–—|:;,.!?()[]{}<>\"'")
+    while chars and (chars[0] in clutter or unicodedata.category(chars[0]) == "No"):
+        chars.pop(0)
+    while chars and (chars[-1] in clutter or unicodedata.category(chars[-1]) == "No"):
+        chars.pop()
+    # A circled marker may NFKC-normalise to a digit.  Only remove that digit
+    # when the original edge was the corresponding marker; ordinary numeric
+    # changes remain part of the reading.
+    if marked:
+        while chars and chars[0].isdigit() and any(unicodedata.category(c) == "No" for c in raw[:1]):
+            chars.pop(0)
+        while chars and chars[-1].isdigit() and any(unicodedata.category(c) == "No" for c in raw[-1:]):
+            chars.pop()
+    return "".join(chars)
+
+
+def _edge_clutter(a: object, b: object) -> bool:
+    """Allow a complete canonical reading inside repeated edge decoration."""
+    left, right = _run_text(a), _run_text(b)
+    if left == right:
+        return True
+    canonical, decorated = (left, right) if len(left) < len(right) else (right, left)
+    if canonical not in decorated:
+        return False
+    prefix = decorated[: decorated.index(canonical)]
+    suffix = decorated[decorated.index(canonical) + len(canonical) :]
+    # Bracketed/circled edge marks are noise; alphabetic additions are a new
+    # reading. A bare edge digit is a meaningful replacement (``title 1`` ->
+    # ``title 2``), except when a non-ASCII marker makes it part of a repeated
+    # decorated reading such as ``①title2``.
+    edge = prefix + suffix
+    marked = any(unicodedata.category(c) == "No" for c in decorated)
+    return all(not c.isalpha() for c in edge) and (marked or not any(c.isdigit() for c in edge))
+
+
+def _polarity(text: object) -> frozenset[str]:
+    """Small, conservative set of polarity markers protected during replay."""
+    value = _run_text(text)
+    found: set[str] = set()
+    if re.search(
+        r"(?:not|never|without|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|no)", value
+    ):
+        found.add("en-negative")
+    if re.search(r"(?:ない|ません|ぬ|ず|ん|なかった|じゃない|ではない)", value):
+        found.add("ja-negative")
+    if re.search(r"(?:안|못|않|없|아니|마세요|지마)", value):
+        found.add("ko-negative")
+    if re.search(r"(?:不|没|無|没有|别)", value):
+        found.add("zh-negative")
+    return frozenset(found)
+
+
+def _meaning_change(a: object, b: object) -> bool:
+    """Do not treat a polarity-bearing reading as OCR damage."""
+    left, right = _polarity(a), _polarity(b)
+    return bool(left != right and (left or right))
+
+
+def _near_syllable(a: str, b: str) -> bool:
+    """Two Hangul syllables that differ in one of initial, vowel and final: what a damaged read looks like."""
+    x, y = unicodedata.normalize("NFD", a), unicodedata.normalize("NFD", b)
+    if not all("\uac00" <= c <= "\ud7a3" for c in (a, b)):
+        return False
+    return sum(p == q for p, q in zip(x.ljust(3), y.ljust(3), strict=True)) >= 2
+
+
+def _bridged_fragment(fragment: object, canonical: object) -> bool:
+    """A short OCR fragment may join only when it is visibly part of the run it bridges."""
+    if _meaning_change(fragment, canonical):
+        return False
+    small, whole = _run_compact(fragment), _run_compact(canonical)
+    if (
+        not UNSPACED_TEXT.search(str(fragment))
+        or not UNSPACED_TEXT.search(str(canonical))
+        or len(small) < max(2, math.ceil(len(whole) / 2))
+        or small == whole
+    ):
+        return False
+    if _run_numbers(fragment) != _run_numbers(canonical):
+        return False
+    match = SequenceMatcher(None, whole, small, autojunk=False)
+    if match.find_longest_match().size * 2 <= len(whole) or len(small) > len(whole) + 1:
+        return False  # half a reading in common is a shared word, not the same text
+    # Where nothing was lost, other letters are a rival reading unless each is a near miss of the one it replaces.
+    return all(
+        j2 - j1 < i2 - i1 or (j2 - j1 == i2 - i1 and all(map(_near_syllable, whole[i1:i2], small[j1:j2])))
+        for tag, i1, i2, j1, j2 in match.get_opcodes()
+        if tag == "replace"
+    )
+
+
+def _same_track(a: Mapping, b: Mapping) -> bool:
+    """Whether two OCR rows can be adjacent observations of one printed run."""
+    if a.get("kind") != b.get("kind"):
+        return False
+    if a.get("script") and b.get("script") and a.get("script") != b.get("script"):
+        return False
+    if int(a.get("lines") or 1) != int(b.get("lines") or 1):
+        return False
+    if a.get("source_lang") and b.get("source_lang") and a["source_lang"] != b["source_lang"]:
+        return False
+    # OCR variants can change the detected left/right edge when a glyph is
+    # missed. Require strong overlap and a stable vertical track; a separate
+    # text/number policy below still decides whether they are one run.
+    ab, bb = a.get("box") or (), b.get("box") or ()
+    if len(ab) != 4 or len(bb) != 4:
+        return False
+    ax, at, ar, abottom = map(float, ab)
+    bx, bt, br, bbottom = map(float, bb)
+    aw, bw = ar - ax, br - bx
+    ah, bh = abottom - at, bbottom - bt
+    x_overlap = min(ar, br) - max(ax, bx)
+    y_overlap = min(abottom, bbottom) - max(at, bt)
+    line_height = min(float(a.get("line_height") or ah), float(b.get("line_height") or bh))
+    return (
+        min(aw, bw) > 0
+        and min(ah, bh) > 0
+        and y_overlap >= 0.8 * min(ah, bh)
+        and abs(ax - bx) <= max(0.5 * line_height, 0.01)
+        and x_overlap >= 0.5 * min(aw, bw)
+        and abs((at + abottom) / 2 - (bt + bbottom) / 2) <= max(MOVE, line_height)
+    )
+
+
+def _selected_reading(members: Sequence[Mapping]) -> str | None:
+    """The complete reading shown longest in a run (confidence, then length, break ties). Bridged fragments and
+    decorated spellings of another reading of the run do not compete."""
+    full = [m for m in members if not m["bridged"]]
+    keys = {_run_text(m["text"]) for m in full}
+    shown: dict[str, list] = {}
+    for m in full:
+        key = _run_text(m["text"])
+        if any(other != key and other in key and _edge_clutter(other, key) for other in keys):
+            continue
+        score = shown.setdefault(key, [0.0, 0.0, len(_run_compact(m["text"])), m["text"]])
+        score[0] += m["sec"]
+        score[1] = max(score[1], m["confidence"])
+    if not shown:
+        return None
+    return max(shown.values(), key=lambda s: (round(s[0], 3), s[1], s[2]))[3]
+
+
+def _member(block: Mapping, bridged: bool) -> dict:
+    return {
+        "text": str(block.get("text") or ""),
+        "sec": float(block["end"]) - float(block["start"]),
+        "confidence": float(block.get("confidence") or 0.0),
+        "bridged": bridged,
+    }
+
+
+def _provenance(block: Mapping) -> dict:
+    return {
+        **({"member": block["member"]} if "member" in block else {}),
+        "id": block.get("id"),
+        "start": float(block["start"]),
+        "end": float(block["end"]),
+        "text": str(block.get("text") or ""),
+        "box": [float(x) for x in block["box"]],
+        "frames": [
+            {"t": float(frame["t"]), "box": [float(x) for x in frame["box"]]} for frame in block.get("frames") or []
+        ],
+    }
+
+
+def reconcile_runs(blocks: Sequence[Mapping]) -> list[dict]:
+    """Reconcile frame-rounded OCR observations into conservative visible runs.
+
+    A canonical read may absorb close OCR spellings and edge clutter.  A
+    short read that is a strict fragment of the canonical text is absorbed
+    only when it is bridged by the same run on both sides.  This deliberately
+    does not use generic fuzzy matching across time: a real word/number
+    change, a box move, a gap, or a different kind remains a new run.
+    """
+    indexed = [(n, dict(b)) for n, b in enumerate(blocks)]
+    ordered = sorted(indexed, key=lambda nb: (float(nb[1]["start"]), float(nb[1]["end"]), nb[0]))
+    out: list[dict] = []
+    rejected: list[dict] = []
+
+    def variant(block: Mapping, run: Mapping, text: str) -> bool:
+        """The same visible text, or edge clutter around it that was read at least twice on this track."""
+        a, b = _run_text(block.get("text")), _run_text(text)
+        if a == b:
+            return True
+        if not _edge_clutter(a, b):
+            return False
+        decorated = max(a, b, key=len)
+        return sum(_run_text(x.get("text")) == decorated and _same_track(run, x) for _, x in ordered) >= 2
+
+    for index, (order, block) in enumerate(ordered):
+        spatial = [
+            run
+            for run in out
+            if _same_track(run, block)
+            and float(block["start"]) <= float(run["end"]) + RUN_EPS
+            and float(block["end"]) >= float(run["start"]) - RUN_EPS
+        ]
+        candidate = spatial[-1] if len(spatial) == 1 else None
+        if len(spatial) > 1:
+            rejected.append({"id": block.get("id"), "start": float(block["start"]), "reason": "ambiguous_track"})
+        canonical = candidate.get("_canonical_text") if candidate else None
+        joins = bool(candidate and any(variant(block, candidate, text) for text in candidate["_variants"]))
+        bridged = False
+        if not joins and candidate and canonical:
+            # Look through a short chain of partial reads for the next stable
+            # anchor.  The chain is accepted only if every intervening read is
+            # a fragment of the same canonical text and the anchor is a close
+            # variant; an unrelated run has no such bridge.
+            bridge_sec = 0.0
+            for anchor in range(index + 1, len(ordered)):
+                _, following = ordered[anchor]
+                if (
+                    not _same_track(candidate, following)
+                    or float(following["start"]) > float(ordered[anchor - 1][1]["end"]) + RUN_EPS
+                ):
+                    break
+                previous = ordered[anchor - 1][1]
+                bridge_sec += max(0.0, float(previous["end"]) - float(previous["start"]))
+                if any(variant(following, candidate, text) for text in candidate["_variants"]):
+                    bridged = True
+                    joins = bridge_sec <= 1.0 and all(
+                        _bridged_fragment(ordered[n][1].get("text"), canonical) for n in range(index, anchor)
+                    )
+                    break
+                if not _bridged_fragment(following.get("text"), canonical):
+                    break
+        if not joins:
+            if candidate:
+                rejected.append({"id": block.get("id"), "start": float(block["start"]), "reason": "reading_boundary"})
+            candidate = None
+        if candidate is None:
+            item = dict(block)
+            item["provenance"] = [_provenance(block)]
+            item["_canonical_text"] = str(block.get("text") or "")
+            item["_variants"] = [str(block.get("text") or "")]
+            item["_members"] = [_member(block, False)]
+            item["_run_order"] = order
+            out.append(item)
+            continue
+        run = candidate
+        run["start"] = min(float(run["start"]), float(block["start"]))
+        run["end"] = max(float(run["end"]), float(block["end"]))
+        run["frames"] = [*(run.get("frames") or []), *(block.get("frames") or [])]
+        run["provenance"].append(_provenance(block))
+        run["_variants"].append(str(block.get("text") or ""))
+        run["_members"].append(_member(block, bridged))
+        if len(_run_compact(block.get("text"))) > len(_run_compact(run.get("_canonical_text"))) and not _edge_clutter(
+            block.get("text"), run.get("_canonical_text")
+        ):
+            run["_canonical_text"] = str(block.get("text") or "")
+            run["text"] = block.get("text")
+    # Keep the detector's record order.  It is part of the JSON contract and
+    # also keeps unrelated overlays in their original layer order.
+    out.sort(key=lambda item: item["_run_order"])
+    for item in out:
+        canonical = item.pop("_canonical_text", item.get("text"))
+        item["text"] = _selected_reading(item.pop("_members")) or canonical
+        item.pop("_variants", None)
+        item.pop("_run_order", None)
+        item["rejected_boundaries"] = list(rejected)
+    return out
 
 
 def _letters(text: str) -> str:
@@ -126,6 +412,9 @@ def readable(text: str, lang: str) -> bool:
 def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list[dict]:
     """Classify source text before speech matching. Already readable and unreliable OCR stays untouched."""
     out = []
+    # Keep each detector row independent until speech claims have been frozen.
+    # Reconciling here can join two OCR states that belong to different spoken
+    # sentences and changes the geometry used by matching.
     for b in (ocr or {}).get("blocks") or []:
         if b.get("kind") not in OVERLAY or not _letters(str(b.get("text") or "")):
             continue
@@ -142,6 +431,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
                 "kind": b["kind"],
                 "source_text": b["text"],
                 "source_lang": source_lang(b, speech_lang),
+                "script": b.get("script"),
                 "text": None,
                 "action": "keep" if keep or false_read or leave else "translate",
                 **(
@@ -154,6 +444,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
                 "line_height": float(b.get("line_height") or (box[3] - box[1]) / int(b.get("lines") or 1)),
                 "box": box,
                 "frames": [{"t": float(f["t"]), "box": [float(x) for x in f["box"]]} for f in b.get("frames") or []],
+                "provenance": b.get("provenance") or [_provenance(b)],
             }
         )
     return _drop_parts(out)
@@ -178,22 +469,58 @@ def versions(entry: Mapping) -> list[tuple[float, float, str, str | None]]:
     return [(float(x["t"]), end, str(x["source_text"]), x.get("text")) for x, end in zip(states, ends, strict=True)]
 
 
+def readable_starts(entry: Mapping, lang: str) -> set[float]:
+    """Start times of the states already in the output language: they are never translated."""
+    return {round(a, 3) for a, _, src, _ in versions(entry) if readable(src, lang)}
+
+
+def state_runs(entries: Sequence[Mapping], skip: Mapping[int, set], clip_end: float | None = None) -> list[dict]:
+    """The one rule of what one printed reading is and how long it is shown (live, the slot check and the stage).
+
+    Every state of every text to translate, without those starting at a time in `skip[index of its entry]`, clipped to
+    the clip, is joined by `reconcile_runs`. `members` of a run are its (entry index, state index) pairs."""
+    rows = []
+    for i, e in enumerate(entries):
+        if e.get("action") != "translate":
+            continue
+        for n, (a, b, source, _) in enumerate(versions(e)):
+            start, end = max(0.0, a), b if clip_end is None else min(b, clip_end)
+            if round(a, 3) in skip.get(i, ()) or end <= start:
+                continue
+            rows.append(
+                {
+                    **{k: e.get(k) for k in ("id", "kind", "lines", "line_height", "script", "source_lang")},
+                    "box": e.get("box") or [0.0, 0.0, 1.0, 1.0],  # states of one text share its place
+                    "confidence": e.get("confidence"),
+                    "start": start,
+                    "end": end,
+                    "text": source,
+                    "member": (i, n),
+                }
+            )
+    runs = reconcile_runs(rows)
+    for run in runs:
+        run["members"] = [p["member"] for p in run["provenance"]]
+    return runs
+
+
+def eligible(run: Mapping, min_sec: float) -> bool:
+    """Shown longer (strictly) than `min_sec`, to the millisecond."""
+    return round((float(run["end"]) - float(run["start"])) * 1000) > round(float(min_sec) * 1000)
+
+
 def live(entry: Mapping) -> list[bool]:
     """For each of `versions(entry)`: whether it is translated. Printed text without a spoken sentence (rule d) is
-    translated only when it is shown longer than the entry's `min_sec` (strictly); shorter text is only blurred."""
+    translated only when its reading is shown longer than the entry's `min_sec` (strictly); shorter text is only
+    blurred."""
     vs = versions(entry)
     gate = entry.get("min_sec")
     claimed = set(entry.get("claimed_states") or []) | set(entry.get("readable_states") or [])
-    clip_end = entry.get("clip_end")
-    return [
-        round(a, 3) not in claimed
-        and (
-            gate is None
-            or round((min(b, clip_end) if clip_end is not None else b) * 1000) - round(max(0.0, a) * 1000)
-            > round(float(gate) * 1000)
-        )
-        for a, b, _, _ in vs
-    ]
+    if gate is None:
+        return [round(a, 3) not in claimed for a, _, _, _ in vs]
+    runs = state_runs([{**entry, "action": "translate"}], {0: claimed}, entry.get("clip_end"))
+    on = {n for run in runs if eligible(run, gate) for _, n in run["members"]}
+    return [n in on for n in range(len(vs))]
 
 
 def _drop_parts(entries: list[dict]) -> list[dict]:
@@ -243,11 +570,14 @@ def needs_translation(ocr: Mapping | None, lang: str, min_sec: float = 3.0, spee
     """Whether the overlay text needs the text model: a text to translate that is shown longer than `min_sec`
     (rule d: a shorter one is only blurred), or, when there is speech (`speech`), any printed subtitle, which may
     show a sentence that is restored (lss.subs.restore)."""
-    return any(
-        e["action"] == "translate"
-        and ((speech and e["kind"] == "subtitle") or round((e["end"] - e["start"]) * 1000) > round(min_sec * 1000))
-        for e in plan(ocr, lang)
-    )
+    if speech and any(e["action"] == "translate" and e["kind"] == "subtitle" for e in plan(ocr, lang)):
+        return True
+    from lss.subs.place import group_captions
+
+    # Planned as the stage plans it: every state is read on its own, readable states are left out.
+    entries = group_captions(plan(ocr, ""))
+    skip = {i: readable_starts(e, lang) for i, e in enumerate(entries)}
+    return any(eligible(run, min_sec) for run in state_runs(entries, skip))
 
 
 def usable(source: str, text: str, lang: str) -> bool:

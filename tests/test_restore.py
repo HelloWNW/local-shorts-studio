@@ -7,9 +7,20 @@ from pathlib import Path
 import pytest
 
 from lss.subs.anchor import place_sentences, worth_translating
-from lss.subs.burned import plan
+from lss.subs.burned import needs_translation, plan, reconcile_runs
 from lss.subs.place import group_captions
-from lss.subs.restore import SYSTEM, USER, Row, pair, restore, sentences_in_clip, validate_row, views_of
+from lss.subs.restore import (
+    SYSTEM,
+    USER,
+    Row,
+    _speech_reconstruction,
+    pair,
+    restore,
+    sentences_in_clip,
+    speech_restore,
+    validate_row,
+    views_of,
+)
 
 
 def word(w, a, b, p=0.9):
@@ -157,6 +168,84 @@ def test_no_printed_evidence_means_no_model_call_and_the_heard_text():
     chat = Chat()
     got = restore(sents, pair(sents, []), chat)
     assert chat.calls == [] and got.rows[0].text == HEARD and got.status == "none"
+
+
+def test_speech_only_uses_timed_words_and_omits_ocr_from_request():
+    sents = sentences_in_clip(transcript([("S1", [("I", 0.0, 0.1), (" am", 0.1, 0.2), (" here", 0.2, 0.4)])]), 0, 20)
+    chat = Chat({"rows": [{"id": 0, "text": "I am right here", "inserted_word_indices": [2]}]})
+    sents[0].words.insert(2, word(" right", 0.19, 0.2))  # the timed words are in spoken order
+    got = speech_restore(sents, chat)
+    assert got.status == "ok" and got.rows[0].inserted_word_indices == [2]
+    assert '"ocr"' not in chat.calls[0][0][1]["content"]
+
+
+def test_speech_user_message_contains_a_flat_sentences_payload():
+    sents = sentences_in_clip(transcript([("S1", [("hello", 0.0, 0.4)])]), 0, 20)
+    chat = Chat({"rows": [{"id": 0, "text": "hello", "inserted_word_indices": []}]})
+    speech_restore(sents, chat)
+    payload = json.loads(chat.calls[0][0][1]["content"])
+    assert isinstance(payload["sentences"], list)
+    assert all(isinstance(row, dict) for row in payload["sentences"])
+
+
+def test_speech_only_retries_unsupported_insertion_then_falls_back():
+    sents = sentences_in_clip(transcript([("S1", WORDS)]), 0, 20)
+    bad = {"rows": [{"id": 0, "text": "Does height matter mansion?", "inserted_word_indices": [0]}]}
+    got = speech_restore(sents, Chat(bad, bad))
+    assert got.status == "fallback" and got.rows[0].text == HEARD and got.rows[0].reason == "speech_validation_failed"
+
+
+def test_speech_only_rejects_an_uncited_supported_timed_word_and_hallucination():
+    sents = sentences_in_clip(transcript([("S1", WORDS)]), 0, 20)
+    sents[0].words.append(word(" right", 1.05, 1.10))
+    bad = {"rows": [{"id": 0, "text": "Does height matter right mansion?", "inserted_word_indices": [6]}]}
+    got = speech_restore(sents, Chat(bad, bad))
+    assert got.status == "fallback" and got.rows[0].reason == "speech_validation_failed"
+
+
+def test_speech_insertions_must_be_between_neighbors_and_keep_lexical_punctuation():
+    timed = [word("one", 0.0, 0.2), word("extra", 0.2, 0.3), word("two", 0.3, 0.5)]
+    assert "between timed neighbors" in (_speech_reconstruction("one two", "extra one two", timed, [1]) or "")
+    assert "between timed neighbors" in (_speech_reconstruction("one two", "one two extra", timed, [1]) or "")
+    protected = [word("I", 0, 0.1), word("can't", 0.1, 0.2), word("pay", 0.2, 0.3), word("3.14", 0.3, 0.4)]
+    assert _speech_reconstruction("I can't pay 3.14", "I cant pay 314", protected, [])
+
+
+def test_speech_retry_keeps_valid_rows_and_retries_only_failed_ids():
+    t = transcript(
+        [("S1", [("hello", 0.0, 0.2), (" world", 0.2, 0.4)]), ("S2", [("good", 1.0, 1.2), (" day", 1.2, 1.4)])]
+    )
+    bad_then_good = Chat(
+        {
+            "rows": [
+                {"id": 0, "text": "hello world", "inserted_word_indices": []},
+                {"id": 1, "text": "invented", "inserted_word_indices": []},
+            ]
+        },
+        {"rows": [{"id": 1, "text": "good day", "inserted_word_indices": []}]},
+    )
+    got = speech_restore(sentences_in_clip(t, 0, 20), bad_then_good)
+    assert got.status == "ok" and [got.rows[i].text for i in (0, 1)] == ["hello world", "good day"]
+    assert len(bad_then_good.calls) == 2
+    retry_payload = json.loads(bad_then_good.calls[1][0][1]["content"])
+    assert [row["id"] for row in retry_payload["sentences"]] == [1]
+
+
+def test_speech_cache_hit_is_revalidated_against_current_evidence():
+    sents = sentences_in_clip(transcript([("S1", [("one", 0.0, 0.2), (" two", 0.2, 0.4)])]), 0, 20)
+    first = speech_restore(sents, Chat({"rows": [{"id": 0, "text": "one two", "inserted_word_indices": []}]}))
+    cached = first.record()
+    cached["rows"][0]["text"] = "two one"
+    retry = Chat({"rows": [{"id": 0, "text": "one two", "inserted_word_indices": []}]})
+    got = speech_restore(sents, retry, cached=cached)
+    assert got.status == "ok" and len(retry.calls) == 1
+
+
+def test_ocr_run_gate_is_strict_after_union_and_replacements_do_not_merge():
+    assert not needs_translation({"blocks": [block(0, "hello", 0, 3.0)]}, "ja")
+    assert needs_translation({"blocks": [block(0, "hello", 0, 3.001)]}, "ja")
+    rows = [block(0, "I will always remember Alice", 0, 1), block(1, "I will always remember Alicia", 1, 2)]
+    assert len(reconcile_runs(rows)) == 2
 
 
 def test_an_ungrounded_answer_is_retried_once_then_the_heard_text_is_used():

@@ -210,6 +210,11 @@ class PipelineStages:
             silent = not t or t.get("speechless")
             if not ctx.request.captions.enabled:
                 return False
+            # Sentence-based ASR has a restoration modality even when OCR is
+            # absent, unreadable, or too short to translate.  Cue-only legacy
+            # transcripts intentionally stay on the old path.
+            if not silent and t.get("sentences"):
+                return True
             if not silent and langs != {ctx.request.target_lang}:
                 return True
             from lss.subs.burned import needs_translation  # overlay text in another language: translated too

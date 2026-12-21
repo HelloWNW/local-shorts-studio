@@ -122,6 +122,7 @@ def _merge(members: list[dict]) -> list[dict]:
         "box": _union([m["box"] for m in members]),
         "frames": [{"t": a, "box": _union(boxes)} for a, _, boxes in parts],
         "rows": [{"id": m.get("id"), "box": m["box"], "source_text": m["source_text"]} for m in members],
+        "provenance": [p for m in members for p in m.get("provenance", [])],
         "slices": [{"start": a, "end": b, "boxes": boxes} for a, b, boxes in parts],
     }
     group.pop("states", None)

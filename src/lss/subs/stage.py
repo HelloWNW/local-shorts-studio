@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from lss.asr.srt import to_srt
@@ -16,13 +17,18 @@ from lss.subs.anchor import DEFAULT_SPEECH_Y, UNPAIRED_MIN_SEC, Placed, mark_shi
 from lss.subs.ass import Layout, build_ass
 from lss.subs.burned import (
     _beside,
+    active_boxes,
+    box_slices,
+    eligible,
     live,
     match_speech,
     on_screen,
     placements,
     plan,
     readable,
+    readable_starts,
     speech_matches,
+    state_runs,
     translated,
     versions,
     zones,
@@ -32,7 +38,17 @@ from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for
 from lss.subs.pieces import cut_all
 from lss.subs.place import attach_speech, group_captions
-from lss.subs.restore import Restored, Sentence, pair, restore, sentences_in_clip, views_of
+from lss.subs.restore import (
+    Sentence,
+    merge_restored,
+    mixed_digest,
+    pair,
+    restore,
+    restored_from_record,
+    sentences_in_clip,
+    speech_restore,
+    views_of,
+)
 from lss.subs.situation import Situation, situation_from
 from lss.subs.translate import (
     Chat,
@@ -47,6 +63,148 @@ from lss.subs.translate import (
 
 class SubsError(RuntimeError):
     retryable = False
+
+
+def _claimed_keys(claims: dict[int, list]) -> set[tuple]:
+    return {(c.view.key[0], round(c.view.start, 3)) for rows in claims.values() for c in rows}
+
+
+def _skipped(entries: list[dict], claims: dict[int, list], lang: str) -> dict[int, set]:
+    """Per entry, the start times of the states that need no translation of their own: spoken, or readable."""
+    claimed = _claimed_keys(claims)
+    return {
+        i: {start for ident, start in claimed if ident == e.get("id")} | readable_starts(e, lang)
+        for i, e in enumerate(entries)
+    }
+
+
+def print_run_plan(
+    entries: list[dict], claims: dict[int, list], min_sec: float, clip_end: float, lang: str = ""
+) -> list[dict]:
+    """Freeze independent OCR claims, then describe the remaining print runs (burned.state_runs, the rule of
+    burned.live), clipped to the clip. The records are additive: the entries and their box slices remain the source of
+    blur geometry, while a run only owns translation.
+    """
+    translate = [e for e in entries if e.get("reason") not in ("cut_off_or_mark", "false_read")]
+    runs: list[dict] = []
+    for run in state_runs(translate, _skipped(translate, claims, lang), clip_end):
+        keys, raw = [], []
+        for i, n in run["members"]:
+            entry = translate[i]
+            entry["min_sec"], entry["clip_end"] = min_sec, clip_end
+            a, _, source, _ = versions(entry)[n]
+            if not entry.get("states") and entry.get("provenance"):
+                keys += [f"{p.get('id')}@{round(float(p['start']) * 1000)}" for p in entry["provenance"]]
+                raw += [str(p.get("text") or "") for p in entry["provenance"]]
+            else:
+                for t, read in (entry.get("_raw_states") or {}).get(a, [(a, source)]):
+                    keys.append(f"{entry.get('id')}@{round(t * 1000)}")
+                    raw.append(str(read))
+        i, n = run["members"][0]
+        run_id = f"print-{translate[i].get('id')}-{round(versions(translate[i])[n][0] * 1000)}"
+        shown = eligible(run, min_sec)
+        runs.append(
+            {
+                "run_id": run_id,
+                "member_state_keys": keys,
+                "raw_readings": raw,
+                "selected_text": str(run["text"]),
+                "reason": "eligible" if shown else "unpaired_too_short",
+                "start": round(run["start"], 3),
+                "end": round(run["end"], 3),
+                "covered_ms": round((run["end"] - run["start"]) * 1000),
+                "eligible": shown,
+                "translation_id": run_id if shown else None,
+                "rejected_boundaries": list(run.get("rejected_boundaries") or []),
+            }
+        )
+    for entry in entries:
+        entry.pop("_raw_states", None)
+    return runs
+
+
+def _piece(entry: dict, states: list[tuple], text: str) -> dict:
+    """The part [start, end) of a stateful text as a text of its own, with the boxes it had then."""
+    start, end = states[0][0], states[-1][1]
+    piece = {**entry, "start": start, "end": end, "source_text": text}
+    piece.pop("states", None)
+    box = list(entry["box"])
+    piece["frames"] = [f for f in entry.get("frames") or [] if start <= f["t"] < end] or [{"t": start, "box": box}]
+    piece["slices"] = [
+        {"start": max(a, start), "end": min(b, end), "boxes": [b_box]}
+        for a, b, b_box in active_boxes(entry)
+        if a < end and b > start
+    ]
+    piece["provenance"] = [
+        {"id": entry.get("id"), "start": a, "end": b, "text": src, "box": box, "frames": []} for a, b, src, _ in states
+    ]
+    return piece
+
+
+def _reconcile_unclaimed(entries: list[dict], claims: dict[int, list], lang: str = "") -> list[dict]:
+    """Join the printed states of one reading left after speech ownership is fixed, so it is one translation.
+
+    Matching must see every original OCR state, so this runs after it. States of one reading become one state; a
+    reading that runs across texts becomes one text of its own, keeping the boxes and times of its parts.
+    """
+    runs = state_runs(entries, _skipped(entries, claims, lang))
+    run_of = {member: r for r, run in enumerate(runs) for member in run["members"]}
+    entries_in = [{i for i, _ in run["members"]} for run in runs]
+
+    parts: list[tuple[int | None, dict]] = []  # (run shared with another text, entry)
+    for i, entry in enumerate(entries):
+        vs = versions(entry)
+        groups: list[tuple[int | None, list[int]]] = []
+        for n in range(len(vs)):
+            r = run_of.get((i, n))
+            if groups and r is not None and groups[-1][0] == r:
+                groups[-1][1].append(n)
+            else:
+                groups.append((r, [n]))
+        shared = [r if r is not None and len(entries_in[r]) > 1 else None for r, _ in groups]
+        if all(r is None for r in shared):
+            if len(groups) == len(vs):
+                parts.append((None, entry))
+            elif len(groups) == 1:
+                run = runs[groups[0][0]]
+                merged = {**entry, "start": vs[0][0], "end": vs[-1][1], "source_text": run["text"]}
+                merged.pop("states", None)
+                merged["provenance"] = [
+                    {"id": entry.get("id"), "start": a, "end": b, "text": src, "box": list(entry["box"]), "frames": []}
+                    for a, b, src, _ in vs
+                ]
+                parts.append((None, merged))
+            else:
+                states = [
+                    {"t": vs[ns[0]][0], "source_text": runs[r]["text"] if r is not None else vs[ns[0]][2]}
+                    for r, ns in groups
+                ]
+                raw = {vs[ns[0]][0]: [(vs[n][0], vs[n][2]) for n in ns] for _, ns in groups}
+                parts.append((None, {**entry, "states": states, "_raw_states": raw}))
+        elif len(vs) == 1:
+            parts.append((shared[0], entry))
+        else:
+            for r, (own, ns) in zip(shared, groups, strict=True):
+                text = runs[own]["text"] if own is not None else vs[ns[0]][2]
+                parts.append((r, _piece(entry, [vs[n] for n in ns], text)))
+
+    out: list[dict] = []
+    done: set[int] = set()
+    for r, entry in parts:
+        if r is None:
+            out.append(entry)
+        elif r not in done:
+            done.add(r)
+            members = sorted((e for k, e in parts if k == r), key=lambda e: float(e["start"]))
+            merged = {**entry, "start": runs[r]["start"], "end": runs[r]["end"], "source_text": runs[r]["text"]}
+            merged.pop("states", None)
+            merged["frames"] = [f for m in members for f in m.get("frames") or []]
+            merged["slices"] = [
+                {"start": a, "end": b, "boxes": rows} for m in members for a, b, _, rows in box_slices(m)
+            ]
+            merged["provenance"] = [p for m in members for p in m.get("provenance") or []]
+            out.append(merged)
+    return out
 
 
 def _ja_parts(text: str) -> list[str]:
@@ -293,6 +451,24 @@ def run_subs(
             ocr,
             translation_thinking,
         )
+    # Sentence-based ASR is still eligible for the speech-only restoration
+    # pass when OCR is absent.  Legacy cue-only transcripts retain the old
+    # translation path and therefore do not synthesize a restore artifact.
+    if transcript.get("sentences") and not transcript.get("speechless"):
+        return _run_restored(
+            job_dir,
+            lang,
+            cfg,
+            chat,
+            translator,
+            style,
+            position,
+            t0,
+            transcript,
+            (start, end),
+            {"blocks": []},
+            translation_thinking,
+        )
     units = units_in_clip(transcript, start, end)
     burned = None
     if ocr is not None:
@@ -495,6 +671,8 @@ def _run_restored(
     entries = group_captions(base)
     views = views_of(entries)
     claims = pair(sents, views)
+    entries = _reconcile_unclaimed(entries, claims, lang)
+    print_runs = print_run_plan(entries, claims, min_sec, end - start, lang)
 
     use_chat = chat
     if use_chat is None:
@@ -504,13 +682,36 @@ def _run_restored(
         cached = read_json(out / "restore.json")
     except SubsError:
         cached = None
-    restored: Restored = restore(sents, claims, use_chat, clip=(start, end), cached=cached)
+    claimed_sents = [s for s in sents if claims.get(s.id)]
+    unclaimed_sents = [s for s in sents if not claims.get(s.id)]
+    if not transcript.get("sentences"):  # cue-only transcript: the cue text stays, no speech pass
+        restored = restore(sents, claims, use_chat, clip=(start, end), cached=cached)
+    elif claimed_sents and unclaimed_sents:
+        digest = mixed_digest(sents, claims, (start, end), use_chat)
+        restored = restored_from_record(cached, sents, digest, claims, use_chat)
+        if restored is None:
+            # The paired pass keeps every sentence as context; only the claimed ones take its rows.
+            paired = restore(sents, claims, use_chat, clip=(start, end))
+            paired = replace(paired, rows={s.id: paired.rows[s.id] for s in claimed_sents})
+            speech = speech_restore(unclaimed_sents, use_chat, clip=(start, end))
+            restored = merge_restored((paired, speech), sents, digest)
+    elif claimed_sents:
+        restored = restore(sents, claims, use_chat, clip=(start, end), cached=cached)
+    else:
+        restored = speech_restore(sents, use_chat, clip=(start, end), cached=cached)
+    restored.print_runs = print_runs
     pieces, prows, piece_claims = cut_all(sents, restored.rows, claims)
     claimed = {c.view.key for cl in claims.values() for c in cl}
     whole = {s.id: restored.rows[s.id].text for s in sents}
     placed = place_sentences(
         pieces, piece_claims, prows, end - start, cfg.translate.speech_default_y if cfg else DEFAULT_SPEECH_Y
     )
+    # The placement engine keeps a bottom preference as an anchor tuple even
+    # for an unclaimed sentence.  It is not a printed anchor: preserve that
+    # distinction for same-language cues and placement records.
+    for placed_piece in placed:
+        if not placed_piece.claims:
+            placed_piece.anchor = None
 
     burned = []
     for e in entries:
@@ -532,6 +733,10 @@ def _run_restored(
     for p in placed:
         row = prows[p.sentence.id]
         if p.sentence.lang == lang:  # already in the output language: blur only, nothing is drawn (owner decision 12)
+            # An unpaired sentence has no printed subtitle to carry it, so a
+            # valid same-language cue still belongs in the normal output.
+            if not (ocr.get("blocks") or []) and p.anchor is None:
+                texts[p.sentence.id] = row.text
             continue
         else:
             kind = "matched_speech" if p.case in ("a", "b") else "speech"
