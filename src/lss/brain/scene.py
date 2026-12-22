@@ -6,6 +6,7 @@ import math
 import re
 import subprocess
 import time
+from bisect import bisect_left
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -30,6 +31,9 @@ DENSE_MAX_FRAMES, DENSE_SEC_PER_FRAME, DENSE_FRAME_WIDTH = 30, 1.0, 384  # narro
 MIN_SHOT_SEC = 0.4  # shorter ones are flashes or a cut that was found twice
 CUT_SCORE = 0.3  # ffmpeg's scene score of a hard cut (0-1); camera movement stays below it
 FRAME_WIDTH = 540
+# A detector's time is rounded to ms: a frame that rounds to it is the first frame of the new shot.
+CUT_SNAP_SEC = 0.0005
+TIME_EPS = 1e-6  # float noise of pts - offset
 
 SYSTEM = (
     "You describe video frames precisely and in English. Report only what is visible; if unsure, say so. "
@@ -58,10 +62,12 @@ def frame_times(
     )
 
 
-def shot_cuts(job_dir: Path, video: Path, offset: float, duration: float) -> list[float]:
+def shot_cuts(
+    job_dir: Path, video: Path, offset: float, duration: float, warnings: list[str] | None = None
+) -> list[float]:
     """Times (from `offset`) where a new shot starts: from the reframe stage's shot detector if it ran (landscape
     sources only), else from ffmpeg's scene score on tiny frames. Cuts only make the frames better, so a failure
-    means none."""
+    means none (and is noted in `warnings`)."""
     record = read_json(job_dir / "reframe" / "reframe.json", {}) or {}
     scenes = (record.get("trajectory") or {}).get("scenes") or []
     if scenes and video.parent.name == "reframe":  # its times are clip times
@@ -73,7 +79,9 @@ def shot_cuts(job_dir: Path, video: Path, offset: float, duration: float) -> lis
     ]  # fmt: skip
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as e:
+        if warnings is not None:
+            warnings.append(f"scene cuts were not detected: {e}")
         return []
     return [float(t) for t in re.findall(r"pts_time:([\d.]+)", out)]
 
@@ -111,6 +119,144 @@ def extract_frames(video: Path, times: Sequence[float], out: Path, width: int = 
     except (OSError, subprocess.SubprocessError):
         pass
     return [extract_frame(video, t, f, width) for t, f in zip(times, files, strict=True)]
+
+
+def _shown_times(log: str) -> list[float]:
+    return [float(t) for t in re.findall(r"Parsed_showinfo.*?pts_time:\s*(-?[\d.]+)", log)]
+
+
+def _frame_pts(video: Path, start: float, end: float) -> list[float]:
+    """Presentation times of the decoded frames from about `start` to `end`, in order, in seconds into the file. Read
+    with the same seek as the extraction, so both see one timebase."""
+    first = round(max(0.0, start - 1.0), 3)
+    cmd = [
+        "ffmpeg", "-v", "info", "-hide_banner", "-nostats", "-nostdin", "-threads", "2", "-ss", f"{first:.3f}",
+        "-t", f"{end - first + 1:.3f}", "-i", str(video), "-an", "-vf", "scale=32:-2,showinfo",
+        "-fps_mode", "passthrough", "-f", "null", "-",
+    ]  # fmt: skip
+    try:
+        log = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=True).stderr
+    except (OSError, subprocess.SubprocessError) as e:
+        raise BrainError(f"cannot read the frame times of {video.name}: {e}") from e
+    return [first + t for t in _shown_times(log)]
+
+
+def _extract_selected(video: Path, stamps: Sequence[float], out: Path, width: int) -> list[bytes]:
+    """Exactly the frames with these presentation times (ascending, seconds into the file) as out/frame_<i>.jpg;
+    BrainError when ffmpeg hands out other ones."""
+    first = round(max(0.0, stamps[0] - 1.0), 3)
+    wanted = "+".join(f"between(t,{t - first - 0.001:.4f},{t - first + 0.001:.4f})" for t in stamps)
+    cmd = [
+        "ffmpeg", "-v", "info", "-hide_banner", "-nostats", "-nostdin", "-y", "-threads", "2", "-ss", f"{first:.3f}",
+        "-t", f"{stamps[-1] - first + 1:.3f}", "-i", str(video), "-an",
+        "-vf", f"select='{wanted}',showinfo,scale='min({width},iw)':-2", "-fps_mode", "passthrough", "-q:v", "4",
+        "-start_number", "0", str(out / "frame_%d.jpg"),
+    ]  # fmt: skip
+    try:
+        log = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=True).stderr
+        got = _shown_times(log)
+        if len(got) != len(stamps) or any(abs(g + first - t) > 0.002 for g, t in zip(got, stamps, strict=True)):
+            raise BrainError(f"ffmpeg read {len(got)} frames that are not the {len(stamps)} selected ones")
+        return [(out / f"frame_{i}.jpg").read_bytes() for i in range(len(stamps))]
+    except (OSError, subprocess.SubprocessError) as e:
+        raise BrainError(f"ffmpeg could not read the selected frames: {e}") from e
+
+
+def _around_cuts(
+    pts: Sequence[float], offset: float, duration: float, times: Sequence[float], cuts: Sequence[float]
+) -> tuple[list[float], list[int], list[tuple[float, int | None, int | None]], list[str]]:
+    """(clip times of the frames to show: the sampled ones and both sides of every cut, each decoded frame once;
+    where the frames sampled for `times` are in that list, each once; [(cut, frame before, first frame at or
+    after)]; warnings)."""
+    clip = [t - offset for t in pts if -TIME_EPS <= t - offset < duration - TIME_EPS]
+    if not clip:
+        raise BrainError("no frame inside the clip")
+    base = [min(bisect_left(clip, t - TIME_EPS), len(clip) - 1) for t in times]
+    sides, warnings = [], []
+    for c in cuts:
+        k = bisect_left(clip, c - TIME_EPS)  # first frame at or after the cut
+        exact = k < len(clip) and clip[k] <= c + TIME_EPS
+        if not exact and k and c - clip[k - 1] <= CUT_SNAP_SEC + TIME_EPS:
+            k -= 1  # the detector rounded the new shot's first frame up
+        before, after = (k - 1 if k else None), (k if k < len(clip) else None)
+        for name, i in (("before", before), ("after", after)):
+            if i is None:
+                warnings.append(f"no frame {name} the cut at {c:.3f} s")
+        sides.append((c, before, after))
+    keep = sorted({*base, *(i for _, a, b in sides for i in (a, b) if i is not None)})
+    at = {frame: n for n, frame in enumerate(keep)}
+    pairs = [(c, at.get(a), at.get(b)) for c, a, b in sides]
+    return [max(0.0, clip[i]) for i in keep], [at[i] for i in dict.fromkeys(base)], pairs, warnings
+
+
+EXTRA = """Describe these {count} frames in order in English. Return JSON only. In frames, give one sentence per image \
+describing what is visible and what changed since the preceding image. Identify shot changes. Do not invent unseen \
+action.{dense}{marks}"""
+EXTRA_DENSE = " In between, give one description per adjacent pair in order."
+
+
+def _windows(total: int, new: set[int], cap: int) -> list[range]:
+    """Runs of neighbours of which at least one is a new frame, cut into calls of at most `cap` frames that share one
+    frame with the next: every changed pair of neighbours is in one call."""
+    runs: list[list[int]] = []
+    for i in range(total - 1):
+        if i not in new and i + 1 not in new:
+            continue
+        if runs and runs[-1][1] == i:
+            runs[-1][1] = i + 1
+        else:
+            runs.append([i, i + 1])
+    return [range(k, min(k + cap, b + 1)) for a, b in runs for k in range(a, b, cap - 1)]
+
+
+def _describe_extra(
+    slots: SlotManager,
+    images: Sequence[bytes],
+    new: set[int],
+    pairs: Sequence[tuple[float, int | None, int | None]],
+    cap: int,
+    dense: bool,
+    described: dict[int, str],
+    then: dict[int, str],
+) -> list[dict]:
+    """Ask about the frames around the new ones and put the answers into `described` and `then`; the calls."""
+    cut_at = {(a, b) for _, a, b in pairs if a is not None and b is not None}
+    calls: list[dict] = []
+    for window in _windows(len(images), new, cap):
+        n = len(window)
+        marks = "".join(
+            f"\nFrames {k + 1} and {k + 2} straddle a detected cut."
+            for k in range(n - 1)
+            if (window[k], window[k + 1]) in cut_at
+        )
+        prompt = EXTRA.format(count=n, dense=EXTRA_DENSE if dense else "", marks=marks)
+        messages = [{"role": "system", "content": SYSTEM}, user_message(prompt, [images[i] for i in window])]
+        schema = obj(
+            frames=arr(STR, min_items=n, max_items=n),
+            **({"between": arr(STR, min_items=n - 1, max_items=n - 1)} if dense else {}),
+        )
+
+        def check(data: dict) -> list[str]:
+            return [
+                f"{key} {i + 1} is empty"
+                for key in ("frames", "between")
+                for i, text in enumerate(data.get(key, []))
+                if not clean(text)
+            ]
+
+        reply = ask(
+            slots, "vlm", messages, schema, step="scene_cuts", check=check,
+            max_tokens=200 + (180 if dense else 100) * n,
+        )  # fmt: skip
+        calls += reply.calls
+        described.setdefault(window[0], reply.data["frames"][0])
+        for k in range(1, n):
+            i, j = window[k - 1], window[k]
+            if i in new or j in new:
+                described[j] = reply.data["frames"][k]
+                if dense:
+                    then[i] = reply.data["between"][k - 1]
+    return calls
 
 
 def region_of(y: float) -> str:
@@ -309,7 +455,8 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
         offset, duration = start, end - start
     out = job_dir / "scene"
     out.mkdir(parents=True, exist_ok=True)
-    cuts = shot_cuts(job_dir, video, offset, duration)
+    warnings: list[str] = []
+    cuts = shot_cuts(job_dir, video, offset, duration, warnings)
     cuts_sec = time.monotonic() - t0
     sparse = few_comments(job_dir)  # few comments to explain the joke: the frames have to (script v4)
     if sparse:
@@ -319,20 +466,42 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
     dense = bool(sparse) and len(times) > 1
     for stale in out.glob("frame_*.jpg"):  # of an earlier run with more frames
         stale.unlink()
-    images = extract_frames(video, [offset + t for t in times], out, DENSE_FRAME_WIDTH if dense else FRAME_WIDTH)
+    width = DENSE_FRAME_WIDTH if dense else FRAME_WIDTH
+    inside = sorted({c for c in cuts if 0 < c < duration})  # flashes too
+    if inside:
+        pts = _frame_pts(video, offset, offset + duration)
+        shown, base, pairs, missing = _around_cuts(pts, offset, duration, times, inside)
+        warnings += missing
+        frames = _extract_selected(video, [offset + t for t in shown], out, width)
+        images = [frames[i] for i in base]
+        asked = [round(shown[i], 3) for i in base]  # two sample times can fall on one decoded frame
+    else:
+        frames = images = extract_frames(video, [offset + t for t in times], out, width)
+        shown, base, pairs, asked = times, list(range(len(times))), [], times
     frames_sec = time.monotonic() - t0 - cuts_sec
 
     def check(data: dict) -> list[str]:
         bad = [o for o in data["overlay_text"] if not 0 <= o["y"] <= 1000]
         return [f"overlay_text y must be 0-1000, got {o['y']}" for o in bad]
 
-    messages = [{"role": "system", "content": SYSTEM}, user_message(_prompt(times, dense), images)]
+    messages = [{"role": "system", "content": SYSTEM}, user_message(_prompt(asked, dense), images)]
     reply = ask(
-        slots, "vlm", messages, _schema(len(times), dense), step="scene", check=check,
-        max_tokens=900 + (180 if dense else 100) * len(times),
+        slots, "vlm", messages, _schema(len(asked), dense), step="scene", check=check,
+        max_tokens=900 + (180 if dense else 100) * len(asked),
     )  # fmt: skip
     d = reply.data
-    voices, voice_calls, warnings = [], [], []
+    described: dict[int, str] = {}
+    then: dict[int, str] = {}
+    for k, i in enumerate(base):
+        described.setdefault(i, d["frames"][k])
+        if dense and k < len(base) - 1 and base[k + 1] == i + 1:
+            then[i] = d["between"][k]
+    new = set(range(len(shown))) - set(base)
+    cap = DENSE_MAX_FRAMES if sparse else MAX_FRAMES
+    extra_calls = _describe_extra(slots, frames, new, pairs, cap, dense, described, then) if new else []
+    if len(described) < len(shown) or (dense and len(then) < len(shown) - 1):
+        raise BrainError("the vision model did not describe every frame", retryable=True)
+    voices, voice_calls = [], []
     if (job_dir / "asr" / "transcript.json").is_file():
         said = voice_lines(load_transcript(job_dir), segment_for(job_dir, duration)[0], duration)
         if len(said) > 1:  # one voice needs no label
@@ -342,20 +511,21 @@ def describe_scene(job_dir: Path, slots: SlotManager, *, locate: bool = True) ->
                 warnings.append(f"the speakers were not looked for: {e}")
     result = {
         "frames": [
-            {"t": t, "path": f"scene/frame_{i}.jpg", "description": clean(d["frames"][i], 400)}
-            | ({"then": clean(d["between"][i], 400)} if dense and i < len(times) - 1 else {})
-            for i, t in enumerate(times)
+            {"t": round(t, 3), "path": f"scene/frame_{i}.jpg", "description": clean(described[i], 400)}
+            | ({"then": clean(then[i], 400)} if dense and i < len(shown) - 1 else {})
+            for i, t in enumerate(shown)
         ],
         "sampling": "dense" if dense else "normal",
         "sampling_reason": sparse,
         **{k: clean(d[k], 800) for k in ("situation", "setting", "people", "action")},
         "objects": [clean(o, 80) for o in d["objects"] if clean(o)],
         "burned_in_text": burned_in(d["overlay_text"]),
-        "cuts": [round(c, 3) for c in cuts if 0 < c < duration],  # clip times where a new shot starts
+        "cuts": [round(c, 3) for c in inside],  # clip times where a new shot starts
+        "cut_pairs": [{"cut": round(c, 3), "before": a, "after": b} for c, a, b in pairs],  # indices into frames
         "voices": voices,
         "model": reply.model,
         "warnings": warnings,
-        "timings": timings(t0, reply.calls + voice_calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
+        "timings": timings(t0, reply.calls + extra_calls + voice_calls, cuts_sec=cuts_sec, frames_sec=frames_sec),
     }
     write_json(out / "scene.json", result)
     return locate_subjects(job_dir, slots) if locate else result

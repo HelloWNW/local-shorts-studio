@@ -107,6 +107,9 @@ class Draw:
 class Result:
     draws: list[Draw] = field(default_factory=list)
     skipped: list[dict] = field(default_factory=list)
+    # runs placed per read, not at one fixed position; "clip": the whole clip was, for `fallback_reason`
+    fixed_fallback: list[dict] | str = field(default_factory=list)
+    fallback_reason: str | None = None
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -248,20 +251,47 @@ def extent(rows: Sequence[str], px: int, font: Font) -> tuple[float, float]:
 
 
 def _fit(
-    text: str, lang: str, font: Font, floor: int, top_px: int, room_w: float, room_h: float
+    text: str,
+    lang: str,
+    font: Font,
+    floor: int,
+    top_px: int,
+    room_w: float,
+    room_h: float,
+    anchor: tuple[float, float] = (0, 0),
+    avoid: Sequence[Rect] = (),
 ) -> tuple[list[str], int] | None:
-    """The largest size (one row preferred, else two balanced rows) whose outlined text fits the room."""
+    """The largest size (one row preferred, else two balanced rows) whose outlined text fits the room and, centred on
+    `anchor`, overlaps none of the `avoid` rectangles."""
     options = _layouts(text, lang)
     for px in range(top_px, floor - 1, -1):
         for rows in options:
             w, h = extent(rows, px, font)
-            if w <= room_w and h <= room_h:
+            if w <= room_w and h <= room_h and all(_clear(_around(anchor, w, h), r, 0) for r in avoid):
                 return rows, px
     return None
 
 
+def _around(anchor: tuple[float, float], w: float, h: float) -> Rect:
+    cx, cy = anchor
+    return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+
+
 def _clear(a: Sequence[float], b: Sequence[float], gap: float = GAP) -> bool:
     return a[2] + gap <= b[0] or b[2] + gap <= a[0] or a[3] + gap <= b[1] or b[3] + gap <= a[1]
+
+
+def _fault(draws: Sequence[Draw], font: Font) -> str | None:
+    """Why the emitted draws cannot be shown: an outline (at its emitted anchor, as render places it) leaves the frame,
+    or two outlines cover each other on a frame. None when all are fine."""
+    placed = [(d, _around(d.anchor, *extent(d.rows, d.px, font))) for d in draws]
+    for k, (d, a) in enumerate(placed):
+        if a[0] < 0 or a[1] < 0 or a[2] > WIDTH or a[3] > HEIGHT:
+            return f"{d.key} leaves the frame"
+        for e, b in placed[k + 1 :]:
+            if d.first < e.stop and e.first < d.stop and not _clear(a, b, -1e-6):  # touching is fine
+                return f"{d.key} and {e.key} overlap"
+    return None
 
 
 # --- the plan ---------------------------------------------------------------------------------------------------------
@@ -282,13 +312,10 @@ class _Cand:
     anchor: tuple[float, float]
 
     rows: tuple = ()  # normalized boxes of the printed rows
-    span: Rect | None = None  # canvas px: every place the text's box was in (a run); None = `proj`
+    seen: tuple = ()  # a run: one candidate per read with time inside the cue, for room comparisons
     parts: tuple = ()  # a run of several slices: one candidate per slice, kept for blur (never drawn as text)
     run: bool = False  # a rule-d overlay cue: one position for its whole time, rooms kept for the retries
-
-    def __post_init__(self):
-        if self.span is None:
-            self.span = self.proj
+    n: int = 0  # index of the cue
 
     def skip(self, reason: str) -> dict:
         found = {"id": self.id, "line": self.line, "start": round(self.start, 3), "end": round(self.end, 3),
@@ -342,14 +369,10 @@ def _run(
         else:
             rows = (box,)
     proj = project(box, layout, src_size)
-    span = (
-        min(x.proj[0] for x in seen),
-        min(x.proj[1] for x in seen),
-        max(x.proj[2] for x in seen),
-        max(x.proj[3] for x in seen),
-    )
     interval = (min(x.interval[0] for x in seen), max(x.interval[1] for x in seen))
-    return _Cand(c, ident, c.get("id"), interval, s, e, first, stop, box, proj, centre(proj), rows, span, (), True)
+    return _Cand(
+        c, ident, c.get("id"), interval, s, e, first, stop, box, proj, centre(proj), rows, tuple(seen), (), True
+    )
 
 
 def _blur_parts(
@@ -385,7 +408,47 @@ def _slices_of(x: _Cand) -> list[_Cand]:
 
 
 def _together(x: _Cand, y: _Cand) -> bool:
-    return x is not y and x.first < y.stop and y.first < x.stop
+    """Whether the two are on screen in a common frame, as emitted (in blur mode: slice by slice)."""
+    return x is not y and any(a.first < b.stop and b.first < a.stop for a in _slices_of(x) for b in _slices_of(y))
+
+
+def _reads(x: _Cand) -> tuple[_Cand, ...]:
+    return tuple(_slices_of(x)) if x.parts else x.seen or (x,)
+
+
+def _pairs(x: _Cand, y: _Cand) -> list[tuple[Rect, Rect]]:
+    """Boxes of two texts that were read at the same time; their run boxes when no read of one coincides with one of
+    the other."""
+    got = [
+        (a.proj, b.proj)
+        for a in _reads(x)
+        for b in _reads(y)
+        if max(a.first, b.first, x.first, y.first) < min(a.stop, b.stop, x.stop, y.stop)
+    ]
+    return got or [(x.proj, y.proj)]
+
+
+def _shown(start: float, end: float, x: _Cand, fps: Fraction | None, legacy: bool) -> bool:
+    """Whether a text that stays, read from `start` to `end`, is on screen with `x`: on the frame grid of what is
+    emitted (`legacy`: in seconds, as before the fixed position)."""
+    if legacy:
+        return start < x.end and end > x.start
+    first, stop = (frame_at(start, fps), frame_at(end, fps)) if fps is not None else (time_cs(start), time_cs(end))
+    return max(first, x.first) < min(stop, x.stop)
+
+
+def _uncovered(wanted: Mapping[int, list], got: Mapping[int, list]) -> set[int]:
+    """The cues with a frame in `wanted` that `got` does not draw."""
+    out = set()
+    for n, spans in wanted.items():
+        for first, stop in spans:
+            for a, b in sorted(got.get(n, [])):
+                if a <= first:
+                    first = max(first, b)
+            if first < stop:
+                out.add(n)
+                break
+    return out
 
 
 def plan(
@@ -404,10 +467,59 @@ def plan(
     its text and time, and `beside` [(start, end, box, id)]: the other texts of the picture.
 
     `fps` None (the preliminary ASS): times in centiseconds, no frame grid, no blur. `clip_sec`: nothing is drawn
-    after the picture's last frame (a narration hold shows the frozen picture without our overlay)."""
+    after the picture's last frame (a narration hold shows the frozen picture without our overlay).
+
+    A run is drawn at one fixed position. A run that cannot be is placed per read, following each box, and listed in
+    `fixed_fallback`: no frame of a text that per-read placement draws is ever lost.
+
+    The result is checked last (`_fault`): if it fails, or frames are still lost, the whole clip is placed per read and
+    `fixed_fallback` is "clip"."""
+    args = {"lang": lang, "layout": layout, "font": font, "size_scale": size_scale, "fps": fps,
+            "clip_sec": clip_sec, "mode": mode, "src_size": src_size}  # fmt: skip
+    per_read, wanted, _ = _plan(cues, **args, follow=frozenset(range(len(cues))), legacy=True)
+    follow: set[int] = set()
+    why: dict[int, str] = {}
+    while True:
+        result, got, no_fit = _plan(cues, **args, follow=frozenset(follow), legacy=False)
+        lost = _uncovered(wanted, got)
+        runs = {n for n in lost | no_fit if not cues[n].get("placement")} - follow
+        why.update({n: "no_fit" if n in no_fit else "lost" for n in lost | runs})
+        if not runs:
+            break
+        follow |= runs
+    reason = "a text of per-read placement is missing" if lost else _fault(result.draws, font)
+    if reason:  # the whole clip is placed per read
+        per_read.fixed_fallback, per_read.fallback_reason = "clip", reason
+        return per_read
+    result.fixed_fallback = [
+        {"id": f"ocr{c['id']}" if c.get("id") is not None else f"ocr-n{n}", "line": c.get("id"),
+         "start": round(float(c["start"]), 3), "end": round(float(c["end"]), 3), "reason": why[n]}
+        for n, c in ((n, cues[n]) for n in sorted(follow))
+    ]  # fmt: skip
+    return result
+
+
+def _plan(
+    cues: Sequence[Mapping],
+    *,
+    lang: str,
+    layout: Layout,
+    font: Font,
+    size_scale: float | None,
+    fps: Fraction | None,
+    clip_sec: float | None,
+    mode: str,
+    src_size: tuple[int, int] | None,
+    follow: frozenset[int],
+    legacy: bool,
+) -> tuple[Result, dict[int, list[tuple[int, int]]], set[int]]:
+    """One placement: the cues in `follow` per read, the other runs at one fixed position. Also returns the frames drawn
+    per cue and the cues with a text left out as `no_fit`."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}, not {mode!r}")
     result = Result()
+    covered: dict[int, list[tuple[int, int]]] = {}
+    no_fit: set[int] = set()
     cands: list[_Cand] = []
     floor_y, ceil_y = layout.top, HEIGHT - layout.bottom
     end_frame = frame_at(clip_sec, fps) if fps is not None and clip_sec is not None else None
@@ -431,14 +543,20 @@ def plan(
             made.append(
                 _Cand(c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy), rows)
             )
-        if c.get("placement"):
-            slices = [(x, True) for x in made]
+        for x in made:
+            x.n = n
+        if c.get("placement") or n in follow:
+            slices = made
         else:
             run = _run(c, ident, made, layout, src_size, fps, clip_sec, end_frame)
-            slices = [(run, False)] if run else []
-            if run and len(made) > 1:
+            slices = [run] if run else []
+            if run:
+                run.n = n
                 run.parts = tuple(x for x in made if x.end > x.start)
-        for cand, _ in slices:
+                if mode == "blur" and not run.parts:  # no read inside the cue: nothing to soften or draw on
+                    result.skipped.append(run.skip("no_time"))
+                    continue
+        for cand in slices:
             cx, cy = cand.anchor
             if cand.stop <= cand.first:
                 result.skipped.append(cand.skip("no_time"))
@@ -468,6 +586,7 @@ def plan(
     floor = min(FLOOR_PX.get(lang, 38), target)
     sizes: dict[int, tuple[list[str], int]] = {}
     rooms: dict[int, tuple[float, float]] = {}
+    kept: dict[int, list[Rect]] = {}  # texts that stay while a run is shown: its fixed outline must not cover them
     for i, x in enumerate(cands):
         cx, cy = x.anchor
         room_w = min(MAX_WIDTH, 2 * min(cx - SAFE_X, WIDTH - SAFE_X - cx))
@@ -478,30 +597,74 @@ def plan(
                 continue  # two speech texts: the later one is moved beside the earlier one below
             if y.id != x.id and _together(x, y):  # another translated line: the middle between the two centres
                 drawn_ids.add(y.line)
-                if _overlap(x.span[0], x.span[2], y.span[0], y.span[2]):
-                    room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
-                elif _overlap(x.span[1], x.span[3], y.span[1], y.span[3]):
-                    room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
+                for a, b in _pairs(x, y):
+                    if _overlap(a[0], a[2], b[0], b[2]):
+                        room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
+                    elif _overlap(a[1], a[3], b[1], b[3]):
+                        room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
+        kept[i] = []
         for bs, be, nb, nb_id in x.cue.get("beside") or []:  # texts that stay: their edge, not their middle
-            if not (bs < x.end and be > x.start) or (nb_id is not None and nb_id in drawn_ids):
+            shown = any(_shown(bs, be, a, fps, legacy) for a in _slices_of(x))
+            if not shown or (nb_id is not None and nb_id in drawn_ids):
                 continue
             nl, nt, nr, nbm = project(nb, layout, src_size)
-            if _overlap(x.span[0], x.span[2], nl, nr):
-                room_h = min(room_h, 2 * (nt - cy if nt >= x.span[3] else cy - nbm) - GAP)
-            elif _overlap(x.span[1], x.span[3], nt, nbm):
-                room_w = min(room_w, 2 * (nl - cx if nl >= x.span[2] else cx - nr) - GAP)
-        got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h)
+            if x.run:
+                kept[i].append((nl, nt, nr, nbm))
+            near = [
+                a.proj
+                for a in _reads(x)
+                if _shown(bs, be, replace(a, start=max(a.start, x.start), end=min(a.end, x.end),
+                                          first=max(a.first, x.first), stop=min(a.stop, x.stop)), fps, legacy)
+            ]  # fmt: skip
+            for left, top, right, bottom in near or [x.proj]:
+                if _overlap(left, right, nl, nr):
+                    room_h = min(room_h, 2 * (nt - cy if nt >= bottom else cy - nbm) - GAP)
+                elif _overlap(top, bottom, nt, nbm):
+                    room_w = min(room_w, 2 * (nl - cx if nl >= right else cx - nr) - GAP)
+        got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h, x.anchor, kept[i])
         if got is None:
             result.skipped.append(x.skip("no_fit"))
+            no_fit.add(x.n)
         else:
             sizes[i] = got
             rooms[i] = (room_w, room_h)
 
     def footprint(i: int) -> Rect:
         rows, px = sizes[i]
-        w, h = extent(rows, px, font)
-        cx, cy = cands[i].anchor
-        return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+        return _around(cands[i].anchor, *extent(rows, px, font))
+
+    def make_way(i: int, j: int) -> bool:
+        """The earlier run wraps or shrinks so that the later one, at its first size if possible, is not dropped."""
+        last = sizes[j]
+        others = [
+            k for k in sizes
+            if k != i and _together(cands[i], cands[k]) and (k == j or _clear(footprint(i), footprint(k)))
+        ]  # fmt: skip
+        for size in (first_sizes[j], last):
+            sizes[j] = size
+            grown = [(a - GAP, b - GAP, c + GAP, d + GAP) for a, b, c, d in map(footprint, others)]
+            got = _fit(
+                str(cands[i].cue["text"]), lang, font, floor, sizes[i][1], *rooms[i],
+                cands[i].anchor, [*kept[i], *grown],
+            )  # fmt: skip
+            if got is not None:
+                sizes[i] = got
+                return True
+        return False
+
+    def wrap_later(j: int) -> bool:
+        """The later text wraps (or shrinks) against the outlines of the earlier ones before it is dropped."""
+        grown = [
+            (a - GAP, b - GAP, c + GAP, d + GAP)
+            for a, b, c, d in (footprint(k) for k in sizes if k < j and _together(cands[k], cands[j]))
+        ]
+        got = _fit(
+            str(cands[j].cue["text"]), lang, font, floor, first_sizes[j][1], *rooms[j],
+            cands[j].anchor, [*kept[j], *grown],
+        )  # fmt: skip
+        if got is not None:
+            sizes[j] = got
+        return got is not None
 
     # Speech that really overlaps a translation still on screen goes directly above or below it, the earlier one staying
     # centred on its anchor (owner decisions 4 and 14): measured with the real drawn size, never left or right.
@@ -538,6 +701,7 @@ def plan(
                     if (
                         bounds[1] >= floor_y
                         and bounds[3] <= ceil_y
+                        and (legacy or (bounds[0] >= SAFE_X and bounds[2] <= WIDTH - SAFE_X))
                         and all(_clear(bounds, footprint(k), 0) for k in blockers)
                     ):
                         shifted.add(j)
@@ -566,6 +730,7 @@ def plan(
             shifted.add(j)
 
     # Texts on screen together must not touch (diagonal neighbours): the later one gets smaller, else it is left out.
+    first_sizes = dict(sizes)
     for _ in range(200):
         pair = next(
             (
@@ -582,10 +747,15 @@ def plan(
         rows, px = sizes[j]
         cy = cands[j].anchor[1]
         room_w, room_h = rooms[j] if cands[j].run else (MAX_WIDTH, 2 * min(cy - floor_y, ceil_y - cy))
-        smaller = _fit(str(cands[j].cue["text"]), lang, font, floor, px - 1, room_w, room_h)
+        smaller = _fit(str(cands[j].cue["text"]), lang, font, floor, px - 1, room_w, room_h, cands[j].anchor, kept[j])
         if smaller is None:
+            if cands[pair[0]].run and make_way(*pair):
+                continue
+            if not legacy and wrap_later(j):
+                continue
             del sizes[j]
             result.skipped.append(cands[j].skip("no_fit"))
+            no_fit.add(cands[j].n)
         else:
             sizes[j] = smaller
 
@@ -602,7 +772,7 @@ def plan(
                 near += [
                     project(nb, layout, src_size)
                     for bs, be, nb, nb_id in x.cue.get("beside") or []
-                    if bs < x.end and be > x.start
+                    if _shown(bs, be, x, fps, legacy)
                 ]
                 projected = [project(r, layout, src_size) for r in x.rows]
                 for k, row in enumerate(projected):  # each printed row apart, never the gap between rows
@@ -626,6 +796,7 @@ def plan(
             if cs[1] <= cs[0]:
                 result.skipped.append(x.skip("no_time"))
                 continue
+            covered.setdefault(run.n, []).append((x.first, x.stop))
             result.draws.append(
                 Draw(
                     id=x.id,
@@ -657,7 +828,7 @@ def plan(
                 )
             )
     result.draws.sort(key=lambda d: (d.first, d.anchor[1], d.id))
-    return result
+    return result, covered, no_fit
 
 
 # --- ffmpeg -----------------------------------------------------------------------------------------------------------
