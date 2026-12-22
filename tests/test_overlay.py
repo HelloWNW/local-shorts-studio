@@ -245,6 +245,35 @@ def test_a_run_with_no_room_beside_its_neighbour_is_reported_not_moved():
     assert res.draws == []  # never shifted or resized midway
 
 
+@pytest.mark.parametrize("kept", [False, True])
+def test_only_boxes_read_at_the_same_time_limit_a_run(kept):
+    title = cue(1, (0, 0, 0, 0), text="左側", start=0.0, end=8.0,
+                boxes=[(0.0, 4.0, [0.2, 0.3, 0.7, 0.34]), (4.0, 8.0, [0.2, 0.3, 0.5, 0.34])])  # fmt: skip
+    right = [0.65, 0.3, 0.85, 0.34]
+    if kept:
+        res = draws([{**title, "beside": [(4.0, 8.0, right, 2)]}])
+        assert [d.id for d in res.draws] == ["ocr1"] and res.skipped == []
+        assert res.draws[0].anchor[0] == 432
+    else:
+        res = draws([title, cue(2, right, text="右側", start=4.0, end=8.0)])
+        assert res.skipped == []
+        assert [(d.id, d.anchor[0], d.first, d.stop) for d in res.draws] == [
+            ("ocr1", 432, 0, 240),
+            ("ocr2", 810, 120, 240),
+        ]
+        assert ov._clear(res.draws[0].bounds, res.draws[1].bounds)
+
+
+def test_blur_mode_softens_only_the_frames_with_a_read():
+    box = [0.2, 0.3, 0.5, 0.34]
+    inside = cue(1, box, text="左側", start=0.0, end=8.0, boxes=[(2.0, 6.0, box)])
+    [d] = draws([inside], mode="blur").draws
+    assert (d.first, d.stop) == (60, 180) and d.blur["frames"] == [60, 180]
+    outside = cue(1, box, text="左側", start=0.0, end=8.0, boxes=[(8.0, 10.0, box)])
+    res = draws([outside], mode="blur")
+    assert res.draws == [] and [(s["id"], s["reason"]) for s in res.skipped] == [("ocr1", "no_time")]
+
+
 def test_nothing_is_drawn_after_the_last_frame_of_the_picture():
     res = draws([cue(1, (0.2, 0.62, 0.8, 0.67), start=0.0, end=3.0)], clip_sec=2.0)
     assert [(d.first, d.stop) for d in res.draws] == [(0, 60)]

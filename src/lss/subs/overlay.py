@@ -282,13 +282,9 @@ class _Cand:
     anchor: tuple[float, float]
 
     rows: tuple = ()  # normalized boxes of the printed rows
-    span: Rect | None = None  # canvas px: every place the text's box was in (a run); None = `proj`
+    seen: tuple = ()  # a run: one candidate per read with time inside the cue, for room comparisons
     parts: tuple = ()  # a run of several slices: one candidate per slice, kept for blur (never drawn as text)
     run: bool = False  # a rule-d overlay cue: one position for its whole time, rooms kept for the retries
-
-    def __post_init__(self):
-        if self.span is None:
-            self.span = self.proj
 
     def skip(self, reason: str) -> dict:
         found = {"id": self.id, "line": self.line, "start": round(self.start, 3), "end": round(self.end, 3),
@@ -342,14 +338,10 @@ def _run(
         else:
             rows = (box,)
     proj = project(box, layout, src_size)
-    span = (
-        min(x.proj[0] for x in seen),
-        min(x.proj[1] for x in seen),
-        max(x.proj[2] for x in seen),
-        max(x.proj[3] for x in seen),
-    )
     interval = (min(x.interval[0] for x in seen), max(x.interval[1] for x in seen))
-    return _Cand(c, ident, c.get("id"), interval, s, e, first, stop, box, proj, centre(proj), rows, span, (), True)
+    return _Cand(
+        c, ident, c.get("id"), interval, s, e, first, stop, box, proj, centre(proj), rows, tuple(seen), (), True
+    )
 
 
 def _blur_parts(
@@ -386,6 +378,22 @@ def _slices_of(x: _Cand) -> list[_Cand]:
 
 def _together(x: _Cand, y: _Cand) -> bool:
     return x is not y and x.first < y.stop and y.first < x.stop
+
+
+def _reads(x: _Cand) -> tuple[_Cand, ...]:
+    return x.seen or (x,)
+
+
+def _pairs(x: _Cand, y: _Cand) -> list[tuple[Rect, Rect]]:
+    """Boxes of two texts that were read at the same time; their run boxes when no read of one coincides with one of
+    the other."""
+    got = [
+        (a.proj, b.proj)
+        for a in _reads(x)
+        for b in _reads(y)
+        if max(a.first, b.first, x.first, y.first) < min(a.stop, b.stop, x.stop, y.stop)
+    ]
+    return got or [(x.proj, y.proj)]
 
 
 def plan(
@@ -436,8 +444,11 @@ def plan(
         else:
             run = _run(c, ident, made, layout, src_size, fps, clip_sec, end_frame)
             slices = [(run, False)] if run else []
-            if run and len(made) > 1:
+            if run:
                 run.parts = tuple(x for x in made if x.end > x.start)
+                if mode == "blur" and not run.parts:  # no read inside the cue: nothing to soften or draw on
+                    result.skipped.append(run.skip("no_time"))
+                    continue
         for cand, _ in slices:
             cx, cy = cand.anchor
             if cand.stop <= cand.first:
@@ -478,18 +489,21 @@ def plan(
                 continue  # two speech texts: the later one is moved beside the earlier one below
             if y.id != x.id and _together(x, y):  # another translated line: the middle between the two centres
                 drawn_ids.add(y.line)
-                if _overlap(x.span[0], x.span[2], y.span[0], y.span[2]):
-                    room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
-                elif _overlap(x.span[1], x.span[3], y.span[1], y.span[3]):
-                    room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
+                for a, b in _pairs(x, y):
+                    if _overlap(a[0], a[2], b[0], b[2]):
+                        room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
+                    elif _overlap(a[1], a[3], b[1], b[3]):
+                        room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
         for bs, be, nb, nb_id in x.cue.get("beside") or []:  # texts that stay: their edge, not their middle
             if not (bs < x.end and be > x.start) or (nb_id is not None and nb_id in drawn_ids):
                 continue
             nl, nt, nr, nbm = project(nb, layout, src_size)
-            if _overlap(x.span[0], x.span[2], nl, nr):
-                room_h = min(room_h, 2 * (nt - cy if nt >= x.span[3] else cy - nbm) - GAP)
-            elif _overlap(x.span[1], x.span[3], nt, nbm):
-                room_w = min(room_w, 2 * (nl - cx if nl >= x.span[2] else cx - nr) - GAP)
+            near = [a.proj for a in _reads(x) if bs < min(a.end, x.end) and be > max(a.start, x.start)]
+            for left, top, right, bottom in near or [x.proj]:
+                if _overlap(left, right, nl, nr):
+                    room_h = min(room_h, 2 * (nt - cy if nt >= bottom else cy - nbm) - GAP)
+                elif _overlap(top, bottom, nt, nbm):
+                    room_w = min(room_w, 2 * (nl - cx if nl >= right else cx - nr) - GAP)
         got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h)
         if got is None:
             result.skipped.append(x.skip("no_fit"))
