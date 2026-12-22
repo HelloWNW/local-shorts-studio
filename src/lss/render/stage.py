@@ -537,6 +537,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             "blur_plan": blur_plan.record() if blur_plan else None,
             "skipped": [*skipped_sources(burned), *drawn.skipped],
             "skipped_counts": _counts([*skipped_sources(burned), *drawn.skipped]),
+            "fixed_fallback": drawn.fixed_fallback,
             "suppressed_effects": suppressed,
         },
         "colours": colour_record(fills, palette),

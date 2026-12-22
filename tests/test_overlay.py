@@ -236,13 +236,14 @@ def test_a_title_near_the_edge_with_a_late_neighbour_keeps_one_place_and_stays_c
     assert t.anchor == draws([title, late]).draws[0].anchor == draws([title]).draws[0].anchor
 
 
-def test_a_run_with_no_room_beside_its_neighbour_is_reported_not_moved():
+def test_a_run_with_no_room_beside_its_neighbour_keeps_what_per_read_placement_draws():
     title = cue(1, (0, 0, 0, 0), text="とても長いタイトルの文字", start=0.0, end=4.0,
                 boxes=[(0.0, 2.0, [0.2, 0.30, 0.8, 0.34]), (2.0, 4.0, [0.2, 0.30, 0.8, 0.34])])  # fmt: skip
     twin = cue(2, (0.2, 0.30, 0.8, 0.34), text="同じ場所の別の文章", start=2.0, end=4.0)
     res = draws([title, twin])
     assert [(s["id"], s["reason"]) for s in res.skipped] == [("ocr1", "no_fit"), ("ocr2", "no_fit")]
-    assert res.draws == []  # never shifted or resized midway
+    assert [(d.id, d.first, d.stop) for d in res.draws] == [("ocr1", 0, 60)]  # the read before the neighbour
+    assert [f["id"] for f in res.fixed_fallback] == ["ocr1", "ocr2"]
 
 
 @pytest.mark.parametrize("kept", [False, True])
@@ -645,3 +646,47 @@ def test_blocked_restored_translation_replaces_at_its_own_anchor():
     assert got["s1"].stop == got["s2"].first
     assert got["s2"].anchor[0] == round(0.52 * WIDTH)
     assert not got["s2"].shifted
+
+
+# ---------- review 3 and the per-read fallback ----------
+
+
+@pytest.mark.parametrize("mode", ["plain", "blur"])
+def test_the_later_text_wraps_against_the_earlier_outline_before_it_is_dropped(mode):
+    left = cue(
+        1,
+        (0.2, 0.3, 0.36, 0.33),
+        "左側",
+        0.0,
+        8.0,
+        boxes=[(0.0, 4.0, [0.2, 0.3, 0.36, 0.33]), (4.0, 8.0, [0.2, 0.27, 0.36, 0.3])],
+    )
+    right = cue(2, (0.37, 0.31, 0.47, 0.34), "東京から大阪まで", 4.0, 8.0)
+    got = draws([left, right], mode=mode)
+    assert not got.skipped and not got.fixed_fallback
+    later = [d for d in got.draws if d.id == "ocr2"]
+    assert later and len(later[0].rows) == 2
+    for a in (d for d in got.draws if d.id == "ocr1"):
+        for b in later:
+            assert a.stop <= b.first or b.stop <= a.first or ov._clear(a.bounds, b.bounds, 0)
+
+
+def test_texts_that_only_share_time_between_two_frames_do_not_limit_each_other():
+    box = [0.2, 0.3, 0.5, 0.34]
+    one = cue(1, box, "左側", 0.0, 4.02, beside=[(4.01, 8.0, box, 2)])
+    two = cue(2, box, "右側", 4.01, 8.0, beside=[(0.0, 4.02, box, 1)])
+    got = draws([one, two], mode="blur")
+    assert not got.skipped and not got.fixed_fallback
+    assert [(d.id, d.first, d.stop) for d in got.draws] == [("ocr1", 0, 121), ("ocr2", 121, 240)]
+
+
+@pytest.mark.parametrize("mode", ["plain", "blur"])
+def test_a_run_with_no_room_at_its_fixed_position_follows_each_box(mode):
+    top, bottom = [0.2, 0.2, 0.6, 0.24], [0.2, 0.7, 0.6, 0.74]
+    moving = cue(1, top, "左側", 0.0, 8.0, boxes=[(0.0, 4.0, top), (4.0, 8.0, bottom)],
+                 beside=[(0.0, 8.0, [0.0, 0.45, 1.0, 0.49], None)])  # fmt: skip
+    got = draws([moving], mode=mode)
+    assert [(d.first, d.stop) for d in got.draws] == [(0, 120), (120, 240)]
+    assert got.draws[0].anchor[1] < got.draws[1].anchor[1]
+    assert not got.skipped
+    assert got.fixed_fallback == [{"id": "ocr1", "line": 1, "start": 0.0, "end": 8.0, "reason": "no_fit"}]
