@@ -107,7 +107,9 @@ class Draw:
 class Result:
     draws: list[Draw] = field(default_factory=list)
     skipped: list[dict] = field(default_factory=list)
-    fixed_fallback: list[dict] = field(default_factory=list)  # runs placed per read, not at one fixed position
+    # runs placed per read, not at one fixed position; "clip": the whole clip was, for `fallback_reason`
+    fixed_fallback: list[dict] | str = field(default_factory=list)
+    fallback_reason: str | None = None
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -277,6 +279,19 @@ def _around(anchor: tuple[float, float], w: float, h: float) -> Rect:
 
 def _clear(a: Sequence[float], b: Sequence[float], gap: float = GAP) -> bool:
     return a[2] + gap <= b[0] or b[2] + gap <= a[0] or a[3] + gap <= b[1] or b[3] + gap <= a[1]
+
+
+def _fault(draws: Sequence[Draw], font: Font) -> str | None:
+    """Why the emitted draws cannot be shown: an outline (at its emitted anchor, as render places it) leaves the frame,
+    or two outlines cover each other on a frame. None when all are fine."""
+    placed = [(d, _around(d.anchor, *extent(d.rows, d.px, font))) for d in draws]
+    for k, (d, a) in enumerate(placed):
+        if a[0] < 0 or a[1] < 0 or a[2] > WIDTH or a[3] > HEIGHT:
+            return f"{d.key} leaves the frame"
+        for e, b in placed[k + 1 :]:
+            if d.first < e.stop and e.first < d.stop and not _clear(a, b, -1e-6):  # touching is fine
+                return f"{d.key} and {e.key} overlap"
+    return None
 
 
 # --- the plan ---------------------------------------------------------------------------------------------------------
@@ -455,7 +470,10 @@ def plan(
     after the picture's last frame (a narration hold shows the frozen picture without our overlay).
 
     A run is drawn at one fixed position. A run that cannot be is placed per read, following each box, and listed in
-    `fixed_fallback`: no frame of a text that per-read placement draws is ever lost."""
+    `fixed_fallback`: no frame of a text that per-read placement draws is ever lost.
+
+    The result is checked last (`_fault`): if it fails, or frames are still lost, the whole clip is placed per read and
+    `fixed_fallback` is "clip"."""
     args = {"lang": lang, "layout": layout, "font": font, "size_scale": size_scale, "fps": fps,
             "clip_sec": clip_sec, "mode": mode, "src_size": src_size}  # fmt: skip
     per_read, wanted, _ = _plan(cues, **args, follow=frozenset(range(len(cues))), legacy=True)
@@ -469,9 +487,10 @@ def plan(
         if not runs:
             break
         follow |= runs
-    if lost:  # even so something is gone: the whole clip is placed per read
-        result = per_read
-        follow |= {n for n in why if not cues[n].get("placement")}
+    reason = "a text of per-read placement is missing" if lost else _fault(result.draws, font)
+    if reason:  # the whole clip is placed per read
+        per_read.fixed_fallback, per_read.fallback_reason = "clip", reason
+        return per_read
     result.fixed_fallback = [
         {"id": f"ocr{c['id']}" if c.get("id") is not None else f"ocr-n{n}", "line": c.get("id"),
          "start": round(float(c["start"]), 3), "end": round(float(c["end"]), 3), "reason": why[n]}
@@ -682,6 +701,7 @@ def _plan(
                     if (
                         bounds[1] >= floor_y
                         and bounds[3] <= ceil_y
+                        and (legacy or (bounds[0] >= SAFE_X and bounds[2] <= WIDTH - SAFE_X))
                         and all(_clear(bounds, footprint(k), 0) for k in blockers)
                     ):
                         shifted.add(j)

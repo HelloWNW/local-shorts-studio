@@ -690,3 +690,54 @@ def test_a_run_with_no_room_at_its_fixed_position_follows_each_box(mode):
     assert got.draws[0].anchor[1] < got.draws[1].anchor[1]
     assert not got.skipped
     assert got.fixed_fallback == [{"id": "ocr1", "line": 1, "start": 0.0, "end": 8.0, "reason": "no_fit"}]
+
+
+def _outlines_ok(got) -> None:
+    boxes = [(d, ov._around(d.anchor, *ov.extent(d.rows, d.px, JA))) for d in got.draws]
+    for k, (d, a) in enumerate(boxes):
+        assert a[0] >= 0 and a[1] >= 0 and a[2] <= 1080 and a[3] <= 1920, (d.key, a)
+        for e, b in boxes[k + 1 :]:
+            assert d.stop <= e.first or e.stop <= d.first or ov._clear(a, b, -1e-6), (d.key, e.key)
+
+
+@pytest.mark.parametrize("mode", ["plain", "blur"])
+def test_speech_moved_beside_a_left_edge_caption_stays_in_the_frame(mode):
+    def locked(i, text, start, box, placement):
+        c = speech(i, text, start, 5.0, placement, box)
+        return {**c, "locked": True, "voice_interval": [start, 5.0]}
+
+    right = [(1.0, 5.0, (0.68, 0.48, 0.78, 0.52)), (5.0, 9.0, (0.87, 0.48, 0.97, 0.52))]
+    cues = [
+        locked(1, "左側", 0.0, (0.05, 0.48, 0.15, 0.52), "s1"),
+        locked(2, "東京から大阪まで", 1.0, (0.26, 0.48, 0.46, 0.52), "s2"),
+        cue(3, right[0][2], "右側", 1.0, 9.0, boxes=right),
+    ]
+    got = draws(cues, layout=Layout(), mode=mode)
+    assert any(d.line == 2 for d in got.draws)
+    _outlines_ok(got)
+
+
+def _seven_pairs():
+    cues = []
+    for k in range(7):
+        t = 4.0 * k
+        first = [(t, t + 2, (0.20, 0.30, 0.36, 0.33)), (t + 2, t + 4, (0.20, 0.27, 0.36, 0.30))]
+        cues.append(cue(2 * k + 1, first[0][2], "左側", t, t + 4, boxes=first))
+        cues.append(cue(2 * k + 2, (0.37, 0.31, 0.47, 0.34), "東京から大阪まで", t + 2, t + 4))
+    return cues
+
+
+@pytest.mark.parametrize("mode", ["plain", "blur"])
+def test_an_overlap_left_after_the_retries_places_the_whole_clip_per_read(mode):
+    got = draws(_seven_pairs(), layout=Layout(), mode=mode)
+    assert got.fixed_fallback == "clip"
+    assert got.fallback_reason.endswith("overlap")
+    assert {d.line for d in got.draws} == set(range(1, 15))
+    _outlines_ok(got)
+
+
+def test_a_draw_that_fails_the_final_check_places_the_whole_clip_per_read(monkeypatch):
+    monkeypatch.setattr(ov, "_fault", lambda draws, font: "forced")
+    got = draws([cue(1, (0.2, 0.3, 0.8, 0.35))])
+    assert (got.fixed_fallback, got.fallback_reason) == ("clip", "forced")
+    assert [d.line for d in got.draws] == [1]

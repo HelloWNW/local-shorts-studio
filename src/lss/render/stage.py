@@ -538,6 +538,7 @@ def _render(job_dir: Path, cfg: Config | None) -> dict:
             "skipped": [*skipped_sources(burned), *drawn.skipped],
             "skipped_counts": _counts([*skipped_sources(burned), *drawn.skipped]),
             "fixed_fallback": drawn.fixed_fallback,
+            **({"fallback_reason": drawn.fallback_reason} if drawn.fallback_reason else {}),
             "suppressed_effects": suppressed,
         },
         "colours": colour_record(fills, palette),
