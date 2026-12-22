@@ -4,6 +4,7 @@ and (in blur mode) the source rectangle under it softened in exactly the same fr
 from __future__ import annotations
 
 import math
+import re
 import shutil
 import subprocess
 from fractions import Fraction
@@ -143,13 +144,105 @@ def test_the_size_follows_the_class_within_its_limits():
     assert ov.stroke_for(76) == 6 and ov.stroke_for(30) == 4 and ov.stroke_for(120) == 7
 
 
-def test_a_box_that_moves_makes_two_draws_and_one_that_is_cropped_none():
+def test_a_box_that_moves_makes_one_draw_at_the_mean_and_one_that_is_cropped_none():
     moved = cue(2, (0, 0, 0, 0), boxes=[(0.0, 1.0, [0.2, 0.62, 0.8, 0.67]), (1.0, 2.0, [0.2, 0.30, 0.8, 0.35])])
-    res = draws([moved])
-    assert [d.anchor[1] for d in res.draws] == [1238, 624]
-    assert [(d.first, d.stop) for d in res.draws] == [(0, 30), (30, 60)]
+    [d] = draws([moved]).draws
+    assert d.anchor == (540, 931)  # the mean of the two centres: equal times
+    assert (d.first, d.stop, d.cs) == (0, 60, (0, 200))
     assert draws([cue(3, (0.2, 0.0, 0.8, 0.02))], BANDS).skipped[0]["reason"] == "cropped"  # in the title band
     assert draws([cue(4, (0.2, 0.62, 0.8, 0.67), start=1.0, end=1.0)]).skipped[0]["reason"] == "no_time"
+
+
+# Reel 02 of the batch: a printed title read in six stretches, the text of its translation never changing.
+REEL02 = [
+    (7.433, 18.3, [0.1833, 0.1292, 0.687, 0.1667]),
+    (18.3, 20.3, [0.1815, 0.1292, 0.7185, 0.1677]),
+    (20.3, 20.7, [0.1778, 0.1271, 0.5296, 0.1688]),
+    (20.7, 20.8, [0.1796, 0.126, 0.5074, 0.1688]),
+    (20.8, 21.2, [0.1944, 0.1281, 0.5185, 0.1677]),
+    (21.2, 22.8, [0.1815, 0.1292, 0.7185, 0.1677]),
+]
+REEL02_ENTRY = {
+    "id": 2, "start": 7.433, "end": 22.8, "action": "translate", "box": REEL02[0][2], "text": "え、私きれいになった？",
+    "source_text": "뭐야나예뻐짐?", "source_lang": "ko", "kind": "subtitle", "min_sec": 3.0,
+    "slices": [{"start": a, "end": b, "boxes": [box]} for a, b, box in REEL02],
+}  # fmt: skip
+
+
+def reel02_cues():
+    from lss.subs.burned import overlay_texts
+
+    cues = overlay_texts([REEL02_ENTRY], "ja", 30.0)
+    assert len(cues) == 1 and len(cues[0]["boxes"]) == 6
+    return cues
+
+
+def test_a_title_that_keeps_its_translation_is_drawn_at_one_place_for_its_whole_run():
+    res = draws(reel02_cues(), src_size=(1080, 1920))
+    [d] = res.draws
+    assert res.skipped == []
+    assert d.anchor == (469, 284) and (d.first, d.stop) == (223, 684)
+    assert d.cs == (743, 2280) and d.start == 7.433 and d.end == 22.8
+    assert ov.frame_cs(d.stop, FPS30) == d.cs[1] and len(d.rows) == 1
+    left, top, right, bottom = d.bounds  # outlined text, at the emitted anchor, inside the picture
+    assert (left + right) / 2 == pytest.approx(469) and (top + bottom) / 2 == pytest.approx(284)
+    assert left >= ov.SAFE_X and right <= WIDTH - ov.SAFE_X and top >= 0 and bottom <= HEIGHT
+    ass = build_ass([], "ja", 30.0, overlays=res.draws)
+    assert [r.split(",")[1:4] for r in ass.splitlines() if r.startswith("Dialogue:") and "Replacement" in r] == [
+        ["0:00:07.43", "0:00:22.80", "Replacement"]
+    ]
+    assert len(re.findall(r"\\pos\(", ass)) == 1
+
+
+def test_blur_mode_keeps_one_record_per_slice_with_the_same_text_geometry():
+    res = draws(reel02_cues(), mode="blur", src_size=(1080, 1920))
+    assert res.skipped == []
+    assert [(d.first, d.stop) for d in res.draws] == [
+        (223, 549), (549, 609), (609, 621), (621, 624), (624, 636), (636, 684)
+    ]  # fmt: skip
+    assert {(d.anchor, d.rows, d.px, d.stroke, d.bounds) for d in res.draws} == {
+        ((469, 284), res.draws[0].rows, 76, 6, res.draws[0].bounds)
+    }
+    assert [list(d.box) for d in res.draws] == [b for _, _, b in REEL02]
+    assert [d.region for d in res.draws] == [
+        (192, 244, 554, 82), (192, 244, 588, 82), (188, 240, 388, 90), (188, 236, 364, 94), (204, 240, 360, 86),
+        (192, 244, 588, 82),
+    ]  # fmt: skip
+
+
+def test_a_changed_state_that_reuses_the_id_is_its_own_run():
+    one = cue(5, (0.2, 0.40, 0.6, 0.44), text="最初", start=0.0, end=2.0,
+              boxes=[(0.0, 1.0, [0.2, 0.40, 0.6, 0.44]), (1.0, 2.0, [0.3, 0.40, 0.7, 0.44])])  # fmt: skip
+    two = cue(5, (0.1, 0.40, 0.4, 0.44), text="次", start=2.0, end=4.0)
+    res = draws([one, two])
+    assert [(d.text, d.first, d.stop) for d in res.draws] == [("最初", 0, 60), ("次", 60, 120)]
+    assert [d.anchor[0] for d in res.draws] == [486, 270]  # mean of 432 and 540 / the second one alone
+
+
+def test_a_title_near_the_edge_with_a_late_neighbour_keeps_one_place_and_stays_clear():
+    title = cue(1, (0, 0, 0, 0), text="とても長いタイトルの文字", start=0.0, end=4.0,
+                boxes=[(0.0, 2.0, [0.72, 0.30, 0.98, 0.34]), (2.0, 4.0, [0.70, 0.30, 0.94, 0.34])])  # fmt: skip
+    late = cue(2, (0.7, 0.36, 0.98, 0.40), text="あとから来る別の文章", start=2.0, end=4.0)
+    res = draws([title, late])
+    assert res.skipped == []
+    by_id = {d.id: d for d in res.draws}
+    assert set(by_id) == {"ocr1", "ocr2"}
+    t, n = by_id["ocr1"], by_id["ocr2"]
+    assert (t.first, t.stop) == (0, 120) and (n.first, n.stop) == (60, 120)
+    assert t.anchor[0] == round((0.85 * 1080 + 0.82 * 1080) / 2)  # one mean position, rounded once
+    assert t.bounds[0] >= ov.SAFE_X and t.bounds[2] <= WIDTH - ov.SAFE_X
+    assert ov._clear(t.bounds, n.bounds)  # simultaneous, never touching
+    assert t.px <= draws([title]).draws[0].px  # the neighbour's arrival counts for the whole run
+    assert t.anchor == draws([title, late]).draws[0].anchor == draws([title]).draws[0].anchor
+
+
+def test_a_run_with_no_room_beside_its_neighbour_is_reported_not_moved():
+    title = cue(1, (0, 0, 0, 0), text="とても長いタイトルの文字", start=0.0, end=4.0,
+                boxes=[(0.0, 2.0, [0.2, 0.30, 0.8, 0.34]), (2.0, 4.0, [0.2, 0.30, 0.8, 0.34])])  # fmt: skip
+    twin = cue(2, (0.2, 0.30, 0.8, 0.34), text="同じ場所の別の文章", start=2.0, end=4.0)
+    res = draws([title, twin])
+    assert [(s["id"], s["reason"]) for s in res.skipped] == [("ocr1", "no_fit"), ("ocr2", "no_fit")]
+    assert res.draws == []  # never shifted or resized midway
 
 
 def test_nothing_is_drawn_after_the_last_frame_of_the_picture():

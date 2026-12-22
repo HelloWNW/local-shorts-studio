@@ -87,3 +87,35 @@ def test_qa_fails_a_line_left_unsoftened_and_plain_mode_with_blur():
         "overlay": {"mode": "plain", "draws": [], "blur_plan": {"lines": [], "regions": [{"region": [0, 0, 2, 2]}]}}
     }
     assert [f["check"] for f in check_overlay(plain)] == ["overlay_blur"]
+
+
+# Reel 02: one printed title read in six stretches (ocr blocks 2-7); the last read equals the second.
+REEL02 = [
+    (2, 7.433, 18.3, [0.1833, 0.1292, 0.687, 0.1667]),
+    (3, 18.3, 20.3, [0.1815, 0.1292, 0.7185, 0.1677]),
+    (4, 20.3, 20.7, [0.1778, 0.1271, 0.5296, 0.1688]),
+    (5, 20.7, 20.8, [0.1796, 0.126, 0.5074, 0.1688]),
+    (6, 20.8, 21.2, [0.1944, 0.1281, 0.5185, 0.1677]),
+    (7, 21.2, 22.8, [0.1815, 0.1292, 0.7185, 0.1677]),
+]
+
+
+def test_a_title_read_in_six_stretches_is_softened_where_each_read_was_including_the_return():
+    ocr = {"blocks": [block(i, box, a, b, frames=[{"t": a, "box": box}]) for i, a, b, box in REEL02]}
+    plan = ov.plan_blur(ocr, None, ff.Media(30.0, Fraction(30), False, 1080, 1920), Layout())
+    assert plan.skipped == []
+    assert [(x["id"], x["first"], x["stop"], x["region"]) for x in plan.lines] == [
+        (2, 223, 549, [192, 244, 554, 82]),
+        (3, 549, 609, [192, 244, 588, 82]),
+        (4, 609, 621, [188, 240, 388, 90]),
+        (5, 621, 624, [188, 236, 364, 94]),
+        (6, 624, 636, [204, 240, 360, 86]),
+        (7, 636, 684, [192, 244, 588, 82]),  # the return: the rectangle of the second read again
+    ]
+    assert plan.regions == [
+        ((192, 244, 554, 82), [(223, 549)]),
+        ((192, 244, 588, 82), [(549, 609), (636, 684)]),
+        ((188, 240, 388, 90), [(609, 621)]),
+        ((188, 236, 364, 94), [(621, 624)]),
+        ((204, 240, 360, 86), [(624, 636)]),
+    ]

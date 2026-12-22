@@ -282,6 +282,13 @@ class _Cand:
     anchor: tuple[float, float]
 
     rows: tuple = ()  # normalized boxes of the printed rows
+    span: Rect | None = None  # canvas px: every place the text's box was in (a run); None = `proj`
+    parts: tuple = ()  # a run of several slices: one candidate per slice, kept for blur (never drawn as text)
+    run: bool = False  # a rule-d overlay cue: one position for its whole time, rooms kept for the retries
+
+    def __post_init__(self):
+        if self.span is None:
+            self.span = self.proj
 
     def skip(self, reason: str) -> dict:
         found = {"id": self.id, "line": self.line, "start": round(self.start, 3), "end": round(self.end, 3),
@@ -294,6 +301,87 @@ class _Cand:
 def _person(cue: Mapping) -> str | None:
     runs = cue.get("runs")
     return (runs[0].get("person") if runs else None) or cue.get("person")
+
+
+def _run(
+    c: Mapping,
+    ident: str,
+    made: Sequence[_Cand],
+    layout: Layout,
+    src_size: tuple[int, int] | None,
+    fps: Fraction | None,
+    clip_sec: float | None,
+    end_frame: int | None,
+) -> _Cand | None:
+    """One candidate for a whole overlay cue: the cue's full interval (clipped to the picture) at the duration-weighted
+    mean box of its slices (lss.subs.anchor.mean_box, owner decision 7), so the text never moves while its translation
+    stays the same. A slice with no time inside the cue is not counted."""
+    from lss.subs.anchor import mean_box
+
+    seen = [x for x in made if x.end > x.start] or list(made)
+    if not seen:
+        return None
+    s, e = float(c["start"]), float(c["end"])
+    if clip_sec is not None:
+        e = min(e, clip_sec)
+    if fps is not None:
+        first, stop = frame_at(s, fps), frame_at(e, fps)
+        if end_frame is not None:
+            stop = min(stop, end_frame)
+    else:
+        first, stop = time_cs(s), time_cs(e)
+    if len(seen) == 1:
+        box, rows = seen[0].box, seen[0].rows
+    else:
+        box = tuple(mean_box([(x.start, x.end, x.box) for x in seen]))
+        k = len(seen[0].rows)
+        if all(len(x.rows) == k for x in seen):
+            rows = tuple(
+                tuple(mean_box([(x.start, x.end, x.rows[i]) for x in seen])) for i in range(k)
+            )  # fmt: skip
+        else:
+            rows = (box,)
+    proj = project(box, layout, src_size)
+    span = (
+        min(x.proj[0] for x in seen),
+        min(x.proj[1] for x in seen),
+        max(x.proj[2] for x in seen),
+        max(x.proj[3] for x in seen),
+    )
+    interval = (min(x.interval[0] for x in seen), max(x.interval[1] for x in seen))
+    return _Cand(c, ident, c.get("id"), interval, s, e, first, stop, box, proj, centre(proj), rows, span, (), True)
+
+
+def _blur_parts(
+    run: _Cand, mode: str, layout: Layout, src_size: tuple[int, int] | None, result: Result
+) -> tuple[_Cand, ...]:
+    """Blur mode keeps one record per original slice (its box, rows, frames); the text geometry is the run's."""
+    if mode != "blur":
+        return ()
+    floor_y, ceil_y = layout.top, HEIGHT - layout.bottom
+    out = []
+    for x in run.parts:
+        cx, cy = x.anchor
+        if x.stop <= x.first:
+            result.skipped.append(x.skip("no_time"))
+        elif not (0 <= cx <= WIDTH and floor_y <= cy <= ceil_y):
+            result.skipped.append(x.skip("cropped"))
+        else:
+            out.append(x)
+    return tuple(out)
+
+
+def _slices_of(x: _Cand) -> list[_Cand]:
+    """What is drawn for a candidate: itself, or in blur mode each slice it was read in, cut to the frames that are left
+    after the schedule ended or shortened the run."""
+    if not x.parts:
+        return [x]
+    out = []
+    for p in x.parts:
+        first, stop = max(p.first, x.first), min(p.stop, x.stop)
+        if stop > first:
+            out.append(replace(p, first=first, stop=stop, start=max(p.start, x.start), end=min(p.end, x.end)))
+    return out
 
 
 def _together(x: _Cand, y: _Cand) -> bool:
@@ -325,6 +413,7 @@ def plan(
     end_frame = frame_at(clip_sec, fps) if fps is not None and clip_sec is not None else None
     for n, c in enumerate(cues):
         ident = f"ocr{c['id']}" if c.get("id") is not None else f"ocr-n{n}"
+        made: list[_Cand] = []
         for item in c.get("boxes") or []:
             a, b, box = item[:3]
             rows = tuple(tuple(r) for r in item[3]) if len(item) > 3 else (tuple(box),)
@@ -339,14 +428,29 @@ def plan(
                 first, stop = time_cs(s), time_cs(e)
             proj = project(box, layout, src_size)
             cx, cy = centre(proj)
-            cand = _Cand(
-                c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy), rows
+            made.append(
+                _Cand(c, ident, c.get("id"), (float(a), float(b)), s, e, first, stop, tuple(box), proj, (cx, cy), rows)
             )
-            if stop <= first:
+        if c.get("placement"):
+            slices = [(x, True) for x in made]
+        else:
+            run = _run(c, ident, made, layout, src_size, fps, clip_sec, end_frame)
+            slices = [(run, False)] if run else []
+            if run and len(made) > 1:
+                run.parts = tuple(x for x in made if x.end > x.start)
+        for cand, _ in slices:
+            cx, cy = cand.anchor
+            if cand.stop <= cand.first:
                 result.skipped.append(cand.skip("no_time"))
             elif not (0 <= cx <= WIDTH and floor_y <= cy <= ceil_y):
                 result.skipped.append(cand.skip("cropped"))
             else:
+                if cand.run:
+                    cand.anchor = (round(cx), round(cy))  # one rounding: the emitted anchor is the one measured
+                    had = bool(cand.parts)
+                    cand.parts = _blur_parts(cand, mode, layout, src_size, result)
+                    if had and mode == "blur" and not cand.parts:
+                        continue  # every slice cropped or without a frame: they are reported, nothing is drawn
                 cands.append(cand)
 
     # A restored sentence may extend past its voice for readability, but that tail
@@ -363,6 +467,7 @@ def plan(
     target = target_px(lang, size_scale)
     floor = min(FLOOR_PX.get(lang, 38), target)
     sizes: dict[int, tuple[list[str], int]] = {}
+    rooms: dict[int, tuple[float, float]] = {}
     for i, x in enumerate(cands):
         cx, cy = x.anchor
         room_w = min(MAX_WIDTH, 2 * min(cx - SAFE_X, WIDTH - SAFE_X - cx))
@@ -373,23 +478,24 @@ def plan(
                 continue  # two speech texts: the later one is moved beside the earlier one below
             if y.id != x.id and _together(x, y):  # another translated line: the middle between the two centres
                 drawn_ids.add(y.line)
-                if _overlap(x.proj[0], x.proj[2], y.proj[0], y.proj[2]):
+                if _overlap(x.span[0], x.span[2], y.span[0], y.span[2]):
                     room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
-                elif _overlap(x.proj[1], x.proj[3], y.proj[1], y.proj[3]):
+                elif _overlap(x.span[1], x.span[3], y.span[1], y.span[3]):
                     room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
         for bs, be, nb, nb_id in x.cue.get("beside") or []:  # texts that stay: their edge, not their middle
             if not (bs < x.end and be > x.start) or (nb_id is not None and nb_id in drawn_ids):
                 continue
             nl, nt, nr, nbm = project(nb, layout, src_size)
-            if _overlap(x.proj[0], x.proj[2], nl, nr):
-                room_h = min(room_h, 2 * (nt - cy if nt >= x.proj[3] else cy - nbm) - GAP)
-            elif _overlap(x.proj[1], x.proj[3], nt, nbm):
-                room_w = min(room_w, 2 * (nl - cx if nl >= x.proj[2] else cx - nr) - GAP)
+            if _overlap(x.span[0], x.span[2], nl, nr):
+                room_h = min(room_h, 2 * (nt - cy if nt >= x.span[3] else cy - nbm) - GAP)
+            elif _overlap(x.span[1], x.span[3], nt, nbm):
+                room_w = min(room_w, 2 * (nl - cx if nl >= x.span[2] else cx - nr) - GAP)
         got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h)
         if got is None:
             result.skipped.append(x.skip("no_fit"))
         else:
             sizes[i] = got
+            rooms[i] = (room_w, room_h)
 
     def footprint(i: int) -> Rect:
         rows, px = sizes[i]
@@ -475,9 +581,8 @@ def plan(
         j = pair[1]
         rows, px = sizes[j]
         cy = cands[j].anchor[1]
-        smaller = _fit(
-            str(cands[j].cue["text"]), lang, font, floor, px - 1, MAX_WIDTH, 2 * min(cy - floor_y, ceil_y - cy)
-        )
+        room_w, room_h = rooms[j] if cands[j].run else (MAX_WIDTH, 2 * min(cy - floor_y, ceil_y - cy))
+        smaller = _fit(str(cands[j].cue["text"]), lang, font, floor, px - 1, room_w, room_h)
         if smaller is None:
             del sizes[j]
             result.skipped.append(cands[j].skip("no_fit"))
@@ -485,70 +590,72 @@ def plan(
             sizes[j] = smaller
 
     known: set[Region] = set()
+    leaves = [p for y in cands for p in (y.parts or (y,))]  # blur: the slices as they were read
     for i in sorted(sizes):
-        x = cands[i]
+        run = cands[i]
         rows, px = sizes[i]
-        regions: list[Region] = []
-        regions_ok = False
-        if mode == "blur" and fps is not None:
-            near = [y.proj for y in cands if y.id != x.id and _together(x, y)]
-            near += [
-                project(nb, layout, src_size)
-                for bs, be, nb, nb_id in x.cue.get("beside") or []
-                if bs < x.end and be > x.start
-            ]
-            projected = [project(r, layout, src_size) for r in x.rows]
-            for k, row in enumerate(projected):  # each printed row apart, never the gap between rows
-                got = source_region(row, layout, [*near, *(r for n, r in enumerate(projected) if n != k)])
-                if got is None:
-                    result.skipped.append(x.skip("cropped"))
-                    break
-                if got not in regions:
-                    regions.append(got)
-            else:
-                if len(known | set(regions)) > MAX_REGIONS:  # a text takes all its rectangles or none
-                    result.skipped.append(x.skip("too_many_regions"))
+        for x in _slices_of(run):
+            regions: list[Region] = []
+            regions_ok = False
+            if mode == "blur" and fps is not None:
+                near = [y.proj for y in leaves if y.id != x.id and _together(x, y)]
+                near += [
+                    project(nb, layout, src_size)
+                    for bs, be, nb, nb_id in x.cue.get("beside") or []
+                    if bs < x.end and be > x.start
+                ]
+                projected = [project(r, layout, src_size) for r in x.rows]
+                for k, row in enumerate(projected):  # each printed row apart, never the gap between rows
+                    got = source_region(row, layout, [*near, *(r for n, r in enumerate(projected) if n != k)])
+                    if got is None:
+                        result.skipped.append(x.skip("cropped"))
+                        break
+                    if got not in regions:
+                        regions.append(got)
+                else:
+                    if len(known | set(regions)) > MAX_REGIONS:  # a text takes all its rectangles or none
+                        result.skipped.append(x.skip("too_many_regions"))
+                        continue
+                    known.update(regions)
+                    regions_ok = True
+                if not regions_ok:
                     continue
-                known.update(regions)
-                regions_ok = True
-            if not regions_ok:
+            blurs = tuple(blur_record(r, x.first, x.stop) for r in regions)
+            region, blur = (regions[0], blurs[0]) if regions else (None, None)
+            cs = (frame_cs(x.first, fps), frame_cs(x.stop, fps)) if fps is not None else (x.first, x.stop)
+            if cs[1] <= cs[0]:
+                result.skipped.append(x.skip("no_time"))
                 continue
-        blurs = tuple(blur_record(r, x.first, x.stop) for r in regions)
-        region, blur = (regions[0], blurs[0]) if regions else (None, None)
-        cs = (frame_cs(x.first, fps), frame_cs(x.stop, fps)) if fps is not None else (x.first, x.stop)
-        if cs[1] <= cs[0]:
-            result.skipped.append(x.skip("no_time"))
-            continue
-        result.draws.append(
-            Draw(
-                id=x.id,
-                line=x.line,
-                state=float(x.cue.get("state", x.cue["start"])),
-                key=f"{x.id}@{x.first}",
-                text="\n".join(rows),
-                rows=tuple(rows),
-                source=x.interval,
-                start=x.start,
-                end=x.end,
-                first=x.first,
-                stop=x.stop,
-                cs=cs,
-                box=x.box,
-                proj=x.proj,
-                anchor=(round(x.anchor[0]), round(x.anchor[1])),
-                px=px,
-                stroke=stroke_for(px),
-                bounds=footprint(i),
-                region=region,
-                blur=blur,
-                placement=x.cue.get("placement"),
-                source_rows=x.rows,
-                regions=tuple(regions),
-                blurs=blurs,
-                person=_person(x.cue),
-                shifted=i in shifted,
+            result.draws.append(
+                Draw(
+                    id=x.id,
+                    line=x.line,
+                    state=float(x.cue.get("state", x.cue["start"])),
+                    key=f"{x.id}@{x.first}",
+                    text="\n".join(rows),
+                    rows=tuple(rows),
+                    source=x.interval,
+                    start=x.start,
+                    end=x.end,
+                    first=x.first,
+                    stop=x.stop,
+                    cs=cs,
+                    box=x.box,
+                    proj=x.proj,
+                    anchor=(round(run.anchor[0]), round(run.anchor[1])),
+                    px=px,
+                    stroke=stroke_for(px),
+                    bounds=footprint(i),
+                    region=region,
+                    blur=blur,
+                    placement=x.cue.get("placement"),
+                    source_rows=x.rows,
+                    regions=tuple(regions),
+                    blurs=blurs,
+                    person=_person(x.cue),
+                    shifted=i in shifted,
+                )
             )
-        )
     result.draws.sort(key=lambda d: (d.first, d.anchor[1], d.id))
     return result
 
