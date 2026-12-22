@@ -338,7 +338,7 @@ def schedule(
         if not c.get("boxes"):
             dialogue.append(c)
             continue
-        if c.get("locked"):
+        if c.get("locked") or c.get("fixed"):  # `fixed` is still laid out by the line rules (split)
             a, b = max(0.0, float(c["start"])), min(end, float(c["end"]))
             if b > a:
                 replacements.append({**c, "start": a, "end": b})

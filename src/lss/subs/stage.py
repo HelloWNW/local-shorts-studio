@@ -25,8 +25,8 @@ from lss.subs.burned import (
     on_screen,
     placements,
     plan,
-    readable,
     readable_starts,
+    run_min_sec,
     speech_matches,
     state_runs,
     translated,
@@ -38,7 +38,9 @@ from lss.subs.cues import Unit, build_cues, units_in_clip
 from lss.subs.lines import LineRules, rules_for
 from lss.subs.pieces import cut_all
 from lss.subs.place import attach_speech, group_captions
+from lss.subs.print_language import decide, profile_of, row_langs
 from lss.subs.restore import (
+    Restored,
     Sentence,
     merge_restored,
     mixed_digest,
@@ -102,7 +104,7 @@ def print_run_plan(
                     raw.append(str(read))
         i, n = run["members"][0]
         run_id = f"print-{translate[i].get('id')}-{round(versions(translate[i])[n][0] * 1000)}"
-        shown = eligible(run, min_sec)
+        shown = eligible(run, run_min_sec(translate[i], run, min_sec))
         runs.append(
             {
                 "run_id": run_id,
@@ -205,6 +207,142 @@ def _reconcile_unclaimed(entries: list[dict], claims: dict[int, list], lang: str
             merged["provenance"] = [p for m in members for p in m.get("provenance") or []]
             out.append(merged)
     return out
+
+
+def _visible_entry(e: dict, lang: str, min_sec: float, clip_sec: float) -> dict:
+    """An entry to translate with what `burned.live` needs; kept (blurred only) when none of it is to be translated."""
+    if e["action"] == "translate":
+        e["readable_states"] = sorted(readable_starts(e, lang))
+        e["min_sec"], e["clip_end"] = min_sec, clip_sec
+        if not any(live(e)):
+            e.update(action="keep", reason="unpaired_too_short", text=None)
+    return e
+
+
+def _print_entries(base: list[dict], print_lang: str) -> list[dict]:
+    """The entries of a clip whose print replaces the speech, with their source languages: what the OCR states, else
+    the print language for subtitles and what a title's own words say for titles."""
+    explicit = row_langs(base)
+    entries = group_captions(base)
+    for e in entries:
+        ids = [r.get("id") for r in e.get("rows") or []] or [e.get("id")]
+        stated = next((explicit[i] for i in ids if i in explicit), None)
+        if e["kind"] == "subtitle":
+            e["source_lang"] = stated or print_lang
+        elif e["kind"] == "title":
+            e["source_lang"] = stated or profile_of(str(e["source_text"]))
+        e["print_mode"] = True
+    return entries
+
+
+def _run_print(
+    job_dir: Path,
+    lang: str,
+    cfg: Config | None,
+    chat: Chat | None,
+    translator: Translator | None,
+    style: str,
+    position: str,
+    t0: float,
+    transcript: dict,
+    clip_sec: float,
+    ocr: dict,
+    decision: dict,
+    translation_thinking: bool,
+) -> dict:
+    """The print is in another language than the speech (lss.subs.print_language): each printed caption is translated
+    where and when it is shown. Nothing of the speech is restored, translated or drawn; `cues` stays empty, which
+    script and render take as final."""
+    rules = rules_for(lang)
+    min_sec = cfg.translate.unpaired_min_sec if cfg else UNPAIRED_MIN_SEC
+    base = plan(ocr, "", None)
+    for n, e in enumerate(base):
+        if e.get("id") is None:
+            e["id"] = f"x{n}"
+    entries = _reconcile_unclaimed(_print_entries(base, decision["lang"]), {}, lang)
+    print_runs = print_run_plan(entries, {}, min_sec, clip_sec, lang)
+    burned = [_visible_entry(dict(e), lang, min_sec, clip_sec) for e in entries]
+
+    read_units = overlay_units(burned)
+    translate_sec, backend = 0.0, "none"
+    if read_units:
+        situation = job_situation(job_dir)
+        translator = translator or make_translator(
+            cfg,
+            lang,
+            chat=chat,
+            topic=situation.title,
+            situation=situation,
+            translation_thinking=translation_thinking,
+            trace_callback=translation_trace(job_dir, translation_thinking),
+        )
+        if isinstance(translator, LocalLlmTranslator):
+            translator.feedback = qa_note(job_dir, "subs")
+        t1 = time.monotonic()
+        _, got = translate_lines(translator, [], read_units, lang, rules)
+        translate_sec = time.monotonic() - t1
+        backend = translator.name
+        burned = translated(burned, got, lang)
+    record = {**Restored({}, "none", print_runs=print_runs).record(), "print_decision": decision}
+    ass = _ass(job_dir, lang, on_screen(burned, lang, clip_sec), clip_sec, style, position, burned)
+    result = {
+        "lang": lang,
+        "source_lang": transcript.get("language"),
+        "cues": [],
+        "burned_in": burned,
+        "matched_blocks": [],
+        "placements": [],
+        "restore": record,
+        "print_decision": decision,
+        "backend": backend,
+        "checked": getattr(translator, "checked", []) if read_units else [],
+        "localized": True,
+        "style": style,
+        "position": position,
+        "timings": {
+            "restore_sec": 0.0,
+            "translate_sec": round(translate_sec, 3),
+            "total_sec": round(time.monotonic() - t0, 3),
+        },
+    }
+    _write_restored(job_dir / "subs", record, [], ass, result)
+    return result
+
+
+def _ass(
+    job_dir: Path,
+    lang: str,
+    shown: list[dict],
+    clip_sec: float,
+    style: str,
+    position: str,
+    burned: list[dict],
+    records: list[dict] | None = None,
+) -> str:
+    layout = Layout()
+    scene = read_json(job_dir / "scene" / "scene.json")
+    try:
+        look = job_edit(job_dir).subtitles
+    except ValueError as e:
+        raise SubsError(f"unusable class of the job: {e}") from e
+    return build_ass(
+        shown,
+        lang,
+        clip_sec,
+        style=style,
+        position=position,
+        layout=layout,
+        zones=[*zones(burned, scene, layout), *placed_zones(records or [], layout)],
+        look=look,
+    )
+
+
+def _write_restored(out: Path, record: dict, cues: list[dict], ass: str, result: dict) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    write_atomic(out / "restore.json", json.dumps(record, ensure_ascii=False, indent=1) + "\n")
+    write_atomic(out / "subs.srt", to_srt(cues))
+    write_atomic(out / "subs.ass", ass)
+    write_atomic(out / "cues.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
 
 
 def _ja_parts(text: str) -> list[str]:
@@ -665,6 +803,22 @@ def _run_restored(
     out = job_dir / "subs"
     min_sec = cfg.translate.unpaired_min_sec if cfg else UNPAIRED_MIN_SEC
     sents = sentences_in_clip(transcript, start, end)
+    if decision := decide(transcript, sents, ocr, end - start):
+        return _run_print(
+            job_dir,
+            lang,
+            cfg,
+            chat,
+            translator,
+            style,
+            position,
+            t0,
+            transcript,
+            end - start,
+            ocr,
+            decision,
+            translation_thinking,
+        )
     base = plan(ocr, "", transcript.get("language"))
     for n, e in enumerate(base):
         if e.get("id") is None:  # lines are told apart by id all the way to the render
@@ -722,11 +876,8 @@ def _run_restored(
             e["claimed_states"] = owned
         if owned and len(owned) == len(versions(e)):
             e.update(action="keep", reason="speech", text=None)
-        elif e["action"] == "translate":
-            e["readable_states"] = [round(a, 3) for a, _, src, _ in versions(e) if readable(src, lang)]
-            e["min_sec"], e["clip_end"] = min_sec, end - start
-            if not any(live(e)):
-                e.update(action="keep", reason="unpaired_too_short", text=None)
+        else:
+            _visible_entry(e, lang, min_sec, end - start)
         burned.append(e)
 
     texts: dict[int, str] = {}
@@ -793,23 +944,8 @@ def _run_restored(
     cues.sort(key=lambda c: c["start"])
     visible = [e for e in burned if e.get("reason") not in ("speech", "unpaired_too_short")]
     records = placement_records(placed, prows, texts, lambda a, b: _beside(visible, set(), a, b))
-    layout = Layout()
-    scene = read_json(job_dir / "scene" / "scene.json")
-    try:
-        look = job_edit(job_dir).subtitles
-    except ValueError as e:
-        raise SubsError(f"unusable class of the job: {e}") from e
     shown = sorted([*cues, *on_screen(burned, lang, clip_sec)], key=lambda c: c["start"])
-    ass = build_ass(
-        shown,
-        lang,
-        clip_sec,
-        style=style,
-        position=position,
-        layout=layout,
-        zones=[*zones(burned, scene, layout), *placed_zones(records, layout)],
-        look=look,
-    )
+    ass = _ass(job_dir, lang, shown, clip_sec, style, position, burned, records)
     result = {
         "lang": lang,
         "source_lang": transcript.get("language"),
@@ -829,11 +965,7 @@ def _run_restored(
             "total_sec": round(time.monotonic() - t0, 3),
         },
     }
-    out.mkdir(parents=True, exist_ok=True)
-    write_atomic(out / "restore.json", json.dumps(restored.record(), ensure_ascii=False, indent=1) + "\n")
-    write_atomic(out / "subs.srt", to_srt(cues))
-    write_atomic(out / "subs.ass", ass)
-    write_atomic(out / "cues.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
+    _write_restored(out, restored.record(), cues, ass, result)
     return result
 
 

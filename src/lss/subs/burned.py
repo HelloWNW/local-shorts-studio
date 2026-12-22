@@ -11,9 +11,11 @@ from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 
 from lss.asr.core import detect_script
+from lss.asr.platform import normalize_lang
 from lss.subs.ass import Layout, TimedZone, Zone
 from lss.subs.cues import Unit
 from lss.subs.lines import rules_for, split_text
+from lss.subs.restore import speech_eligible
 
 REGION_ZONES: dict[str, Zone] = {"top": (0.08, 0.36), "middle": (0.38, 0.62), "bottom": (0.64, 0.88)}
 # Without a box there is only an estimated centre (seen up to 0.12 too high), so the zone reaches further down.
@@ -470,7 +472,11 @@ def versions(entry: Mapping) -> list[tuple[float, float, str, str | None]]:
 
 
 def readable_starts(entry: Mapping, lang: str) -> set[float]:
-    """Start times of the states already in the output language: they are never translated."""
+    """Start times of the states already in the output language: they are never translated. Print that is translated
+    instead of the speech (`print_mode`) has a known language, which counts, not its script."""
+    if entry.get("print_mode") and entry.get("source_lang"):
+        same = normalize_lang(entry["source_lang"]) == normalize_lang(lang)
+        return {round(a, 3) for a, _, _, _ in versions(entry)} if same else set()
     return {round(a, 3) for a, _, src, _ in versions(entry) if readable(src, lang)}
 
 
@@ -509,6 +515,15 @@ def eligible(run: Mapping, min_sec: float) -> bool:
     return round((float(run["end"]) - float(run["start"])) * 1000) > round(float(min_sec) * 1000)
 
 
+def run_min_sec(entry: Mapping, run: Mapping, min_sec: float) -> float:
+    """How long a run of `entry` must be shown longer than to be translated. Where the print replaces the speech
+    (`print_mode`), subtitles and titles are translated however short; notes and scene text keep `min_sec`."""
+    kind = str(run.get("kind"))
+    if entry.get("print_mode") and (kind == "title" or speech_eligible(kind, str(run.get("text") or ""))):
+        return 0.0
+    return min_sec
+
+
 def live(entry: Mapping) -> list[bool]:
     """For each of `versions(entry)`: whether it is translated. Printed text without a spoken sentence (rule d) is
     translated only when its reading is shown longer than the entry's `min_sec` (strictly); shorter text is only
@@ -519,7 +534,7 @@ def live(entry: Mapping) -> list[bool]:
     if gate is None:
         return [round(a, 3) not in claimed for a, _, _, _ in vs]
     runs = state_runs([{**entry, "action": "translate"}], {0: claimed}, entry.get("clip_end"))
-    on = {n for run in runs if eligible(run, gate) for _, n in run["members"]}
+    on = {n for run in runs if eligible(run, run_min_sec(entry, run, gate)) for _, n in run["members"]}
     return [n in on for n in range(len(vs))]
 
 
@@ -715,6 +730,8 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
                 or (e.get("min_sec") is None and end - start < rules.min_sec - 1e-6)
             ):
                 continue
+            # Print that replaces the speech: up exactly while the original is, however short that is.
+            fixed = bool(e.get("print_mode")) and not run_min_sec(e, {"kind": e.get("kind"), "text": src}, 1.0)
             out.append(
                 {
                     "start": round(start, 3),
@@ -727,6 +744,7 @@ def overlay_texts(entries: Sequence[Mapping] | None, lang: str, duration: float)
                     "state": round(a, 3),
                     "boxes": [(x, y, box, rows) if e.get("rows") else (x, y, box) for x, y, box, rows in box_slices(e)],
                 }
+                | ({"fixed": True} if fixed else {})
             )
     for c in out:  # the other texts of the picture at the same time: a box keeps its margin off them
         own = next((own_ids(e) for e in entries or [] if e.get("id") == c["id"]), {c["id"]})
