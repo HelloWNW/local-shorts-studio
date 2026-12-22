@@ -59,6 +59,21 @@ def test_a_long_sentence_is_cut_at_clause_punctuation_with_its_own_voice_time():
     assert pieces[0].start == s.start and pieces[-1].end == s.end
 
 
+def test_a_second_speaker_after_a_split_keeps_its_own_voice_by_parent_id():
+    text = "Yo, I'm driving, and a hawk, a fucking hawk, hits my car, shits, shits as it hits my car, and it drops it"
+    ws = words(text)
+    first = Sentence(0, ws[0]["start"], ws[-1]["end"], text, "en", "S1", ws)
+    ws2 = words("No way", start=ws[-1]["end"] + 1.0)
+    second = Sentence(1, ws2[0]["start"], ws2[-1]["end"], "No way", "en", "S2", ws2)
+    sents = [first, second]
+    pieces, _, _ = cut_all(sents, {s.id: Row(s.id, s.text, s.text) for s in sents})
+    assert len([p for p in pieces if p.parent == 0]) >= 2
+    voices = {s.id: s.voice for s in sents}
+    assert all(p.voice == voices[p.parent] for p in pieces)
+    assert [p.voice for p in pieces if p.parent == 1] == ["S2"]
+    assert [p.voice for p in pieces][-1] == "S2" and len({p.id for p in pieces}) == len(pieces)
+
+
 def test_the_restored_words_are_cut_not_the_heard_ones():
     heard = "I know I wrote his name in my death note, but now he is alive and snuffing his face, what is going on here"
     restored = heard.replace("snuffing", "stuffing")

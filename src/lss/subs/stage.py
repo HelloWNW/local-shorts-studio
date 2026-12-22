@@ -329,6 +329,7 @@ def translation_trace(job_dir: Path, thinking: bool):
             "phase": "translation",
             "mode": "thinking" if thinking else "standard",
             "model": getattr(result, "model", None),
+            "request_id": getattr(result, "trace_id", None),  # digest of messages (speaker tags) + thinking mode
             "usage": getattr(result, "usage", {}) or {},
             "finish_reason": getattr(result, "finish_reason", None),
             "content": getattr(result, "content", ""),

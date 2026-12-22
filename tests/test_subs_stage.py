@@ -357,6 +357,27 @@ def test_japanese_source_window_does_not_end_before_zero_length_piece_start():
     assert placed.boxes == []
 
 
+def test_japanese_expansion_keeps_each_parent_voice_by_new_id_including_after_a_split():
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    row = type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()
+    # S1 splits in two, S2 right after it stays whole, S1 again is merged into one group (short source)
+    parents = [
+        Sentence(0, 0, 3, "a", "en", "S1", [], 0),
+        Sentence(1, 3, 5, "b", "en", "S2", [], 1),
+        Sentence(2, 5, 5.6, "c", "en", "S1", [], 2),
+        Sentence(3, 6, 8, "d", "en", None, [], 3),
+    ]
+    rows = {k: row for k in range(4)}
+    texts = {0: "一、二二", 1: "三三", 2: "四、五、六", 3: "七"}
+    pieces, out_rows, _, out_texts = _expand_ja(parents, rows, {k: [] for k in range(4)}, texts, "ja")
+    assert [p.id for p in pieces] == list(range(len(pieces)))
+    assert [(p.parent, p.voice) for p in pieces] == [(0, "S1"), (0, "S1"), (1, "S2"), (2, "S1"), (3, None)]
+    assert [out_texts[p.id] for p in pieces] == ["一、", "二二", "三三", "四、五、六", "七"]
+    assert set(out_rows) == {p.id for p in pieces}
+
+
 @pytest.mark.parametrize(
     ("answer", "expected_times", "expected_texts"),
     [
