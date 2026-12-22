@@ -248,16 +248,30 @@ def extent(rows: Sequence[str], px: int, font: Font) -> tuple[float, float]:
 
 
 def _fit(
-    text: str, lang: str, font: Font, floor: int, top_px: int, room_w: float, room_h: float
+    text: str,
+    lang: str,
+    font: Font,
+    floor: int,
+    top_px: int,
+    room_w: float,
+    room_h: float,
+    anchor: tuple[float, float] = (0, 0),
+    avoid: Sequence[Rect] = (),
 ) -> tuple[list[str], int] | None:
-    """The largest size (one row preferred, else two balanced rows) whose outlined text fits the room."""
+    """The largest size (one row preferred, else two balanced rows) whose outlined text fits the room and, centred on
+    `anchor`, overlaps none of the `avoid` rectangles."""
     options = _layouts(text, lang)
     for px in range(top_px, floor - 1, -1):
         for rows in options:
             w, h = extent(rows, px, font)
-            if w <= room_w and h <= room_h:
+            if w <= room_w and h <= room_h and all(_clear(_around(anchor, w, h), r, 0) for r in avoid):
                 return rows, px
     return None
+
+
+def _around(anchor: tuple[float, float], w: float, h: float) -> Rect:
+    cx, cy = anchor
+    return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
 
 
 def _clear(a: Sequence[float], b: Sequence[float], gap: float = GAP) -> bool:
@@ -377,11 +391,12 @@ def _slices_of(x: _Cand) -> list[_Cand]:
 
 
 def _together(x: _Cand, y: _Cand) -> bool:
-    return x is not y and x.first < y.stop and y.first < x.stop
+    """Whether the two are on screen in a common frame, as emitted (in blur mode: slice by slice)."""
+    return x is not y and any(a.first < b.stop and b.first < a.stop for a in _slices_of(x) for b in _slices_of(y))
 
 
 def _reads(x: _Cand) -> tuple[_Cand, ...]:
-    return x.seen or (x,)
+    return tuple(_slices_of(x)) if x.parts else x.seen or (x,)
 
 
 def _pairs(x: _Cand, y: _Cand) -> list[tuple[Rect, Rect]]:
@@ -479,6 +494,7 @@ def plan(
     floor = min(FLOOR_PX.get(lang, 38), target)
     sizes: dict[int, tuple[list[str], int]] = {}
     rooms: dict[int, tuple[float, float]] = {}
+    kept: dict[int, list[Rect]] = {}  # texts that stay while a run is shown: its fixed outline must not cover them
     for i, x in enumerate(cands):
         cx, cy = x.anchor
         room_w = min(MAX_WIDTH, 2 * min(cx - SAFE_X, WIDTH - SAFE_X - cx))
@@ -494,17 +510,21 @@ def plan(
                         room_h = min(room_h, abs(y.anchor[1] - cy) - GAP)
                     elif _overlap(a[1], a[3], b[1], b[3]):
                         room_w = min(room_w, abs(y.anchor[0] - cx) - GAP)
+        kept[i] = []
         for bs, be, nb, nb_id in x.cue.get("beside") or []:  # texts that stay: their edge, not their middle
-            if not (bs < x.end and be > x.start) or (nb_id is not None and nb_id in drawn_ids):
+            shown = any(bs < a.end and be > a.start for a in _slices_of(x))
+            if not shown or (nb_id is not None and nb_id in drawn_ids):
                 continue
             nl, nt, nr, nbm = project(nb, layout, src_size)
+            if x.run:
+                kept[i].append((nl, nt, nr, nbm))
             near = [a.proj for a in _reads(x) if bs < min(a.end, x.end) and be > max(a.start, x.start)]
             for left, top, right, bottom in near or [x.proj]:
                 if _overlap(left, right, nl, nr):
                     room_h = min(room_h, 2 * (nt - cy if nt >= bottom else cy - nbm) - GAP)
                 elif _overlap(top, bottom, nt, nbm):
                     room_w = min(room_w, 2 * (nl - cx if nl >= right else cx - nr) - GAP)
-        got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h)
+        got = _fit(str(x.cue["text"]), lang, font, floor, target, room_w, room_h, x.anchor, kept[i])
         if got is None:
             result.skipped.append(x.skip("no_fit"))
         else:
@@ -513,9 +533,26 @@ def plan(
 
     def footprint(i: int) -> Rect:
         rows, px = sizes[i]
-        w, h = extent(rows, px, font)
-        cx, cy = cands[i].anchor
-        return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+        return _around(cands[i].anchor, *extent(rows, px, font))
+
+    def make_way(i: int, j: int) -> bool:
+        """The earlier run wraps or shrinks so that the later one, at its first size if possible, is not dropped."""
+        last = sizes[j]
+        others = [
+            k for k in sizes
+            if k != i and _together(cands[i], cands[k]) and (k == j or _clear(footprint(i), footprint(k)))
+        ]  # fmt: skip
+        for size in (first_sizes[j], last):
+            sizes[j] = size
+            grown = [(a - GAP, b - GAP, c + GAP, d + GAP) for a, b, c, d in map(footprint, others)]
+            got = _fit(
+                str(cands[i].cue["text"]), lang, font, floor, sizes[i][1], *rooms[i],
+                cands[i].anchor, [*kept[i], *grown],
+            )  # fmt: skip
+            if got is not None:
+                sizes[i] = got
+                return True
+        return False
 
     # Speech that really overlaps a translation still on screen goes directly above or below it, the earlier one staying
     # centred on its anchor (owner decisions 4 and 14): measured with the real drawn size, never left or right.
@@ -580,6 +617,7 @@ def plan(
             shifted.add(j)
 
     # Texts on screen together must not touch (diagonal neighbours): the later one gets smaller, else it is left out.
+    first_sizes = dict(sizes)
     for _ in range(200):
         pair = next(
             (
@@ -596,8 +634,10 @@ def plan(
         rows, px = sizes[j]
         cy = cands[j].anchor[1]
         room_w, room_h = rooms[j] if cands[j].run else (MAX_WIDTH, 2 * min(cy - floor_y, ceil_y - cy))
-        smaller = _fit(str(cands[j].cue["text"]), lang, font, floor, px - 1, room_w, room_h)
+        smaller = _fit(str(cands[j].cue["text"]), lang, font, floor, px - 1, room_w, room_h, cands[j].anchor, kept[j])
         if smaller is None:
+            if cands[pair[0]].run and make_way(*pair):
+                continue
             del sizes[j]
             result.skipped.append(cands[j].skip("no_fit"))
         else:

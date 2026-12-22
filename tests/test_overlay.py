@@ -264,6 +264,37 @@ def test_only_boxes_read_at_the_same_time_limit_a_run(kept):
         assert ov._clear(res.draws[0].bounds, res.draws[1].bounds)
 
 
+def _apart(a, b):
+    return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_fixed_title_wraps_to_stay_clear_of_a_diagonal_neighbour(kept):
+    boxes = [(0.0, 4.0, [0.20, 0.30, 0.42, 0.33]), (4.0, 8.0, [0.20, 0.27, 0.42, 0.30])]
+    other = [0.45, 0.31, 0.65, 0.34]
+    title = cue(1, boxes[0][2], text="ここは東京都です", end=8.0, boxes=boxes,
+                beside=[(4.0, 8.0, other, 2)] if kept else ())  # fmt: skip
+    second = [] if kept else [cue(2, other, text="右側", start=4.0, end=8.0)]
+    got = draws([title, *second])
+
+    assert not got.skipped
+    first = got.draws[0]
+    assert len(first.rows) == 2
+    neighbour = ov.project(other, FULL) if kept else got.draws[1].bounds
+    assert _apart(first.bounds, neighbour)
+
+
+def test_blur_mode_ignores_time_outside_the_emitted_slices():
+    box = [0.2, 0.3, 0.5, 0.34]
+    left = cue(1, box, text="左側", end=5.0, boxes=[(0.0, 4.0, box)])
+    right = cue(2, box, text="右側", start=4.0, end=8.0)
+    right["boxes"] = [(4.0, 8.0, box)]
+    got = draws([left, right], mode="blur")
+
+    assert not got.skipped
+    assert [(d.id, d.first, d.stop) for d in got.draws] == [("ocr1", 0, 120), ("ocr2", 120, 240)]
+
+
 def test_blur_mode_softens_only_the_frames_with_a_read():
     box = [0.2, 0.3, 0.5, 0.34]
     inside = cue(1, box, text="左側", start=0.0, end=8.0, boxes=[(2.0, 6.0, box)])
