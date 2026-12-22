@@ -8,6 +8,8 @@ from brain_fixtures import fake_slots, make_job, sentence, transcript
 from lss.brain import BrainError, describe_scene, locate_burned_in, locate_subjects
 from lss.brain.llm import STR, ask, obj, open_slots
 from lss.brain.scene import (
+    _around_cuts,
+    _windows,
     burned_in,
     extract_frame,
     extract_frames,
@@ -316,3 +318,154 @@ def test_enough_comments_keep_normal_sampling(tmp_path, monkeypatch):
         r = describe_scene(job, slots)
     assert (r["sampling"], r["sampling_reason"], len(r["frames"])) == ("normal", None, 3)
     assert "between" not in fake.calls("/v1/chat/completions")[0]["messages"][-1]["content"][0]["text"]
+
+
+# --- frames on both sides of every cut ------------------------------------------------------------------------
+
+
+def _synthetic(monkeypatch, tmp_path, pts, cuts, duration, *, dense=False, segment=None):
+    """A job whose video, frame times and images are made up: every image names its own time."""
+    job = make_job(tmp_path, transcript([]), **({"highlight__segments": {"segments": [segment]}} if segment else {}))
+    name = "src/video.mp4" if segment else "reframe/clip.mp4"
+    (job / name).parent.mkdir(parents=True, exist_ok=True)
+    (job / name).write_bytes(b"x")
+    taken: list[list[float]] = []
+
+    def selected(video, stamps, out, width):
+        taken.append(list(stamps))
+        return [f"{t:.4f}".encode() for t in stamps]
+
+    monkeypatch.setattr("lss.brain.scene.probe_duration", lambda p: duration)
+    monkeypatch.setattr("lss.brain.scene.shot_cuts", lambda *a: list(cuts))
+    monkeypatch.setattr("lss.brain.scene._frame_pts", lambda *a: list(pts))
+    monkeypatch.setattr("lss.brain.scene._extract_selected", selected)
+    monkeypatch.setattr("lss.brain.scene.few_comments", lambda j: "few" if dense else None)
+    return job, taken
+
+
+def _extra(n, tag, dense=False):
+    between = {"between": [f"{tag} t{i}" for i in range(n - 1)]} if dense else {}
+    return {"frames": [f"{tag} f{i}" for i in range(n)], **between}
+
+
+def _sizes(fake):
+    calls = fake.calls("/v1/chat/completions")
+    return [sum(p["type"] == "image_url" for p in c["messages"][-1]["content"]) for c in calls]
+
+
+def test_both_sides_of_each_cut_are_real_frames():
+    pts = [10.0, 10.04, 10.11, 10.2667, 10.3, 10.9]  # variable spacing, segment starting at 10 s
+    shown, base, pairs, warnings = _around_cuts(pts, 10.0, 1.0, [0.05, 0.5], [0.267, 0.3])
+    assert shown == pytest.approx([0.11, 0.2667, 0.3, 0.9]) and base == [0, 3]
+    assert pairs == [(0.267, 0, 1), (0.3, 1, 2)] and warnings == []  # a rounded time keeps its frame; shared frames
+    shown, _, pairs, warnings = _around_cuts([0.5, 0.6], 0.0, 1.0, [0.5], [0.2, 0.8])
+    assert pairs == [(0.2, None, 0), (0.8, 1, None)]
+    assert warnings == ["no frame before the cut at 0.200 s", "no frame after the cut at 0.800 s"]
+
+
+def test_long_runs_are_split_with_one_shared_frame():
+    assert _windows(30, set(range(30)), 12) == [range(0, 12), range(11, 23), range(22, 30)]
+    assert _windows(8, {3}, 12) == [range(2, 5)] and _windows(8, set(), 12) == []
+
+
+def test_dense_scene_adds_the_frames_around_the_cuts(tmp_path, monkeypatch):
+    pts = [k / 30 for k in range(450)]
+    job, taken = _synthetic(monkeypatch, tmp_path, pts, [4.6, 10.267], 15.0, dense=True)
+    base = _reply(15, between=[f"step {i}" for i in range(14)])
+    with fake_slots(vision=[base, _extra(4, "a", True), _extra(4, "b", True)]) as (slots, fake):
+        r = describe_scene(job, slots, locate=False)
+    assert len(r["frames"]) == 19 and len(taken[0]) == 19 and _sizes(fake) == [15, 4, 4]
+    assert [f["path"] for f in r["frames"]] == [f"scene/frame_{i}.jpg" for i in range(19)]
+    assert sum("then" in f for f in r["frames"]) == 18 and "then" not in r["frames"][-1]
+    assert [c["cut"] for c in r["cut_pairs"]] == r["cuts"] == [4.6, 10.267]
+    for pair in r["cut_pairs"]:
+        a, b = r["frames"][pair["before"]], r["frames"][pair["after"]]
+        assert pair["after"] == pair["before"] + 1 and a["t"] < pair["cut"] <= b["t"] + 0.001
+    first = r["cut_pairs"][0]["before"]  # the window opens one frame earlier, on a baseline frame
+    assert r["frames"][first - 1]["description"] == f"frame {first - 1}"
+    assert [f["description"] for f in r["frames"][first : first + 3]] == ["a f1", "a f2", "a f3"]
+    assert [f["then"] for f in r["frames"][first - 1 : first + 2]] == ["a t0", "a t1", "a t2"]
+    assert r["situation"] == REPLY["situation"] and r["burned_in_text"]["present"]
+    text = fake.calls("/v1/chat/completions")[1]["messages"][-1]["content"][0]["text"]
+    assert "Frames 2 and 3 straddle a detected cut." in text and "timestamp" not in text
+    assert len(r["timings"]["llm"]) == 3
+
+
+def test_a_source_segment_offset_is_taken_off_once_and_flashes_count(tmp_path, monkeypatch):
+    pts = [k / 10 for k in range(200)]
+    job, taken = _synthetic(monkeypatch, tmp_path, pts, [1.0, 1.1, 1.1], 6.0, segment={"start": 3, "end": 9})
+    with fake_slots(vision=[_reply(3), _extra(5, "x")]) as (slots, _):
+        r = describe_scene(job, slots, locate=False)
+    assert [f["t"] for f in r["frames"]] == [0.5, 0.9, 1.0, 1.1, 2.3, 4.8]
+    assert taken[0] == pytest.approx([3.5, 3.9, 4.0, 4.1, 5.3, 7.8])
+    assert r["cuts"] == [1.0, 1.1]
+    assert [(p["before"], p["after"]) for p in r["cut_pairs"]] == [(1, 2), (2, 3)]
+    assert all("then" not in f for f in r["frames"])
+
+
+def test_an_empty_supplemental_description_is_an_error(tmp_path, monkeypatch):
+    job, _ = _synthetic(monkeypatch, tmp_path, [k / 10 for k in range(60)], [3.0], 6.0)
+    bad = {"frames": [""] * 4}
+    with fake_slots(vision=[_reply(3), bad, bad]) as (slots, _), pytest.raises(BrainError, match="is empty"):
+        describe_scene(job, slots, locate=False)
+
+
+@needs_ffmpeg
+def test_real_cuts_get_the_frames_on_both_sides(tmp_path):
+    job = make_job(tmp_path, transcript([]))
+    _three_shots(job / "reframe/clip.mp4")
+    with fake_slots(vision=[_reply(4), _extra(7, "a")]) as (slots, _):
+        r = describe_scene(job, slots, locate=False)
+    assert len(r["frames"]) == 8 and r["warnings"] == []
+    times = [f["t"] for f in r["frames"]]
+    assert times == sorted(set(times))
+    assert [(times[p["before"]], times[p["after"]]) for p in r["cut_pairs"]] == [
+        (pytest.approx(3.9), pytest.approx(4.0)), (pytest.approx(4.9), pytest.approx(5.0))
+    ]  # fmt: skip
+    for p in r["cut_pairs"]:
+        a, b = (job / r["frames"][p[k]]["path"] for k in ("before", "after"))
+        assert a.read_bytes() != b.read_bytes()
+
+
+def test_a_failed_cut_detector_is_reported(tmp_path):
+    warnings: list[str] = []
+    assert shot_cuts(tmp_path, tmp_path / "nope.mp4", 0.0, 9.0, warnings) == []
+    assert warnings and "not detected" in warnings[0]
+
+
+def test_clip_bounds_are_strict():
+    pts = [k / 25 for k in range(250, 276)]  # 10.00 .. 11.00 s, clip [10.001, 11.001)
+    shown, _, pairs, warnings = _around_cuts(pts, 10.001, 1.0, [0.5], [0.039, 0.999])
+    assert shown[0] == pytest.approx(0.039) and shown[-1] == pytest.approx(0.999)  # not 10.00; 11.00 is inside
+    assert pairs[0] == (0.039, None, 0) and pairs[1][2] == len(shown) - 1
+    assert warnings == ["no frame before the cut at 0.039 s"]
+
+
+def test_only_a_rounded_detector_time_snaps_back():
+    pts = [0.0, 0.999, 1.04]
+    assert _around_cuts(pts, 0.0, 2.0, [0.0], [0.9994])[2] == [(0.9994, 0, 1)]  # the same frame, rounded
+    assert _around_cuts(pts, 0.0, 2.0, [0.0], [1.0])[2] == [(1.0, 1, 2)]  # 1 ms before the cut: the old shot
+
+
+def test_close_cuts_stay_distinct(tmp_path, monkeypatch):
+    pts, cuts = [0.96, 1.0001, 1.0004, 1.04], [1.0001, 1.0004]
+    shown, _, pairs, _ = _around_cuts(pts, 0.0, 2.0, [0.0], cuts)
+    assert [(shown[a], shown[b]) for _, a, b in pairs] == [(0.96, 1.0001), (1.0001, 1.0004)]
+    job, _ = _synthetic(monkeypatch, tmp_path, pts, cuts, 2.0)
+    with fake_slots(vision=[_reply(2), _extra(4, "x")]) as (slots, _):
+        r = describe_scene(job, slots, locate=False)
+    assert r["cuts"] == [1.0, 1.0]  # only the labels are rounded
+    assert [(p["before"], p["after"]) for p in r["cut_pairs"]] == [(0, 1), (1, 2)]
+
+
+def test_sample_times_on_one_frame_are_asked_about_once(tmp_path, monkeypatch):
+    job, _ = _synthetic(monkeypatch, tmp_path, [0.0, 0.1, 1.55, 2.0, 2.5], [2.0], 3.0)
+    with fake_slots(vision=[_reply(2), _extra(3, "x")]) as (slots, fake):
+        r = describe_scene(job, slots, locate=False)
+    assert _sizes(fake) == [2, 3]  # 0.5 s and 1.5 s both give the frame at 1.55 s
+    body = fake.calls("/v1/chat/completions")[0]
+    assert "These 2 frames" in body["messages"][-1]["content"][0]["text"]
+    assert "at 1.55 s, 2.5 s." in body["messages"][-1]["content"][0]["text"]
+    assert body["response_format"]["json_schema"]["schema"]["properties"]["frames"]["maxItems"] == 2
+    assert [f["t"] for f in r["frames"]] == [1.55, 2.0, 2.5]
+    assert [f["description"] for f in r["frames"]] == ["frame 0", "x f1", "x f2"]
