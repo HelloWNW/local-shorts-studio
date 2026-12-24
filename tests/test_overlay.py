@@ -285,6 +285,63 @@ def test_a_fixed_title_wraps_to_stay_clear_of_a_diagonal_neighbour(kept):
     assert _apart(first.bounds, neighbour)
 
 
+def reel03_cues(with_pieces=True):
+    """OCR rows 49-52 of reel 03: "my" is read again inside the line "femurs"."""
+    from lss.subs.burned import overlay_texts
+
+    def row(i, source, text, start, end, box):
+        return {"id": i, "start": start, "end": end, "kind": "subtitle", "source_text": source, "source_lang": "en",
+                "text": text, "action": "translate", "box": box, "print_mode": True, "min_sec": 3.0,
+                "frames": [{"t": start, "box": box}]}  # fmt: skip
+
+    my = [0.3, 0.4646, 0.4093, 0.4958]
+    rows = [
+        row(49, "hurt", "痛いんです", 36.333, 38.0, [0.4185, 0.501, 0.5889, 0.5448]),
+        row(50, "femurs", "大腿骨が", 36.467, 38.0, [0.2907, 0.449, 0.7148, 0.5062]),
+        row(51, "my", "私の", 36.6, 36.8, my),
+        row(52, "my", "私の", 37.2, 37.567, my),
+    ]
+    return overlay_texts(rows if with_pieces else rows[:2], "ja", 58.236)
+
+
+@pytest.mark.parametrize("mode", ["plain", "blur"])
+def test_a_word_read_again_inside_its_line_does_not_compete_with_it(mode):
+    res = draws(reel03_cues(), mode=mode, clip_sec=58.236)
+    alone = draws(reel03_cues(with_pieces=False), mode=mode, clip_sec=58.236)
+    assert res.draws == alone.draws  # the pieces change nothing
+    assert [(d.id, d.text, d.first, d.stop) for d in res.draws] == [
+        ("ocr49", "痛いんです", 1090, 1140),
+        ("ocr50", "大腿骨が", 1094, 1140),
+    ]
+    assert ov._clear(res.draws[0].bounds, res.draws[1].bounds)
+    assert [(s["id"], s["reason"], s["inside"]) for s in res.skipped] == [
+        ("ocr51", "same_line", "ocr50"),
+        ("ocr52", "same_line", "ocr50"),
+    ]
+    assert res.fixed_fallback == []
+
+
+def test_an_untranslated_piece_of_a_line_is_not_a_text_to_stay_clear_of():
+    line = [0.29, 0.45, 0.71, 0.506]
+    piece = (0.5, 1.0, [0.3, 0.465, 0.41, 0.496], 2)
+    res = draws([cue(1, line, text="大腿骨が", beside=[piece])])
+    assert res.draws == draws([cue(1, line, text="大腿骨が")]).draws and res.skipped == []
+
+
+def test_a_cue_that_only_the_fixed_position_cannot_fit_sends_the_clip_back_to_per_read(monkeypatch):
+    real = ov._plan
+
+    def no_fit(cues, **kw):
+        result, got, missed = real(cues, **kw)
+        if not kw["legacy"]:
+            result.draws, got, missed = [], {}, {0}
+        return result, got, missed
+
+    monkeypatch.setattr(ov, "_plan", no_fit)
+    res = draws([cue(1, (0.2, 0.3, 0.6, 0.34))])
+    assert [d.id for d in res.draws] == ["ocr1"] and res.fixed_fallback == "clip"
+
+
 def test_blur_mode_ignores_time_outside_the_emitted_slices():
     box = [0.2, 0.3, 0.5, 0.34]
     left = cue(1, box, text="左側", end=5.0, boxes=[(0.0, 4.0, box)])

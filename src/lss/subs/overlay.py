@@ -31,6 +31,8 @@ STROKE_SHARE, STROKE_MIN, STROKE_MAX = 0.08, 4, 7
 WIDTH_SAFETY = 1.04  # text_width is an estimate
 SNAP_SEC = 0.00051  # OCR times are rounded to ms: a time this close to a frame boundary is that frame's
 BLUR_SHARE, BLUR_MIN, BLUR_MAX = 0.16, 4, 16  # luma radius as a share of the rectangle's height
+INSIDE_SLACK = 0.005  # normalized: how far a second read of a word may stick out of its line's box
+INSIDE_AREA = 0.8  # and it covers less of that box than this, else it is another text in the same place
 MAX_REGIONS = 60  # distinct blurred rectangles one video can carry before the graph is too big
 
 Rect = tuple[float, float, float, float]
@@ -437,6 +439,60 @@ def _shown(start: float, end: float, x: _Cand, fps: Fraction | None, legacy: boo
     return max(first, x.first) < min(stop, x.stop)
 
 
+def _reads_of(c: Mapping) -> list[tuple[float, float, Sequence[float], Sequence[Sequence[float]]]]:
+    """(start, end, box, row boxes) of the reads inside the cue's time."""
+    out = []
+    for item in c.get("boxes") or []:
+        s, e = max(float(item[0]), float(c["start"])), min(float(item[1]), float(c["end"]))
+        if e > s:
+            out.append((s, e, item[2], item[3] if len(item) > 3 else (item[2],)))
+    return out
+
+
+def _part_of(box: Sequence[float], start: float, end: float, c: Mapping) -> bool:
+    """Whether a read is a piece of a line of cue `c`: shown only while `c` is, its box inside one of `c`'s row boxes
+    and clearly smaller (two texts read in the same place stay two texts)."""
+    if start < float(c["start"]) - SNAP_SEC or end > float(c["end"]) + SNAP_SEC:
+        return False
+    return any(
+        a < end and b > start
+        and row[0] - INSIDE_SLACK <= box[0] and row[1] - INSIDE_SLACK <= box[1]
+        and box[2] <= row[2] + INSIDE_SLACK and box[3] <= row[3] + INSIDE_SLACK
+        and (box[2] - box[0]) * (box[3] - box[1]) < INSIDE_AREA * (row[2] - row[0]) * (row[3] - row[1])
+        for a, b, _, rows in _reads_of(c)
+        for row in rows
+    )  # fmt: skip
+
+
+def _one_line(cues: Sequence[Mapping]) -> list[Mapping]:
+    """A read whose box lies inside another's at the same time (the OCR saw one word of a printed line again) is that
+    line, not a second text competing for its place. A cue made only of such reads keeps its index but no boxes and
+    names the line in `inside`; such pieces are no longer texts to stay clear of (`beside`)."""
+    printed = [n for n, c in enumerate(cues) if not c.get("placement")]
+    inside: dict[int, int] = {}
+    for n in printed:
+        reads = _reads_of(cues[n])
+        for m in printed:
+            if m != n and reads and all(_part_of(box, s, e, cues[m]) for s, e, box, _ in reads):
+                inside[n] = m
+                break
+    pieces = [(cues[n].get("id"), tuple(box)) for n in inside for _, _, box, _ in _reads_of(cues[n])]
+    out = []
+    for n, c in enumerate(cues):
+        if n in inside:
+            m = inside[n]
+            parent = f"ocr{cues[m]['id']}" if cues[m].get("id") is not None else f"ocr-n{m}"
+            out.append({**c, "boxes": [], "inside": parent})
+            continue
+        beside = [
+            b for b in c.get("beside") or []
+            if (b[3], tuple(b[2])) not in pieces
+            and (c.get("placement") or not _part_of(b[2], max(b[0], c["start"]), min(b[1], c["end"]), c))
+        ]  # fmt: skip
+        out.append({**c, "beside": beside} if c.get("beside") else c)
+    return out
+
+
 def _uncovered(wanted: Mapping[int, list], got: Mapping[int, list]) -> set[int]:
     """The cues with a frame in `wanted` that `got` does not draw."""
     out = set()
@@ -469,6 +525,8 @@ def plan(
     `fps` None (the preliminary ASS): times in centiseconds, no frame grid, no blur. `clip_sec`: nothing is drawn
     after the picture's last frame (a narration hold shows the frozen picture without our overlay).
 
+    Reads that are pieces of another cue's line are not drawn (`_one_line`; skipped as `same_line`).
+
     A run is drawn at one fixed position. A run that cannot be is placed per read, following each box, and listed in
     `fixed_fallback`: no frame of a text that per-read placement draws is ever lost.
 
@@ -476,6 +534,7 @@ def plan(
     `fixed_fallback` is "clip"."""
     args = {"lang": lang, "layout": layout, "font": font, "size_scale": size_scale, "fps": fps,
             "clip_sec": clip_sec, "mode": mode, "src_size": src_size}  # fmt: skip
+    cues = _one_line(cues)
     per_read, wanted, _ = _plan(cues, **args, follow=frozenset(range(len(cues))), legacy=True)
     follow: set[int] = set()
     why: dict[int, str] = {}
@@ -525,6 +584,12 @@ def _plan(
     end_frame = frame_at(clip_sec, fps) if fps is not None and clip_sec is not None else None
     for n, c in enumerate(cues):
         ident = f"ocr{c['id']}" if c.get("id") is not None else f"ocr-n{n}"
+        if c.get("inside"):
+            result.skipped.append(
+                {"id": ident, "line": c.get("id"), "start": round(float(c["start"]), 3),
+                 "end": round(float(c["end"]), 3), "reason": "same_line", "inside": c["inside"]}
+            )  # fmt: skip
+            continue
         made: list[_Cand] = []
         for item in c.get("boxes") or []:
             a, b, box = item[:3]
