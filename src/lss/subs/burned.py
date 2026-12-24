@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 
 from lss.asr.core import detect_script
 from lss.asr.platform import normalize_lang
+from lss.ocr.track import other_colour
 from lss.subs.ass import Layout, TimedZone, Zone
 from lss.subs.cues import Unit
 from lss.subs.lines import rules_for, split_text
@@ -159,6 +160,8 @@ def _same_track(a: Mapping, b: Mapping) -> bool:
     if a.get("script") and b.get("script") and a.get("script") != b.get("script"):
         return False
     if int(a.get("lines") or 1) != int(b.get("lines") or 1):
+        return False
+    if other_colour(a.get("colour"), b.get("colour")):  # the same words by another speaker
         return False
     if a.get("source_lang") and b.get("source_lang") and a["source_lang"] != b["source_lang"]:
         return False
@@ -445,6 +448,7 @@ def plan(ocr: Mapping | None, lang: str, speech_lang: str | None = None) -> list
                 "lines": int(b.get("lines") or 1),
                 "line_height": float(b.get("line_height") or (box[3] - box[1]) / int(b.get("lines") or 1)),
                 "box": box,
+                **({"colour": b["colour"]} if b.get("colour") else {}),
                 "frames": [{"t": float(f["t"]), "box": [float(x) for x in f["box"]]} for f in b.get("frames") or []],
                 "provenance": b.get("provenance") or [_provenance(b)],
             }
@@ -495,7 +499,7 @@ def state_runs(entries: Sequence[Mapping], skip: Mapping[int, set], clip_end: fl
                 continue
             rows.append(
                 {
-                    **{k: e.get(k) for k in ("id", "kind", "lines", "line_height", "script", "source_lang")},
+                    **{k: e.get(k) for k in ("id", "kind", "lines", "line_height", "script", "source_lang", "colour")},
                     "box": e.get("box") or [0.0, 0.0, 1.0, 1.0],  # states of one text share its place
                     "confidence": e.get("confidence"),
                     "start": start,
