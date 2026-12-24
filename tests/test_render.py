@@ -361,6 +361,33 @@ def test_real_render(tmp_path, monkeypatch):
 
 
 @needs_ffmpeg
+def test_subtitles_only_ignores_narration_and_script_extras(tmp_path, monkeypatch):
+    monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")
+    monkeypatch.delenv("LSS_GPU_BROKER_URL", raising=False)
+    d = make_job(tmp_path)
+    tone(d / "narration/line_0.wav", 1.5)
+    (d / "job.json").write_text(json.dumps({"request": {"subtitles_only": True, "narration": {"enabled": True}}}))
+    (d / "narration/script.json").write_text(
+        json.dumps(
+            {
+                "lang": "en",
+                "hook_title": ["must not be shown"],
+                "end_hold_sec": 3,
+                "captions": [{"start": 1, "end": 2, "text": "extra text", "kind": "emphasis"}],
+            }
+        )
+    )
+    (d / "narration/narration.json").write_text(json.dumps({"lang": "en", "lines": [line(0, 2, 1.5)]}))
+
+    result = run_render(d)
+
+    assert result["voice"] == [] and result["narration_inputs"] == 0
+    assert result["end_hold_sec"] == 0 and result["duration_sec"] == pytest.approx(3, abs=0.15)
+    assert result["hook_title"] == [] and result["voiceover"] == "none"
+    assert result["loudness"]["lufs"] is not None  # the clip's original audio remains in the mix
+
+
+@needs_ffmpeg
 def test_a_real_render_passes_the_quality_check(tmp_path, monkeypatch):
     """What the render writes and what lss.qa reads must agree: a healthy video has no fault."""
     monkeypatch.setenv("LSS_RENDER_ALLOW_CPU_FALLBACK", "1")

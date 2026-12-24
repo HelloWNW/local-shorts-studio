@@ -434,7 +434,8 @@ def test_our_texts_keep_clear_of_the_burned_in_text():
     shown = sorted([*CUES, *on_screen(entries, "ja", 8)], key=lambda c: c["start"])
     ass = build_ass(shown, "ja", 8, layout=BANDS, captions=CAPS, zones=found)
     spans = [r.split(",")[1:4] for r in ass.splitlines() if "外国語です" in r]
-    assert spans == [["0:00:00.00", "0:00:03.10", "Replacement"], ["0:00:03.10", "0:00:06.00", "Replacement"]]
+    assert spans == [["0:00:00.00", "0:00:06.00", "Replacement"]]  # one run: one draw, one place
+    assert len({re.search(r"\\pos\(\d+,\d+\)", r)[0] for r in ass.splitlines() if "外国語です" in r}) == 1
     assert "\\N" not in "".join(r for r in ass.splitlines() if "外国語です" in r)
     for row in ass.splitlines():
         fields = row.split(",", 9)

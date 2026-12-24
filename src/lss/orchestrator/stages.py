@@ -18,6 +18,7 @@ from typing import Any
 from lss import jobscope
 from lss.classes import ClassStore, job_edit
 from lss.classes.model import BUILTIN, SNAPSHOT
+from lss.commentary import commentary_off
 from lss.config import Config, Narration, RenderSettings, TtsSettings
 from lss.orchestrator.errors import INTERNAL, RETRYABLE_GPU, Cancelled, StageError
 from lss.orchestrator.fit import fit_lines, retime_captions, too_long
@@ -193,6 +194,8 @@ class PipelineStages:
         return order[0], task
 
     def _needs_model(self, name: str, ctx: JobContext) -> bool:
+        if name in ("tts", "fit") and commentary_off(ctx.request, read_json(ctx.dir / "narration" / "script.json")):
+            return False
         if name == "classify":
             return ctx.request.class_id is None
         if name == "highlight":
@@ -207,11 +210,20 @@ class PipelineStages:
             silent = not t or t.get("speechless")
             if not ctx.request.captions.enabled:
                 return False
+            # Sentence-based ASR has a restoration modality even when OCR is
+            # absent, unreadable, or too short to translate.  Cue-only legacy
+            # transcripts intentionally stay on the old path.
+            if not silent and t.get("sentences"):
+                return True
             if not silent and langs != {ctx.request.target_lang}:
                 return True
             from lss.subs.burned import needs_translation  # overlay text in another language: translated too
 
-            return needs_translation(read_json(ctx.dir / "ocr" / "ocr.json"), ctx.request.target_lang)
+            cfg = getattr(self, "cfg", None)
+            min_sec = cfg.translate.unpaired_min_sec if cfg else 3.0
+            return needs_translation(
+                read_json(ctx.dir / "ocr" / "ocr.json"), ctx.request.target_lang, min_sec, speech=not silent
+            )
         if name == "fit":
             return any(map(too_long, read_json(ctx.dir / "narration" / "narration.json").get("lines") or []))
         return True
@@ -361,10 +373,19 @@ class PipelineStages:
             return {}
 
         def chat(messages: list[dict], **kwargs: Any) -> Any:
-            return self.slots.acquire("text_llm").chat(messages, **kwargs)  # loads the model only if it is needed
+            lease = self.slots.acquire("text_llm")  # loads the model only if it is needed
+            if ctx.request.translation_thinking and "gemma" not in lease.model.casefold():
+                raise SlotError("translation thinking requires a Gemma text model")
+            return lease.chat(messages, **kwargs)
 
         return self.libs.use("subs")(
-            ctx.dir, lang, cfg=self.cfg, chat=chat, style=captions.style, position=captions.position
+            ctx.dir,
+            lang,
+            cfg=self.cfg,
+            chat=chat,
+            style=captions.style,
+            position=captions.position,
+            translation_thinking=ctx.request.translation_thinking,
         )
 
     def _script(self, ctx: JobContext) -> dict:
@@ -415,6 +436,9 @@ class PipelineStages:
         return client, settings
 
     def _tts(self, ctx: JobContext) -> dict:
+        if commentary_off(ctx.request, read_json(ctx.dir / "narration" / "script.json")):
+            self._empty_narration(ctx)
+            return {}
         client, settings = self._voice(ctx)
         if read_json(ctx.dir / "narration" / "script.json").get("lines"):
             self._make_room("tts")
@@ -422,6 +446,9 @@ class PipelineStages:
 
     def _fit(self, ctx: JobContext) -> dict:
         path = ctx.dir / "narration" / "narration.json"
+        if commentary_off(ctx.request, read_json(ctx.dir / "narration" / "script.json")):
+            self._empty_narration(ctx)
+            return {}
         record = read_json(path)
         if not record.get("lines"):
             return {}
@@ -455,6 +482,19 @@ class PipelineStages:
         self._free_tts()  # for the next job's LLM stages, and the checks below
         warnings += self.libs.use("recheck")(ctx.dir, self.slots, [x["i"] for x in fitted["lines"]])
         return {"warnings": warnings}
+
+    def _empty_narration(self, ctx: JobContext) -> None:
+        write_json(
+            ctx.dir / "narration" / "narration.json",
+            {
+                "lang": ctx.request.target_lang,
+                "voice": None,
+                "lines": [],
+                "engine": None,
+                "device": None,
+                "timings": {"total_sec": 0.0, "line_sec": [], "audio_sec": 0.0},
+            },
+        )
 
     def _free_tts(self) -> None:
         """When tts and the text LLM prefer the same GPU, the tts model has to leave before the LLM loads."""

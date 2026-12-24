@@ -82,7 +82,9 @@ class FakeLibs(Libraries):
         FakeTts.voices = []
         self.dialogue = []
         self.class_id = "cats"
-        self.seen = SimpleNamespace(highlight=None, subs=None, script=None, shortened=[], classes=None)
+        self.seen = SimpleNamespace(
+            highlight=None, subs=None, translation_thinking=None, script=None, shortened=[], classes=None
+        )
 
         def classify(job, slots, classes):
             self.seen.classes = [c.id for c in classes]
@@ -96,8 +98,9 @@ class FakeLibs(Libraries):
             write_json(job / "highlight" / "segments.json", {"segments": [seg], "speechless": speechless})
             return {"model": "text-model"}
 
-        def subs(job, lang, *, cfg, chat, style, position):
+        def subs(job, lang, *, cfg, chat, style, position, translation_thinking=False):
             self.seen.subs = (style, position)
+            self.seen.translation_thinking = translation_thinking
             cues = [] if speechless else [{"start": 0.0, "end": 1.0, "text": "hi"}]
             write_json(job / "subs" / "cues.json", {"lang": lang, "cues": cues})
             return {"backend": "local_llm"}

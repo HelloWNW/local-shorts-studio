@@ -13,7 +13,7 @@ from lss.ocr.change import Template
 from lss.ocr.engine import Reading
 from lss.ocr.track import Line, best_text, blocks, join_lines, kind_of, rows, same_text
 from lss.subs.ass import Layout, build_ass
-from lss.subs.burned import match_speech, overlay_texts, plan, speech_matches, translated, zones
+from lss.subs.burned import match_speech, overlay_texts, plan, speech_matches, state_runs, translated, zones
 from lss.subs.cues import Unit
 
 STEP = 0.2
@@ -500,3 +500,394 @@ def test_the_minimum_of_still_frames_is_one_setting_and_the_environment_override
     assert [b["text"] for b in _blocks(*shown, seconds=1.0)[0]] == ["does"]
     monkeypatch.setenv(stage.MIN_STILL_ENV, "5")
     assert _blocks((10, 14, "does", 75, 300, 0), seconds=1.0)[0] == []
+
+
+# --- losses of reel 03: unreadable first reads, words added to a line, the debug sidecar ----------------------------
+
+PIECE = {"my": (40, 11), "femurs": (120, 12), "now": (60, 13), "age": (200, 14), "Iam": (60, 15), "you": (88, 16)}
+
+
+def _piece(name):
+    np = pytest.importorskip("numpy")
+    width, seed = PIECE[name]
+    cells = np.random.default_rng(seed).integers(0, 2, (6, width // 4)) * 255
+    return np.repeat(np.repeat(cells, 4, 0), 4, 1).astype(np.uint8)
+
+
+def _drawn(*shown, seconds):
+    """(t, frame) like _video, with words of their own widths: `shown` = (first, last + 1, word, x, y)."""
+    for i, (t, frame) in enumerate(_video(seconds=seconds)):
+        for a, b, name, x, y in shown:
+            if a <= i < b:
+                frame[y : y + 24, x : x + PIECE[name][0]] = _piece(name)[..., None]
+        yield t, frame
+
+
+class Words(FakeReader):
+    """Reads every word of PIECE in the crop, left to right. `margins` widen the detector's box in turn; the first
+    `blind` reads of a crop as wide as `blind_word` find nothing."""
+
+    def __init__(self, margins=(0,), blind=0, blind_word=None):
+        super().__init__()
+        self.margins, self.blind, self.blind_word = margins, blind, blind_word
+
+    def detect(self, frame):
+        margin = self.margins[self.detections % len(self.margins)]
+        h, w = frame.shape[:2]
+        return [
+            (max(0, x0 - margin), max(0, y0 - margin), min(w, x1 + margin), min(h, y1 + margin))
+            for x0, y0, x1, y1 in super().detect(frame)
+        ]
+
+    def read(self, crop):
+        np = pytest.importorskip("numpy")
+        self.reads += 1
+        inked = (crop[..., 0] == 0) | (crop[..., 0] == 255)
+        ys = np.flatnonzero(inked.sum(1) > 20)
+        if not len(ys):
+            return Reading("", 0.0)
+        band = crop[ys[0] : ys[0] + 24, :, 0]
+        found = []
+        for name, (width, _) in PIECE.items():
+            want = _piece(name)
+            for x in range(band.shape[1] - width + 1):
+                if band.shape[0] == 24 and (band[:, x : x + 8] == want[:, :8]).all():
+                    if (band[:, x : x + width] == want).mean() > 0.95:
+                        found.append((x, name))
+        text = " ".join(name for _, name in sorted(found))
+        if text == self.blind_word and self.blind:
+            self.blind -= 1
+            return Reading("8Aye", 0.3)
+        return Reading(text, 0.99)
+
+
+def _read(*shown, seconds, reader, trace=None):
+    pytest.importorskip("numpy")
+    seen, _ = stage.read_frames(_drawn(*shown, seconds=seconds), reader, FPS, trace)
+    return blocks(seen, 1 / FPS, seconds, 480 / 270, 3, trace)
+
+
+def _times(found):
+    return [(b["text"], b["start"], b["end"]) for b in found]
+
+
+@pytest.mark.parametrize("margins", [(0,), (0, 9, 3)])
+def test_an_unreadable_first_read_does_not_lose_the_line(margins):
+    reader = Words(margins=margins, blind=1, blind_word="age")
+    trace = []
+    found = _read((0, 30, "Iam", 100, 300), (30, 75, "age", 30, 300), (75, 105, "you", 90, 300),
+                  seconds=3.5, reader=reader, trace=trace)  # fmt: skip
+    assert _times(found) == [("Iam", 0.0, 1.0), ("age", 1.0, 2.5), ("you", 2.5, 3.5)], found
+    assert any(d["event"] == "read" and not d["readable"] for d in trace)
+
+
+def test_a_line_never_readable_is_not_read_for_ever():
+    reader = Words(blind=1000, blind_word="age")
+    assert _read((0, 120, "age", 30, 300), seconds=4.0, reader=reader) == []
+    # the first read, RETRIES more, then as before: one per REREAD_SEC
+    assert reader.reads <= 1 + stage.RETRIES + 3
+
+
+def test_new_crops_of_still_text_are_not_movement_but_a_shake_is():
+    found = _read((0, 90, "age", 30, 300), seconds=3.0, reader=Words(margins=(0, 8, 2, 11)))
+    assert _times(found) == [("age", 0.0, 3.0)]
+    shake = [(0, 30, "age", 30, 300), (30, 34, "age", 36, 300), (34, 90, "age", 30, 300)]
+    assert _read(*shake, seconds=3.0, reader=Words()) == []
+    drift = [(i, i + 1, "age", 30 + i // 6, 300) for i in range(60)]
+    assert _read(*drift, seconds=2.0, reader=Words()) == []
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_words_added_to_a_line_are_read_with_it(side):
+    # "femurs" alone, then a word beside it, for long enough that only a new look at the row can tell
+    x = 22 if side == "before" else 190
+    extra = "my" if side == "before" else "now"
+    found = _read((0, 45, "femurs", 66, 300), (15, 45, extra, x, 300), seconds=1.5, reader=Words())
+    whole = "my femurs" if side == "before" else "femurs now"
+    assert [b["text"] for b in found] == [whole], found
+    assert found[0]["start"] == 0.0 and found[0]["end"] == 1.5
+
+
+def test_a_short_extension_after_a_long_state_wins():
+    box, wide = (0.4, 0.45, 0.72, 0.51), (0.28, 0.45, 0.72, 0.51)
+    for whole in ("my femurs", "femurs now"):
+        shown = [(i / 30, [Line(box, "femurs", 1.0, run=1) if i < 40 else Line(wide, whole, 0.98, run=2)])
+                 for i in range(43)]  # fmt: skip
+        assert _times(blocks(shown, 1 / 30, 2.0, min_frames=3)) == [(whole, 0.0, 1.433)]
+    assert not stage.same_state("femurs", "my femurs") and not stage.same_state("femurs", "femurs now")
+
+
+def test_whole_and_part_reads_of_one_caption():
+    """Reel 03, #48-52: "my femurs", then "femurs" on the same box while "my" is found on its own inside it."""
+    row, nested, other = (0.29, 0.45, 0.71, 0.51), (0.30, 0.465, 0.41, 0.496), (0.35, 0.56, 0.65, 0.61)
+    shown = []
+    for i in range(30, 75):
+        t = i / 30
+        first = t < 36.467 - 35.333
+        lines = [Line(row, "my femurs" if first else "femurs", 0.989 if first else 1.0, run=1 if first else 2)]
+        if 39 <= i < 45 or 56 <= i < 67:
+            lines.append(Line(nested, "my", 0.99, run=3 if i < 50 else 4))
+        lines.append(Line(other, "hurt", 1.0, run=5))
+        shown.append((t, lines))
+    trace = []
+    found = blocks(shown, 1 / 30, 3.0, min_frames=3, trace=trace)
+    assert _times(found) == [("my femurs", 1.0, 2.5), ("hurt", 1.0, 2.5)], found
+    assert any(d["event"] == "merged" and d["into"] == "my femurs" for d in trace)
+    # the whole line read again after the part confirms it too
+    again = [(i / 30, [Line(row, "femurs" if 10 <= i < 20 else "my femurs", 1.0, run=1)]) for i in range(30)]
+    assert _times(blocks(again, 1 / 30, 1.0, min_frames=3)) == [("my femurs", 0.0, 1.0)]
+
+
+def test_a_part_that_nothing_confirms_is_the_next_caption_and_overlaps_stay_apart():
+    box = (0.35, 0.48, 0.63, 0.52)
+    for first, then in (("wait why", "why-"), ("my femurs", "femurs"), ("run", "running")):
+        shown = [(i / 30, [Line(box, first if i < 15 else then, 0.95, run=1 if i < 15 else 2)]) for i in range(30)]
+        assert [b["text"] for b in blocks(shown, 1 / 30, 1.0, min_frames=5)] == [first, then]
+    # an unrelated word lying in the line is not one of its missing words
+    nested = Line((0.36, 0.49, 0.45, 0.51), "cat", 0.9, run=2)
+    shown = [(i / 30, [Line(box, "my femurs" if i < 15 else "femurs", 0.95)] + [nested] * (i >= 15)) for i in range(30)]
+    assert "my femurs cat" not in [b["text"] for b in blocks(shown, 1 / 30, 1.0, min_frames=5)]
+    assert [b["text"] for b in blocks(shown, 1 / 30, 1.0, min_frames=5)][:1] == ["my femurs"]
+
+
+def test_the_debug_sidecar(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(stage, "probe", lambda video: (1080, 1920, 3.0, 30.0))
+    monkeypatch.delenv(stage.DEBUG_ENV, raising=False)
+    (tmp_path / "reframe").mkdir()
+    (tmp_path / "reframe/clip.mp4").write_bytes(b"")
+    shown = ((0, 40, "hello", 75, 300, 0), (40, 90, "finger", 30, 200, 2))
+
+    def run():
+        return stage.run_ocr(tmp_path, reader=FakeReader(), frames=lambda video: _video(*shown, seconds=3.0))
+
+    plain = run()
+    assert not (tmp_path / "ocr/ocr-debug.json").exists()
+    monkeypatch.setenv(stage.DEBUG_ENV, "1")
+    traced = run()
+    assert traced["blocks"] == plain["blocks"] and traced["stats"] == plain["stats"]
+    assert set(traced) == set(plain)
+    saved = json.loads((tmp_path / "ocr/ocr-debug.json").read_text(encoding="utf-8"))
+    assert saved["fps"] == 30.0 and saved["min_still_frames"] == 3
+    assert not list((tmp_path / "ocr").glob("*.tmp"))
+    decisions = saved["decisions"]
+    assert {"scan", "read", "state", "text", "kept", "new template"} <= {d["event"] for d in decisions}
+    states = {d["verdict"]: d for d in decisions if d["event"] == "state"}
+    moved = states["rejected: moves"]
+    assert moved["x"]["centre_span"] > moved["limits"]["centre_span"] and len(moved["x"]["centre_max"]) == 2
+    assert states["kept"]["stretch"] >= states["kept"]["need"] == 3
+
+
+YELLOW, WHITE = (255, 255, 40), (255, 255, 255)  # one in the green channel, which is all the templates compare
+
+
+def _spoken(*shown, seconds):
+    """(t, frame) of _drawn words in a colour: `shown` = (first, last + 1, colour, x of frame i, y)."""
+    np = pytest.importorskip("numpy")
+    for i, (t, frame) in enumerate(_video(seconds=seconds)):
+        for a, b, colour, x, y in shown:
+            if a <= i < b:
+                left = x(i) if callable(x) else x
+                fill = _piece("age")[..., None] > 0
+                frame[y : y + 24, left : left + 200] = np.where(fill, np.array(colour, np.uint8), 0)
+        yield t, frame
+
+
+class Speakers(Words):
+    """Reads the white line as a question."""
+
+    def read(self, crop):
+        got = super().read(crop)
+        white = ((crop[..., 0] == 255) & (crop[..., 2] == 255)).sum() > ((crop[..., 0] == 255).sum() / 2)
+        return Reading(got.text + "?", got.score) if white and got.text else got
+
+
+def _heard(*shown, seconds, trace=None):
+    seen, _ = stage.read_frames(_spoken(*shown, seconds=seconds), Speakers(), FPS, trace)
+    return blocks(seen, 1 / FPS, seconds, 480 / 270, 3, trace)
+
+
+@pytest.mark.parametrize("shift", [0, 6])
+def test_the_same_words_in_another_colour_are_another_line(shift):
+    """Reel 03: "3 years" in yellow, then "3 years?" in white by the other speaker."""
+    pytest.importorskip("numpy")
+    trace = []
+    found = _heard((0, 30, YELLOW, 30, 300), (30, 45, WHITE, 30 + shift, 300), seconds=1.5, trace=trace)
+    assert _times(found) == [("age", 0.0, 1.0), ("age?", 1.0, 1.5)], found
+    assert any(d["event"] == "recoloured" for d in trace)
+
+
+def test_a_text_that_moves_and_then_holds_is_not_stored():
+    slide = [_moved(dx=-60 + 4 * i) for i in range(15)]
+    assert _still(slide + [BOX] * 30, text="BOOK") == []
+
+
+def test_a_question_mark_does_not_split_a_moving_text_into_two_still_ones():
+    def shown(second):
+        lines = [Line(BOX, "BOOK", 0.99, run=1)] * 15 + [Line(_moved(dx=12), second, 0.99, run=2)] * 15
+        return blocks([(i / 30, [x]) for i, x in enumerate(lines)], 1 / 30, 2.0, min_frames=3)
+
+    assert shown("BOOK") == [] and shown("BOOK?") == [] and shown("BOOK!") == []
+
+
+def test_a_narrower_part_is_not_rewritten_to_the_whole():
+    whole, part = (105 / 540, 0.45, 350 / 540, 0.51), (150 / 540, 0.45, 350 / 540, 0.51)
+    lines = [Line(whole, "my femurs", 1.0, run=1)] * 2 + [Line(part, "femurs", 1.0, run=2)] * 15
+    lines += [Line(whole, "my femurs", 1.0, run=3)] * 2
+    found = blocks([(i / 30, [x]) for i, x in enumerate(lines)], 1 / 30, 1.0, min_frames=5)
+    assert _times(found) == [("femurs", 0.067, 0.567)], found
+
+
+def test_only_the_missing_side_confirms_a_part():
+    box, nested = (0.35, 0.48, 0.63, 0.52), Line((0.5, 0.49, 0.6, 0.51), "why", 0.9, run=3)
+    shown = [(i / 30, [Line(box, "wait why", 0.95, run=1)] if i < 15 else [Line(box, "why-", 0.95, run=2), nested])
+             for i in range(30)]  # fmt: skip
+    assert "why-" in [b["text"] for b in blocks(shown, 1 / 30, 1.0, min_frames=5)]
+
+
+def test_a_still_part_is_not_a_prop_of_the_moving_whole():
+    lines = [Line(BOX, "femurs", 1.0, run=1)] * 15
+    lines += [Line(_moved(dx=i), "my femurs", 1.0, run=2) for i in range(15)]
+    found = blocks([(i / 30, [x]) for i, x in enumerate(lines)], 1 / 30, 1.0, min_frames=5)
+    assert [b["text"] for b in found] == ["femurs"], found
+
+
+class Decorated(Words):
+    """Reads the line well once, then with what stands beside it, on a box that got wider."""
+
+    def detect(self, frame):
+        wide = 14 if self.detections else 0
+        return [(x0 - wide, y0, x1 + wide, y1) for x0, y0, x1, y1 in super().detect(frame)]
+
+    def read(self, crop):
+        got = super().read(crop)
+        if not got.text:
+            return got
+        return Reading("뭐야나예뻐짐?", 0.953) if self.reads == 1 else Reading("①뭐야나예뻐짐22", 0.881)
+
+
+def test_a_worse_read_of_the_same_pixels_does_not_replace_a_better_one():
+    """Reel 02: the title read again with digits stuck to it."""
+    reader = Decorated()
+    found = _read((0, 120, "age", 30, 300), seconds=4.0, reader=reader)
+    assert reader.reads > 1
+    assert _times(found) == [("뭐야나예뻐짐?", 0.0, 4.0)], found
+
+
+def test_only_marks_and_digits_stuck_to_the_words_are_a_worse_read():
+    read = Reading("뭐야나예", 0.95)
+    assert stage._decorated(read, Reading("①뭐야나예22", 0.88))
+    for now in ("뭐야나예뻐짐", "뭐야나예 22"):  # typed further; a word added
+        assert not stage._decorated(read, Reading(now, 0.88))
+    assert not stage._decorated(read, Reading("①뭐야나예", 0.99))  # a better read
+    assert not stage._decorated(Reading("3", 0.95), Reading("30", 0.9))  # a counter
+
+
+def test_the_same_words_of_two_speakers_are_translated_apart():
+    def block(i, start, end, colour):
+        return {"id": i, "start": start, "end": end, "text": "the big cat", "script": "Latn", "lang": None,
+                "kind": "subtitle", "lines": 1, "line_height": 0.05, "box": [0.28, 0.47, 0.72, 0.53],
+                "confidence": 0.99, "colour": colour, "frames": []}  # fmt: skip
+
+    def runs(second):
+        ocr = {"blocks": [block(0, 15.067, 15.833, [-1.5, -83.5]), block(1, 15.833, 16.367, second)]}
+        return state_runs(plan(ocr, "ja", "en"), {})
+
+    assert len(runs([5.6, -2.7])) == 2 and len(runs([-1.0, -80.0])) == 1
+
+
+class Lettered(Decorated):
+    """The same, with a letter added by the worse read."""
+
+    def read(self, crop):
+        got = super().read(crop)
+        return Reading("①뭐야나예뻐짐2Z", got.score) if got.score == 0.881 else got
+
+
+def test_a_worse_read_with_added_letters_needs_changed_pixels():
+    reader = Lettered()
+    found = _read((0, 120, "age", 30, 300), seconds=4.0, reader=reader)
+    assert reader.reads > 1
+    assert _times(found) == [("뭐야나예뻐짐?", 0.0, 4.0)], found
+
+
+@pytest.mark.parametrize("shift", [0, 6])
+def test_a_colour_that_comes_back_is_a_third_line(shift):
+    pytest.importorskip("numpy")
+    shown = ((0, 18, YELLOW, 30, 300), (18, 30, WHITE, 30, 300), (30, 48, YELLOW, 30 + shift, 300))
+    found = _heard(*shown, seconds=1.6)
+    assert _times(found) == [("age", 0.0, 0.6), ("age?", 0.6, 1.0), ("age", 1.0, 1.6)], found
+
+
+def test_a_confirmed_part_does_not_reach_a_later_caption():
+    box, nested = (0.35, 0.48, 0.63, 0.52), Line((0.36, 0.49, 0.46, 0.51), "wait", 0.9, run=3)
+    whole = [Line(box, "wait why", 0.95, run=1)]
+    lines = [whole] * 10 + [[Line(box, "why", 0.95, run=2), nested]] + [whole] * 10
+    lines += [[Line(box, "why-", 0.95, run=4)]] * 18
+    found = blocks([(i / 30, x) for i, x in enumerate(lines)], 1 / 30, 2.0, min_frames=5)
+    assert _times(found) == [("wait why", 0.0, 0.7), ("why-", 0.7, 1.3)], found
+
+
+class SplitLater(FakeReader):
+    """One 200 px box for "stay safe", then two adjoining ones; the row across both reads worse, with a word more."""
+
+    def detect(self, frame):
+        self.detections += 1
+        if self.detections == 1:
+            return [(30, 300, 230, 324)]
+        return [(30, 300, 130, 324), (130, 300, 240, 324)]
+
+    def read(self, crop):
+        self.reads += 1
+        width = crop.shape[1] - 2 * stage.PAD
+        if width == 210:
+            return Reading("stay safe now", 0.81)
+        if width == 200:
+            return Reading("stay safe", 0.98)
+        return Reading("stay" if width == 100 else "safe", 0.98)
+
+
+def test_split_boxes_do_not_add_words_to_unchanged_pixels():
+    np = pytest.importorskip("numpy")
+    frame = np.full((480, 270, 3), 128, np.uint8)
+    frame[300:324, 30:150] = _glyphs("running")[..., None]
+    frame[300:324, 150:230] = _glyphs("finger")[:, :80, None]
+    reader = SplitLater()
+    seen, _ = stage.read_frames(((i / FPS, frame) for i in range(24)), reader, FPS, None)
+    assert reader.detections > 1
+    assert _times(blocks(seen, 1 / FPS, 0.8, 480 / 270, 3)) == [("stay safe", 0.0, 0.8)]
+
+
+def test_a_gap_ends_the_parts_a_whole_can_take():
+    box, nested = (0.35, 0.48, 0.63, 0.52), Line((0.36, 0.49, 0.45, 0.51), "go", 0.9, run=3)
+    lines = [[Line(box, "go home now", 0.95, run=1)]] * 15 + [[Line(box, "home now", 0.95, run=2), nested]]
+    lines += [[]] * 8 + [[Line(box, "now!", 0.95, run=4)]] * 18
+    found = blocks([(i / 30, x) for i, x in enumerate(lines)], 1 / 30, 1.4, min_frames=5)
+    assert _times(found) == [("go home now", 0.0, 0.533), ("now!", 0.8, 1.4)], found
+
+
+@pytest.mark.parametrize("gap", [0, 8])
+@pytest.mark.parametrize("run", [2, 4])
+def test_a_confirmation_stays_with_its_part_reading(gap, run):
+    box, nested = (0.35, 0.48, 0.63, 0.52), Line((0.36, 0.49, 0.45, 0.51), "go", 0.9, run=3)
+
+    def shown(*inside):
+        lines = [[Line(box, "go home now", 0.95, run=1)]] * 15 + [[Line(box, "home now", 0.95, run=2), *inside]]
+        lines += [[]] * gap + [[Line(box, "now!", 0.95, run=run)]] * 18
+        return _times(blocks([(i / 30, x) for i, x in enumerate(lines)], 1 / 30, 1.4, min_frames=5))
+
+    alone = [b for b in shown() if b[0] == "now!"]
+    assert alone and [b for b in shown(nested) if b[0] == "now!"] == alone, shown(nested)
+
+
+def test_a_confirmation_does_not_cross_word_boundaries():
+    box, nested = (0.35, 0.48, 0.63, 0.52), Line((0.45, 0.49, 0.62, 0.51), "or every day?", 0.9, run=3)
+
+    def shown(*inside):
+        lines = [[Line(box, "Everyday or every day?", 0.95, run=1)]] * 15
+        lines += [[Line(box, "Everyday", 0.95, run=2), *inside]] + [[Line(box, "Every day!", 0.95, run=4)]] * 18
+        return _times(blocks([(i / 30, x) for i, x in enumerate(lines)], 1 / 30, 34 / 30, min_frames=5))
+
+    assert shown()[-1] == ("Every day!", 0.5, 1.133)
+    # the one part frame was confirmed by the nested words; none of the answer's frames may be
+    assert shown(nested)[-1] == ("Every day!", 0.533, 1.133), shown(nested)

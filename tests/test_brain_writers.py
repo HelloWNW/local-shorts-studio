@@ -14,6 +14,7 @@ from test_brain_script import (
     SCENE,
     _class_copy,
     _line,
+    _off_written,
     _speechless_job,
     _systems,
     _written,
@@ -120,6 +121,8 @@ def test_two_slots_keep_the_pitch_through_a_joke_rewrite(tmp_path):
 def test_room_needs_separate_opening_and_closing_slots(tmp_path, level):
     job = make_job(tmp_path, transcript([], duration=2), scene__scene=SCENE, **COPY)
     lines = FULL_JA[:1] if level == "full" else []
-    with fake_slots([PLAN, _written(lines, captions=[]), NOFACT]) as (slots, _):
+    written = _off_written() if level == "none" else _written(lines, captions=[])
+    with fake_slots([PLAN, written, NOFACT]) as (slots, _):
         result = write_script(job, slots, "ja", voiceover=level)
     assert [c["step"] for c in result["timings"]["llm"]] == ["plan", "write", "factcheck"]
+    assert [line["text"] for line in result["lines"]] == [line["text"] for line in lines]

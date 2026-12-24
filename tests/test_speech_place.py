@@ -5,14 +5,20 @@ what the speech says is completed with the speech and drawn in its place (lss.su
 from __future__ import annotations
 
 import json
+import os
+from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from lss.subs.burned import match_speech, overlay_texts, placements, plan, units
+from lss.subs.ass import Layout
+from lss.subs.burned import active_boxes, match_speech, overlay_texts, plan, reconcile_runs, units
 from lss.subs.cues import Unit
 from lss.subs.lines import rules_for
+from lss.subs.overlay import plan_blur
 from lss.subs.place import attach_speech, complete_speech, group_captions, is_filler
-from lss.subs.stage import run_subs
+from lss.subs.stage import _reconcile_unclaimed, run_subs
 from lss.subs.translate import LocalLlmTranslator
 from test_overlay_render import BOX, job, render  # noqa: F401
 from test_subs_stage import job as stage_job
@@ -75,14 +81,115 @@ def test_texts_that_are_not_one_caption_stay_apart():
     assert len(group_captions(plan(middle, "ja"))) == 3  # another text sits between the rows
 
 
+def test_ocr_rows_form_one_continuous_print_run_with_provenance():
+    rows = [
+        block("HELLO", [0.2, 0.2, 0.8, 0.25], start=0, end=1, id=10),
+        block("HELLO", [0.201, 0.2, 0.799, 0.25], start=1, end=2, id=11),
+        block("GOODBYE", [0.2, 0.2, 0.8, 0.25], start=2, end=3, id=12),
+        block("HELLO", [0.2, 0.2, 0.8, 0.25], start=4, end=5, id=13),
+    ]
+    got = reconcile_runs(rows)
+    assert [(x["start"], x["end"], x["text"]) for x in got] == [
+        (0.0, 2.0, "HELLO"),
+        (2.0, 3.0, "GOODBYE"),
+        (4.0, 5.0, "HELLO"),
+    ]
+    assert [x["id"] for x in got[0]["provenance"]] == [10, 11]
+
+
+def test_reconcile_does_not_merge_a_real_number_change_or_a_moving_repeat():
+    rows = [
+        block("score 3", [0.2, 0.2, 0.8, 0.25], start=0, end=1, id=20),
+        block("score 4", [0.2, 0.2, 0.8, 0.25], start=1, end=2, id=21),
+        block("same", [0.2, 0.2, 0.8, 0.25], start=2, end=3, id=22),
+        block("same", [0.25, 0.2, 0.85, 0.25], start=3, end=4, id=23),
+    ]
+    got = reconcile_runs(rows)
+    assert [(item["start"], item["end"]) for item in got] == [(0, 1), (1, 2), (2, 3), (3, 4)]
+
+
+def test_plan_keeps_run_provenance_while_the_original_rows_remain_independent_for_blur():
+    entries = plan(
+        {"blocks": [block("HELLO", POV, start=0, end=1, id=1), block("HELLO", POV, start=1, end=2, id=2)]}, "ja"
+    )
+    assert [e["id"] for e in entries] == [1, 2]
+    merged = _reconcile_unclaimed(entries, {0: []})
+    assert len(merged) == 1 and [p["id"] for p in merged[0]["provenance"]] == [1, 2]
+
+
+def _saved_reel_02() -> Path | None:
+    root = os.environ.get("LSS_BLUR_CHECK_DIR") or Path(__file__).parents[1] / "test_data" / "blur-check"
+    path = Path(root) / "02" / "ocr.json"
+    return path if path.exists() else None
+
+
+REEL_02_OCR = _saved_reel_02()
+
+
+@pytest.mark.skipif(REEL_02_OCR is None, reason="saved reel 02 OCR is not available")
+def test_saved_reel_02_variants_are_one_continuous_translation_with_all_blur_provenance():
+    data = json.loads(REEL_02_OCR.read_text(encoding="utf-8"))
+    blocks = [b for b in data["blocks"] if 2 <= int(b.get("id", -1)) <= 7]
+    assert [int(b["id"]) for b in blocks] == list(range(2, 8))
+    [run] = reconcile_runs(blocks)
+    assert (run["start"], run["end"]) == pytest.approx((7.433, 22.8))
+    assert [p["id"] for p in run["provenance"]] == list(range(2, 8))
+    assert [f["t"] for p in run["provenance"] for f in p["frames"]]
+    entries = group_captions(plan({"blocks": blocks}, "ja"))
+    merged = _reconcile_unclaimed(entries, {})
+    assert len([e for e in merged if e["action"] == "translate"]) == 1
+    assert [p["id"] for p in merged[0]["provenance"]] == list(range(2, 8))
+
+
+@pytest.mark.skipif(REEL_02_OCR is None, reason="saved reel 02 OCR is not available")
+def test_reel_02_runs_through_the_normal_stage_without_losing_original_blur_states(tmp_path):
+    data = json.loads(REEL_02_OCR.read_text(encoding="utf-8"))
+    transcript = {
+        "language": "ko",
+        "duration_sec": 22.8,
+        "words": [{"word": "이거 뭐 경락마사지야 뭐야", "start": 0.0, "end": 6.867}],
+        "sentences": [{"id": 0, "words": [0, 1], "language": "ko", "voice": "S1"}],
+        "cues": [],
+    }
+    root = stage_job(tmp_path, transcript, **{"ocr/ocr": data})
+    translator = Fake()
+    result = run_subs(root, "ja", translator=translator)
+    translated = [e for e in result["burned_in"] if e["action"] == "translate" and e["id"] == 2]
+    assert len(translated) == 1
+    assert [p["id"] for p in translated[0]["provenance"]] == list(range(2, 8))
+    run = next(r for r in result["restore"]["print_runs"] if r["run_id"].startswith("print-2-"))
+    keys = []
+    for i in range(2, 8):
+        block_ = next(b for b in data["blocks"] if int(b["id"]) == i)
+        keys.append(f"{i}@{round(block_['start'] * 1000)}")
+    assert run["member_state_keys"] == keys
+    assert (run["start"], run["end"], run["covered_ms"], run["eligible"]) == (7.433, 22.8, 15367, True)
+    assert sum(unit.text == "뭐야나예뻐짐?" for unit in translator.units) == 1
+    assert result["matched_blocks"][0]["id"] == 0
+    assert 0 not in {key.split("@")[0] for key in run["member_state_keys"]}
+
+    media = SimpleNamespace(fps=Fraction(30), width=1080, height=1920, duration=22.8)
+    blur = plan_blur(data, {"burned_in": result["burned_in"]}, media, Layout())
+    expected = [
+        (int(block["id"]), first, stop, list(map(float, box)))
+        for block in data["blocks"]
+        for a, b, box in active_boxes(block)
+        for first, stop in [(round(a * 30), round(min(b, 22.8) * 30))]
+        if stop > first
+    ]
+    actual = [(line["id"], line["first"], line["stop"], line["box"]) for line in blur.lines]
+    assert actual == [(i, first, stop, box) for i, first, stop, box in expected]
+    assert json.loads((root / "ocr/ocr.json").read_text(encoding="utf-8")) == data
+
+
 def test_each_caption_gets_one_id_and_its_kind_in_the_request():
     translator = LocalLlmTranslator(lambda *a, **k: None, review=False)
     u = units(group_captions(plan(audi(), "ja")))
     messages, schema = translator.request(u, 0, 1, "ja", rules_for("ja"))
     body = json.loads(messages[1]["content"])
     assert [(x["id"], x["kind"], x["text"]) for x in body["lines"]] == [(0, "caption", "POV Peak Audi Experience")]
-    assert body["lines"][0]["max_chars"] <= 32 and schema["properties"]["lines"]["maxItems"] == 1
-    assert "never borrow a subject from another id" in messages[0]["content"]
+    assert "max_chars" not in body["lines"][0] and schema["properties"]["lines"]["maxItems"] == 1
+    assert "Never complete a fragment from context" in messages[0]["content"]
 
 
 # ---------- the speech completes the printed subtitle ----------
@@ -210,14 +317,63 @@ def test_the_stage_makes_one_message_per_matched_subtitle_with_its_words(tmp_pat
     assert [p["voice"] for p in res["placements"]] == ["S3", "S1"]
     assert [c["placement"] for c in res["cues"]] == [p["id"] for p in res["placements"]]
     assert all(c["voice"] for c in res["cues"])
-    assert placements(res["burned_in"])[1]["added"] == ["don't", "run."]
+    # The speech says the words; with no text model the heard sentence is used (the stage restores with one).
+    assert (
+        res["restore"]["rows"][1]["text"] == "Step on the scale, don't run." and res["restore"]["status"] == "fallback"
+    )
+    assert [p["case"] for p in res["placements"]] == ["b", "a"]
+
+
+class RestoreChat:
+    """A real stage chat callable: dispatch only on the schema requested by the stage."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        schema = kwargs["json_schema"]
+        if "sentences" in schema["properties"]:
+            answer = {"sentences": [{"id": 0, "text": "hello", "fixes": []}]}
+        else:
+            answer = {"rows": [{"id": 1, "text": "world", "inserted_word_indices": []}]}
+        return type("Response", (), {"json": lambda self: answer})()
+
+
+def test_normal_stage_entrypoint_restores_claimed_and_unclaimed_sentences_and_caches_them(tmp_path):
+    transcript = {
+        "language": "en",
+        "duration_sec": 2.0,
+        "words": [
+            {"word": "hello", "start": 0.0, "end": 0.8},
+            {"word": "world", "start": 1.0, "end": 1.8},
+        ],
+        "sentences": [
+            {"id": 0, "words": [0, 1], "language": "en", "voice": "S1"},
+            {"id": 1, "words": [1, 2], "language": "en", "voice": "S1"},
+        ],
+        "cues": [],
+    }
+    ocr = {"blocks": [block("hello", POV, start=0.0, end=0.8, kind="subtitle", id=50)]}
+    chat = RestoreChat()
+    first = run_subs(stage_job(tmp_path, transcript, **{"ocr/ocr": ocr}), "en", chat=chat, translator=Fake())
+    assert [row["text"] for row in first["restore"]["rows"]] == ["hello", "world"]
+    assert {row["modality"] for row in first["restore"]["rows"]} == {"paired", "speech"}
+    assert first["restore"]["modality"] == "mixed" and first["restore"]["status"] == "ok"
+    assert len(chat.calls) == 2
+
+    again_chat = RestoreChat()
+    second = run_subs(tmp_path, "en", chat=again_chat, translator=Fake())
+    assert second["restore"]["status"] == "ok" and again_chat.calls == []
 
 
 def test_same_language_speech_is_used_as_completed_with_no_translator(tmp_path, monkeypatch):
     monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
     one = {"blocks": TWO["blocks"][1:]}
     res = run_subs(stage_job(tmp_path, transcript(), **{"ocr/ocr": one}), "en")
-    assert res["backend"] == "none" and res["placements"][0]["text"] == "Step on the scale, don't run."
+    # Speech already in the output language is only blurred (owner decision 12): nothing is translated or drawn.
+    assert res["backend"] == "none" and res["placements"] == [] and res["cues"] == []
+    assert [r["text"] for r in res["restore"]["rows"]] == ["Step on the scale.", "Step on the scale, don't run."]
 
 
 # ---------- the render ----------

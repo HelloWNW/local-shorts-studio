@@ -7,7 +7,7 @@ from lss.orchestrator import runner as rn
 from lss.orchestrator import store as st
 from lss.orchestrator.errors import StageError
 from lss.orchestrator.request import JobRequest
-from lss.orchestrator.runner import progress_of
+from lss.orchestrator.runner import plan_for, progress_of
 from orchestrator_fakes import FakeStages, make_runner, read, run_job
 
 ALL = [
@@ -44,6 +44,35 @@ def test_scene_can_be_switched_off(tmp_path):
     runner = make_runner(tmp_path)
     assert run_job(runner, narration={"scene_description": False})["status"] == st.SUCCEEDED
     assert set(ALL) - set(runner.stages.calls) == {"scene", "locate"}
+
+
+@pytest.mark.parametrize("value", [None, "yes", 1, 0])
+def test_per_job_flags_are_strict_booleans(value):
+    if value is None:
+        req = JobRequest()
+        assert req.qa_enabled is True and req.subtitles_only is False
+    else:
+        with pytest.raises(ValueError):
+            JobRequest(qa_enabled=value, subtitles_only=value)
+
+
+def test_qa_can_be_disabled_without_changing_other_stages():
+    stages = [stage for group in plan_for(JobRequest(qa_enabled=False)) for stage in group]
+    assert "qa" not in stages and stages == [stage for stage in ALL if stage != "qa"]
+
+
+def test_disabled_qa_is_not_run_or_recorded(tmp_path):
+    runner = make_runner(tmp_path)
+    job = run_job(runner, qa_enabled=False)
+    assert job["status"] == st.SUCCEEDED
+    assert "qa" not in runner.stages.calls and "qa" not in job["done"]
+
+
+def test_old_stored_request_keeps_qa_and_render_defaults():
+    req = JobRequest.model_validate({"url": "https://example.com/v"})
+    assert req.qa_enabled is True and req.subtitles_only is False
+    dumped = req.model_dump()
+    assert dumped["qa_enabled"] is True and dumped["subtitles_only"] is False
 
 
 @pytest.mark.parametrize("cls", ["retryable_network", "retryable_gpu", "retryable_device"])

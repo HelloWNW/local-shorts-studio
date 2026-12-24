@@ -20,8 +20,10 @@ from lss.subs.ass import (
     color_words,
     highlight,
 )
-from lss.subs.burned import burned_in_zones, match_speech, plan, same_text, zones
+from lss.subs.burned import burned_in_zones, match_speech, overlay_texts, plan, same_text, zones
 from lss.subs.cues import Unit
+from lss.subs.lines import rules_for
+from lss.subs.schedule import schedule
 
 CUES = [{"start": 1.0, "end": 2.5, "text": "一行目\n二行目"}]
 
@@ -286,6 +288,137 @@ def test_same_language_needs_no_translator(tmp_path, monkeypatch):
     assert res["backend"] == "none" and res["cues"][0]["text"] == "hi cats"
 
 
+def test_japanese_punctuation_parts_use_proportional_timings_and_keep_claims():
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    parent = Sentence(0, 0, 3, "hello", "en", "S1")
+    rows = {0: type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()}
+    claim = type("Claim", (), {"start": 0, "end": 3})()
+    pieces, _, assigned, texts = _expand_ja([parent], rows, {0: [claim]}, {0: "一、二二"}, "ja")
+    assert [(p.start, p.end) for p in pieces] == [(0, 1), (1, 3)]
+    assert texts == {0: "一、", 1: "二二"} and assigned == {0: [claim], 1: [claim]}
+
+
+def test_japanese_short_source_piece_does_not_inherit_print_or_minimum_extension():
+    from lss.subs.anchor import Placed
+    from lss.subs.lines import rules_for
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _cap_ja_source_windows, placed_cues
+
+    sentence = Sentence(0, 0.0, 0.4, "short", "en", "S1")
+    placed = Placed(sentence, "b", 0.0, 1.15, (0.5, 0.5), "printed_caption", [[0.0, 1.15, [0.2, 0.2, 0.8, 0.3], []]])
+    _cap_ja_source_windows([placed])
+    cue = placed_cues(placed, "長い表示文です", "long printed caption", rules_for("ja"))[0]
+
+    assert placed.end == 0.4 and placed.boxes[0][1] == 0.4
+    assert cue["start"] == 0.0 and cue["end"] == 0.4
+
+
+def test_japanese_source_window_keeps_and_clips_each_box_slice():
+    from lss.subs.anchor import Placed
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _cap_ja_source_windows
+
+    sentence = Sentence(0, 1.0, 3.0, "piece", "en", "S1")
+    placed = Placed(
+        sentence,
+        "b",
+        1.5,
+        3.5,
+        (0.5, 0.5),
+        "printed_caption",
+        [
+            [0.0, 1.75, [0.1, 0.1, 0.2, 0.2], []],
+            [1.75, 2.5, [0.3, 0.3, 0.4, 0.4], []],
+            [2.5, 4.0, [0.5, 0.5, 0.6, 0.6], []],
+        ],
+    )
+
+    _cap_ja_source_windows([placed])
+
+    assert placed.end == 3.0
+    assert placed.boxes == [
+        [1.5, 1.75, [0.1, 0.1, 0.2, 0.2], []],
+        [1.75, 2.5, [0.3, 0.3, 0.4, 0.4], []],
+        [2.5, 3.0, [0.5, 0.5, 0.6, 0.6], []],
+    ]
+
+
+def test_japanese_source_window_does_not_end_before_zero_length_piece_start():
+    from lss.subs.anchor import Placed
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _cap_ja_source_windows
+
+    sentence = Sentence(0, 1.0, 1.0, "piece", "en", "S1")
+    placed = Placed(sentence, "b", 1.5, 2.0, (0.5, 0.5), "printed_caption", [[1.5, 2.0, [], []]])
+
+    _cap_ja_source_windows([placed])
+
+    assert placed.end == placed.start == 1.5
+    assert placed.boxes == []
+
+
+def test_japanese_expansion_keeps_each_parent_voice_by_new_id_including_after_a_split():
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    row = type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()
+    # S1 splits in two, S2 right after it stays whole, S1 again is merged into one group (short source)
+    parents = [
+        Sentence(0, 0, 3, "a", "en", "S1", [], 0),
+        Sentence(1, 3, 5, "b", "en", "S2", [], 1),
+        Sentence(2, 5, 5.6, "c", "en", "S1", [], 2),
+        Sentence(3, 6, 8, "d", "en", None, [], 3),
+    ]
+    rows = {k: row for k in range(4)}
+    texts = {0: "一、二二", 1: "三三", 2: "四、五、六", 3: "七"}
+    pieces, out_rows, _, out_texts = _expand_ja(parents, rows, {k: [] for k in range(4)}, texts, "ja")
+    assert [p.id for p in pieces] == list(range(len(pieces)))
+    assert [(p.parent, p.voice) for p in pieces] == [(0, "S1"), (0, "S1"), (1, "S2"), (2, "S1"), (3, None)]
+    assert [out_texts[p.id] for p in pieces] == ["一、", "二二", "三三", "四、五、六", "七"]
+    assert set(out_rows) == {p.id for p in pieces}
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_times", "expected_texts"),
+    [
+        ("一、二二、三三三", [(0, 1.5), (1.5, 3)], ["一、二二、", "三三三"]),
+        ("一三三、二二、三", [(0, 3)], ["一三三、二二、三"]),
+        ("一一、二二、三三", [(0, 1), (1, 2), (2, 3)], ["一一、", "二二、", "三三"]),
+    ],
+)
+def test_three_japanese_parts_apply_only_the_owner_min_a_examples(answer, expected_times, expected_texts):
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    parent = Sentence(0, 0, 3, "hello", "en", "S1")
+    rows = {0: type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()}
+    pieces, _, _, texts = _expand_ja([parent], rows, {0: []}, {0: answer}, "ja")
+    assert [(p.start, p.end) for p in pieces] == expected_times
+    assert [texts[i] for i in range(len(pieces))] == expected_texts
+
+
+@pytest.mark.parametrize(
+    ("duration", "answer", "expected"),
+    [
+        (2.0, "一、二", [(0.0, 1.0), (1.0, 2.0)]),  # equality is not short
+        (0.6, "一、二、三", [(0.0, 0.6)]),  # short A folds repeatedly forward
+        (4.0, "一、二、三、四四四四四四四", [(0.0, 1.2), (1.2, 4.0)]),  # 4+ parts
+    ],
+)
+def test_min_a_handles_two_short_source_and_arbitrary_part_counts(duration, answer, expected):
+    from lss.subs.restore import Sentence
+    from lss.subs.stage import _expand_ja
+
+    parent = Sentence(0, 5.0, 5.0 + duration, "hello", "en", "S1")
+    row = type("Row", (), {"text": "hello", "fixes": [], "status": "ok", "reason": None})()
+    pieces, _, _, texts = _expand_ja([parent], {0: row}, {0: []}, {0: answer}, "ja")
+    assert [(p.start, p.end) for p in pieces] == [(5 + a, 5 + b) for a, b in expected]
+    assert pieces[0].start == 5.0 and pieces[-1].end == 5.0 + duration
+    assert all(texts[i].endswith(("、", "。")) or i == len(pieces) - 1 for i in range(len(pieces)))
+
+
 def test_only_foreign_sentences_are_translated(tmp_path):
     w = [{"word": " hi", "start": 0, "end": 1}, {"word": "はい", "start": 1, "end": 2}]
     sentences = [{"words": [0, 1], "language": "en"}, {"words": [1, 2], "language": "ja"}]
@@ -304,29 +437,28 @@ def test_burned_in_text_is_translated_and_said_once(tmp_path):
     fake = Fake()
     res = run_subs(d, "ja", translator=fake)
     # The spoken line the captions show is not subtitled twice. Speech and text in the picture are translated in one
-    # call, in time order, so each line has its neighbours.
+    # call, in time order, so each line has its neighbours. Printed notes shown 3 s or less (rule d) are only blurred.
     assert [c["source_text"] for c in res["cues"]] == [x["text"] for x in speech["cues"]]
     assert res["matched_blocks"][0]["source_text"] == REEL["blocks"][1]["text"]
-    on_screen = [b for i, b in enumerate(REEL["blocks"]) if i != 1]
-    assert sorted(fake.seen) == sorted([b["text"] for b in on_screen] + [x["text"] for x in speech["cues"]])
-    assert fake.seen.index("Something only said") == 1 + sum(b["start"] < 7.0 for b in on_screen)
+    long_ones = [REEL["blocks"][0]["text"], REEL["blocks"][6]["text"]]
+    assert fake.seen == [*long_ones, *[x["text"] for x in speech["cues"]]]
     burned = res["burned_in"]
     # It says what the speech says: one speech message, translated once, drawn on the printed subtitle later.
-    assert (
-        burned[1]["action"] == "translate" and burned[1]["reason"] == "speech" and burned[1]["text"] == "やあ、猫さん"
-    )
-    assert burned[1]["speech"]["text"].lower() == REEL["blocks"][1]["text"].lower()
-    assert [c.get("placement") for c in res["cues"]] == [res["placements"][0]["id"], None]
-    assert res["placements"][0]["text"] == "やあ、猫さん" and res["placements"][0]["boxes"][0][2] == [
+    assert burned[1]["action"] == "keep" and burned[1]["reason"] == "speech"
+    assert [b["reason"] for b in burned[2:6]] == ["unpaired_too_short"] * 4
+    assert [c.get("placement") for c in res["cues"]] == [p["id"] for p in res["placements"]]
+    assert [p["text"] for p in res["placements"]] == ["やあ、猫さん", "やあ、猫さん"]
+    assert res["placements"][0]["boxes"][0][2] == [
         0.2,
         0.64,
         0.8,
         0.7,
     ]
+    assert [p["case"] for p in res["placements"]] == ["b", "c"]
     assert burned[1]["source_lang"] == "en" and burned[1]["frames"][0] == {"t": 0.2, "box": [0.2, 0.64, 0.8, 0.7]}
     ass = (d / "subs/subs.ass").read_text(encoding="utf-8")
     # The fake returns the same target every time. That is never evidence of duplicate speech.
-    assert ass.count("やあ、猫さん") == 8 and "blur" not in ass
+    assert ass.count("やあ、猫さん") == 4 and "blur" not in ass
     assert len(events(ass, "Dialogue")) == 2
 
 
@@ -400,3 +532,211 @@ def test_our_text_never_covers_the_middle_of_the_picture():
     assert up < 598 and down > 1324  # each translation goes to the edge nearest its source
     moved = ass.replace(f"\\pos(540,{up})", "\\pos(540,960)")
     assert centred_texts(moved, BANDS) == ["Dialogue at 0:00:11.00"]
+
+
+# --- print in another language than the speech (lss.subs.print_language) ---------------------------------------------
+
+
+class Recorder:
+    name = "recorder"
+
+    def __init__(self):
+        self.calls = []
+
+    def translate(self, units, target, rules):
+        self.calls.append(list(units))
+        return [f"訳{n}番" for n, _ in enumerate(units)]
+
+
+def printed(n, text, start, end, top, kind="subtitle"):
+    return {**block(text, top, top + 0.05, start, end, kind), "id": n, "frames": [
+        {"t": start, "box": [0.2, top, 0.8, top + 0.05]}]}  # fmt: skip
+
+
+def italian_job(tmp_path, blocks, **files):
+    """Reel 03: Italian speech in two voices with word times, English print without a stated language; the speech
+    from 10 to 12 s has no print."""
+    said = [("Buongiorno signora", 1.4, 2.3, "S1"), ("ci siamo già visti", 3.0, 6.0, "S2"),
+            ("col gatto", 6.0, 8.0, "S1"), ("come ti chiami", 8.0, 9.5, "S2"),
+            ("solo detto", 10.0, 12.0, "S1")]  # fmt: skip
+    words, sentences = [], []
+    for n, (text, a, b, voice) in enumerate(said):
+        parts = text.split()
+        first = len(words)
+        step = (b - a) / len(parts)
+        words += [{"word": f" {w}", "start": a + step * k, "end": a + step * (k + 1)} for k, w in enumerate(parts)]
+        sentences.append({"id": n, "words": [first, len(words)], "language": "it", "voice": voice})
+    speech = {"language": "it", "duration_sec": 20, "words": words, "sentences": sentences, "cues": []}
+    return job(tmp_path, speech, **{"ocr/ocr": {"blocks": blocks}}, **files)
+
+
+REEL_03 = [
+    printed(1, "good morning", 1.433, 2.333, 0.70),
+    printed(2, "ma'am", 1.433, 2.333, 0.76),
+    printed(3, "we already met", 3.0, 4.5, 0.70),
+    printed(4, "with the cat", 6.0, 7.5, 0.70),
+    printed(5, "what's your name?", 8.0, 9.0, 0.70),
+    printed(6, "Anna Maria", 12.5, 13.0, 0.70),
+    printed(7, "POV: the neighbour from upstairs", 13.0, 19.0, 0.10, kind="title"),
+    printed(8, "BAR ROMA", 14.0, 15.0, 0.40, kind="scene"),
+    printed(9, "*with a sigh*", 15.0, 16.0, 0.50),
+    printed(10, "Anna Maria", 16.0, 19.0, 0.70),  # exactly 3 s
+]
+
+
+def no_chat(*args, **kwargs):
+    raise AssertionError("print mode restores nothing")
+
+
+def test_print_in_another_language_replaces_the_speech(tmp_path):
+    stale = {"version": 3, "status": "ok", "rows": [{"id": 0, "text": "stale"}], "input_hash": "x"}
+    d = italian_job(tmp_path, REEL_03, **{"subs/restore": stale})
+    fake = Recorder()
+    res = run_subs(d, "ja", translator=fake, chat=no_chat)
+
+    assert len(fake.calls) == 1
+    units = fake.calls[0]
+    assert [(u.text, u.start, u.end) for u in units] == [
+        ("good morning ma'am", 1.433, 2.333),
+        ("we already met", 3.0, 4.5),
+        ("with the cat", 6.0, 7.5),
+        ("what's your name?", 8.0, 9.0),
+        ("Anna Maria", 12.5, 13.0),
+        ("POV: the neighbour from upstairs", 13.0, 19.0),
+        ("Anna Maria", 16.0, 19.0),
+    ]
+    assert {(u.lang, u.kind, u.voice, u.context) for u in units[:5]} == {("en", "caption", None, None)}
+    assert res["cues"] == res["placements"] == res["matched_blocks"] == []
+    assert res["source_lang"] == "it" and (d / "subs/subs.srt").read_text() == ""
+    saved = json.loads((d / "subs/restore.json").read_text(encoding="utf-8"))
+    assert saved == res["restore"]
+    assert saved["status"] == "none" and saved["rows"] == []
+    assert saved["print_decision"] == res["print_decision"] == {
+        "lang": "en", "speech_lang": "it", "basis": "subtitles", "votes": {"en": 3}, "markers": 5}  # fmt: skip
+
+    shown = overlay_texts(res["burned_in"], "ja", 20)
+    assert [(c["start"], c["end"]) for c in shown] == [(u.start, u.end) for u in units]
+    assert not any({"voice", "speaker", "color"} & set(c) for c in shown)
+    first = shown[0]["boxes"][0]
+    assert first[:3] == (1.433, 2.333, [0.2, 0.7, 0.8, 0.81]) and len(first[3]) == 2
+    by_id = {e["id"]: e for e in res["burned_in"]}
+    assert [r["source_text"] for r in by_id[1]["rows"]] == ["good morning", "ma'am"]
+    assert [p["text"] for p in by_id[1]["provenance"]] == ["good morning", "ma'am"]
+    assert by_id[8]["action"] == by_id[9]["action"] == "keep"  # scene text and notes: rule d
+    runs = {r["selected_text"]: r["eligible"] for r in saved["print_runs"]}
+    assert runs["Anna Maria"] and not runs["BAR ROMA"] and not runs["*with a sigh*"]
+
+
+def test_short_printed_lines_survive_the_schedule(tmp_path):
+    long = "POV: the neighbour from upstairs"
+    blocks = [
+        *REEL_03[:3],
+        printed(4, "with the cat", 6.0, 6.5, 0.70),
+        printed(5, "yes?", 8.0, 8.4, 0.70),
+        printed(6, "what's your name?", 9.0, 10.0, 0.70),
+        printed(7, long, 13.0, 13.6, 0.10, kind="title"),
+    ]
+    fake = Recorder()
+    said = [
+        "おはようございます",
+        "もう会ったね",
+        "猫と一緒に",
+        "はい？",
+        "お名前は？",
+        "上の階のお隣さんがある日突然うちにやって来たときの私の反応がこちらです",
+    ]
+    fake.translate = lambda units, target, rules: said[: len(units)]
+    res = run_subs(italian_job(tmp_path, blocks), "ja", translator=fake, chat=no_chat)
+    assert res["print_decision"]["lang"] == "en"
+    shown = overlay_texts(res["burned_in"], "ja", 20)
+    speech, _, report = schedule([], shown, [], "ja", 20)
+
+    assert report["left_out"] == []
+    times = {c["text"]: (c["start"], c["end"]) for c in speech}
+    assert times["猫と一緒に"] == (6.0, 6.5) and times["はい？"] == (8.0, 8.4)
+    title = [c for c in speech if c["source_text"] == long]
+    assert len(title) > 1 and (title[0]["start"], title[-1]["end"]) == (13.0, 13.6)
+    assert all(len(x) <= rules_for("ja").max_chars for c in title for x in c["text"].split("\n"))
+
+
+def test_print_already_in_the_target_language_is_only_blurred(tmp_path, monkeypatch):
+    monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
+    res = run_subs(italian_job(tmp_path, REEL_03[:5]), "en", chat=no_chat)
+    assert res["backend"] == "none" and res["cues"] == []
+    assert {e["action"] for e in res["burned_in"]} == {"keep"}
+    assert res["print_decision"]["lang"] == "en"
+
+
+def test_print_in_a_script_the_viewer_reads_is_still_translated_by_its_language(tmp_path):
+    italian = ["io che sono qui", "anche questo gatto", "siamo nella stanza"]
+    blocks = [printed(n, t, 3.0 + 2 * n, 4.0 + 2 * n, 0.7) for n, t in enumerate(italian)]
+    d = italian_job(tmp_path, blocks)
+    data = json.loads((d / "asr/transcript.json").read_text(encoding="utf-8"))
+    for s in data["sentences"]:
+        s["language"] = "fr"
+    job(tmp_path, data)
+    fake = Recorder()
+    fake.translate = lambda units, target, rules: [f"line {n}" for n, _ in enumerate(units)]
+    res = run_subs(d, "en", translator=fake, chat=no_chat)
+    assert [c["text"] for c in overlay_texts(res["burned_in"], "en", 20)] == ["line 0", "line 1", "line 2"]
+
+
+def test_title_alone_switches_and_is_translated_however_short(tmp_path):
+    title = printed(1, "what you have when we are this", 0.0, 3.0, 0.10, kind="title")
+    d = italian_job(tmp_path, [title])
+    data = json.loads((d / "asr/transcript.json").read_text(encoding="utf-8"))
+    data["duration_sec"] = 4
+    job(tmp_path, data)
+    fake = Recorder()
+    res = run_subs(d, "ja", translator=fake, chat=no_chat)
+    assert res["print_decision"]["basis"] == "title"
+    assert [(u.start, u.end) for u in fake.calls[0]] == [(0.0, 3.0)]
+    assert [(c["start"], c["end"]) for c in overlay_texts(res["burned_in"], "ja", 4)] == [(0.0, 3.0)]
+
+
+def test_noisy_captions_in_the_speech_language_keep_the_normal_path(tmp_path, monkeypatch):
+    """The expected values are those of the code before the print path existed."""
+    monkeypatch.delenv("LSS_LLM_TEXT_URL", raising=False)
+    said = [("we already met", 3.0, 6.0), ("with the cat", 6.0, 8.0), ("what is your name", 8.0, 9.5)]
+    words, sentences = [], []
+    for n, (text, a, b) in enumerate(said):
+        parts, first = text.split(), len(words)
+        step = (b - a) / len(parts)
+        words += [{"word": f" {w}", "start": a + step * k, "end": a + step * (k + 1)} for k, w in enumerate(parts)]
+        sentences.append({"id": n, "words": [first, len(words)], "language": "en", "voice": "S1"})
+    speech = {"language": "en", "duration_sec": 20, "words": words, "sentences": sentences, "cues": []}
+    blocks = [
+        printed(1, "we alreaby met", 3.0, 6.0, 0.70),
+        printed(2, "with the cat!", 6.0, 8.0, 0.70),
+        printed(3, "Buona sera", 12.5, 13.0, 0.70),
+        printed(4, "BAR ROMA", 14.0, 15.0, 0.40, kind="scene"),
+        printed(5, "an old friend of mine", 13.0, 19.0, 0.10, kind="title"),
+    ]
+    fake = Recorder()
+    res = run_subs(job(tmp_path, speech, **{"ocr/ocr": {"blocks": blocks}}), "ja", translator=fake)
+    assert "print_decision" not in res
+    assert not any("fixed" in c for c in overlay_texts(res["burned_in"], "ja", 20))
+    assert [(u.text, u.start, u.end, u.kind) for u in fake.calls[0]] == [
+        ("we already met", 3.0, 6.0, "matched_speech"),
+        ("with the cat", 6.0, 8.0, "matched_speech"),
+        ("what is your name", 8.0, 9.5, "speech"),
+        ("an old friend of mine", 13.0, 19.0, "caption"),
+    ]
+    assert [(p["printed"], p["case"]) for p in res["placements"]] == [
+        ("we alreaby met", "b"),
+        ("with the cat!", "b"),
+        ("", "c"),
+    ]
+    assert [(c["text"], c["start"], c["end"]) for c in res["cues"]] == [
+        ("訳0番", 3.0, 6.0),
+        ("訳1番", 6.0, 8.0),
+        ("訳2番", 8.0, 9.5),
+    ]
+    assert [p["anchor_uv"] for p in res["placements"]] == [[0.5, 0.725]] * 3
+    assert [(e["id"], e["action"], e.get("reason")) for e in res["burned_in"]] == [
+        (1, "keep", "speech"),
+        (2, "keep", "speech"),
+        (3, "keep", "unpaired_too_short"),  # rule d: shown 3 s or less
+        (4, "keep", "unpaired_too_short"),
+        (5, "translate", None),
+    ]

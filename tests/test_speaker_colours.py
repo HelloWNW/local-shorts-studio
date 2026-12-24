@@ -19,7 +19,7 @@ from lss.subs.ass import Layout, build_ass, centred_texts, dialogue_colours
 from lss.subs.lines import rules_for
 from lss.subs.schedule import schedule, split
 from slots_fake import FakeStrata
-from test_brain_script import NOFACT, NOSHORT, PLAN, SCENE, _written, localized
+from test_brain_script import NOFACT, NOSHORT, PLAN, SCENE, _off_written, localized
 
 SKY = r"\1c&HFFCE69&"  # #69CEFF
 
@@ -307,7 +307,7 @@ def reel_job(tmp_path, **files):
 def test_the_script_records_people_and_colours(tmp_path, reply, persons, status):
     job = reel_job(tmp_path)
     plan = {**PLAN, "content_type": "talking", "characters": ["男性"]}
-    replies = [plan, *localized(*LOC), KEYS, reply, _written([], captions=[]), NOFACT, NOSHORT]
+    replies = [plan, *localized(*LOC), KEYS, reply, _off_written(), NOFACT, NOSHORT]
     with fake_slots(replies) as (slots, _):
         r = write_script(job, slots, "ja", voiceover="none")
     said = r["unplaced"]["dialogue"]
@@ -322,7 +322,7 @@ def test_the_script_records_people_and_colours(tmp_path, reply, persons, status)
 def test_with_captions_off_nobody_is_asked_and_no_speech_is_kept(tmp_path):
     job = reel_job(tmp_path, job={"request": {"captions": {"enabled": False}}})
     plan = {**PLAN, "content_type": "talking"}
-    with fake_slots([plan, *localized(*LOC), KEYS, _written([], captions=[]), NOFACT, NOSHORT]) as (slots, _):
+    with fake_slots([plan, *localized(*LOC), KEYS, _off_written(), NOFACT, NOSHORT]) as (slots, _):
         r = write_script(job, slots, "ja", voiceover="none")
     assert r["people"] == [] and r["voices"] == [] and r["dialogue"] == [] and r["unplaced"]["dialogue"] == []
 
